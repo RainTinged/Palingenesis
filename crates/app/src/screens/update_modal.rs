@@ -49,15 +49,19 @@ fn external_arrow(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
     c.line_f(gx(13.0), gy(3.0), gx(6.5), gy(9.5), color, w);
 }
 
-fn clipped_lines(lines: Vec<String>, max: usize) -> Vec<String> {
+fn clipped_lines(lines: Vec<String>, max: usize) -> (Vec<String>, bool) {
     if lines.len() <= max {
-        return lines;
+        return (lines, false);
     }
     let mut out: Vec<String> = lines.into_iter().take(max).collect();
+    // 如果刚好截在段落空行上，别把最后一行浪费成空白：去掉尾部空行再挂省略号。
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
     if let Some(last) = out.last_mut() {
         last.push('…');
     }
-    out
+    (out, true)
 }
 
 pub(crate) unsafe fn update_notice_modal(
@@ -94,9 +98,10 @@ pub(crate) unsafe fn update_notice_modal(
             if !name.is_empty() && !name.eq_ignore_ascii_case(&rel.tag) {
                 parts.push(name.to_string());
             }
-            let notes = rel.notes_preview();
-            if !notes.trim().is_empty() {
-                parts.push(notes);
+            // 完整 body 交给 wrap_lines 再按“最终显示行数”截断；避免先截原始行导致换行后内容更短。
+            let notes = rel.body.trim();
+            if !notes.is_empty() {
+                parts.push(notes.to_string());
             }
             let body = if parts.is_empty() {
                 "GitHub 上有比当前版本更新的 Release。".to_string()
@@ -168,6 +173,7 @@ pub(crate) unsafe fn update_notice_modal(
 
     let mut rich: Option<(String, String)> = None;
     let mut wrapped: Vec<String> = Vec::new();
+    let mut truncated = false;
     match rich_body {
         Some((tag, rest)) => {
             let rich_w = c.measure_mono(&tag, body_size, W_STRONG).cx
@@ -175,25 +181,40 @@ pub(crate) unsafe fn update_notice_modal(
             if rich_w <= text_w {
                 rich = Some((tag, rest));
             } else {
-                wrapped = clipped_lines(
+                let (lines, cut) = clipped_lines(
                     widgets::wrap_lines(c, &body, body_size, W_BODY, text_w),
                     6,
                 );
+                wrapped = lines;
+                truncated = cut;
             }
         }
         None => {
-            wrapped = clipped_lines(
+            let (lines, cut) = clipped_lines(
                 widgets::wrap_lines(c, &body, body_size, W_BODY, text_w),
                 6,
             );
+            wrapped = lines;
+            truncated = cut;
         }
     }
+    // 空行只留短段距，不再按整行字高吃掉一整行；红/蓝 InfoBar 的段间距都走这里。
+    let para_gap = px(6);
     let body_h = if rich.is_some() {
         body_line_h
     } else {
-        wrapped.len() as i32 * body_line_h
+        wrapped
+            .iter()
+            .map(|line| if line.is_empty() { para_gap } else { body_line_h })
+            .sum::<i32>()
     };
-    let ib_h = border * 2 + ib_pad_y * 2 + title_h + px(5) + body_h;
+    let hint = truncated.then(|| "更新说明较长，仅显示前 6 行；完整内容请点击下方按钮查看。".to_string());
+    let hint_h = if hint.is_some() {
+        c.measure("汉", t.font_mini, W_BODY).cy + px(4)
+    } else {
+        0
+    };
+    let ib_h = border * 2 + ib_pad_y * 2 + title_h + px(5) + body_h + hint_h;
 
     // ── 两列键值 ──
     let kv_label_size = t.font_mini; // 12
@@ -240,8 +261,15 @@ pub(crate) unsafe fn update_notice_modal(
     } else {
         let mut by = body_y;
         for line in &wrapped {
+            if line.is_empty() {
+                by += para_gap;
+                continue;
+            }
             c.text(tx, by, line, t.ink2, body_size, W_BODY);
             by += body_line_h;
+        }
+        if let Some(hint_text) = &hint {
+            c.text(tx, by + px(4), hint_text, t.ink3, t.font_mini, W_BODY);
         }
     }
 
@@ -326,4 +354,26 @@ pub(crate) unsafe fn update_notice_modal(
     let arrow_y = open.top + (btn_h - arrow_sz) / 2;
     external_arrow(c, arrow_x, arrow_y, arrow_sz, t.accent_ink);
     app.push(ElemKind::Act(Action::UpdateDialogOpen), open, true, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clipped_lines;
+
+    #[test]
+    fn clipped_lines_marks_cut_and_trims_trailing_blank() {
+        let (same, cut) = clipped_lines(vec!["a".into(), "b".into()], 6);
+        assert_eq!(same, vec!["a".to_string(), "b".to_string()]);
+        assert!(!cut);
+
+        let (short, cut) = clipped_lines(vec!["a".into(), "b".into(), "".into(), "c".into()], 3);
+        assert!(cut);
+        assert_eq!(short.len(), 2);
+        assert_eq!(short.last().unwrap(), "b…");
+
+        let (lines, cut) = clipped_lines((0..8).map(|i| i.to_string()).collect(), 6);
+        assert!(cut);
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines.last().unwrap(), "5…");
+    }
 }

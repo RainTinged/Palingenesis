@@ -94,12 +94,6 @@ impl UpdateNotice {
     }
 }
 
-impl ReleaseInfo {
-    pub(crate) fn notes_preview(&self) -> String {
-        release_notes_preview(&self.body)
-    }
-}
-
 fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, String> {
     let current = Version::parse(env!("CARGO_PKG_VERSION"))
         .ok_or_else(|| "当前程序的版本号不是可比较的 SemVer".to_string())?;
@@ -163,12 +157,6 @@ fn release_url(rel: &ReleaseInfo) -> String {
     format!("https://github.com/{REPO_PATH}/releases/tag/{}", rel.tag)
 }
 
-fn release_notes_preview(body: &str) -> String {
-    let mut lines = body.lines().filter(|l| !l.trim().is_empty());
-    let mut out: Vec<&str> = lines.by_ref().take(6).collect();
-    if lines.next().is_some() { out.push("…"); }
-    out.join("\n")
-}
 
 /// curl 失败时按退出码给出可执行的下一步提示（不改系统代理/证书，只解释原因）。
 fn curl_error_text(code: Option<i32>) -> String {
@@ -330,6 +318,14 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
                 "- 更新结果改为软件同风格的自绘弹窗\n- 修复关于页的 GitHub 链接",
             )),
         ),
+        "newer-long" => ok(
+            preview,
+            CheckOutcome::Newer(rel(
+                "v0.1.0-preview.3",
+                "Palingenesis v0.1.0 Preview 3",
+                "更新内容\n\n- 更新检查结果改为软件同风格的自绘弹窗\n- 修复关于页的 GitHub 链接\n- 补齐网络和 HTTP 错误提示\n- 更新通道改为可保存设置\n- 添加长更新日志的截断提示\n- 优化弹窗左右对齐\n- 其他稳定性修复\n- 还有更多内容没有显示",
+            )),
+        ),
         "newer-stable" => ok(
             stable,
             CheckOutcome::Newer(rel(
@@ -424,12 +420,6 @@ mod tests {
         assert!(matches!(stable, CheckOutcome::NoRelease));
     }
 
-    #[test]
-    fn release_notes_are_previewed_without_dumping_everything() {
-        let notes = release_notes_preview("a\n\nb\nc\nd\ne\nf\ng\n");
-        assert!(notes.contains('a'));
-        assert!(notes.ends_with('…'));
-    }
     #[test]
     fn malformed_and_non_array_json_are_reported_cleanly() {
         let bad = select_release("{not json", UpdateChannel::Preview).unwrap_err();
