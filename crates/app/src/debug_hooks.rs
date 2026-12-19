@@ -564,7 +564,7 @@ pub fn qa_update_demo(s: &mut AppState) {
         "none" => Ok(CheckOutcome::NoRelease),
         "error" => Err("无法连接 GitHub Releases（可能是网络、TLS 或 API 限流问题）".to_string()),
         _ => Ok(CheckOutcome::UpToDate(rel(
-            crate::APP_VERSION_TAG.trim_start_matches('v'),
+            crate::APP_VERSION_TAG,
             "Palingenesis Preview 1",
             "",
         ))),

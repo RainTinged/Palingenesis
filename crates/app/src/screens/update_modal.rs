@@ -1,7 +1,53 @@
 //! 更新检查结果弹窗（自绘，沿用重启弹窗的遮罩/卡片/按钮样式）。
+//! 版式取自 docs/design/previews/update-modal-round2/13-infobar.html。
 
 use super::*;
 use crate::platform::update::{CheckOutcome, UpdateChannel};
+use palingenesis_ui::theme::{brighten, rgb};
+
+/// InfoBar 语义色：成功横幅描边（设计稿 13）。
+const OK_LINE: u32 = rgb(0xCD, 0xE7, 0xCD);
+/// InfoBar 语义色：警告横幅描边。
+const WARN_LINE: u32 = rgb(0xF0, 0xD8, 0xA7);
+
+enum NoticeIcon {
+    Check,
+    Info,
+    Warn,
+    Cross,
+}
+
+/// 16 单位网格状态图标（与 `icons::state_icon` 同一笔触语言）。
+unsafe fn notice_icon(c: &Canvas, kind: NoticeIcon, x: i32, y: i32, s: i32, color: u32) {
+    match kind {
+        NoticeIcon::Check => icons::state_icon(c, StateIcon::Check, x, y, s, color),
+        NoticeIcon::Warn => icons::state_icon(c, StateIcon::Warn, x, y, s, color),
+        NoticeIcon::Cross => icons::state_icon(c, StateIcon::Cross, x, y, s, color),
+        NoticeIcon::Info => {
+            let k = s as f32 / 16.0;
+            let gx = |v: f32| x as f32 + v * k;
+            let gy = |v: f32| y as f32 + v * k;
+            let w = (1.8 * k).max(1.0);
+            c.round_stroke_f(gx(2.0), gy(2.0), 12.0 * k, 12.0 * k, 6.0 * k, color, w);
+            c.line_f(gx(8.0), gy(7.2), gx(8.0), gy(11.2), color, w);
+            c.dot_f(gx(8.0), gy(5.0), (2.0 * k).max(1.5), color);
+        }
+    }
+}
+
+/// 外链箭头（14px 视觉尺寸，16 视框）。
+fn external_arrow(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
+    let k = s as f32 / 16.0;
+    let gx = |v: f32| x as f32 + v * k;
+    let gy = |v: f32| y as f32 + v * k;
+    let w = (1.7 * k).max(1.0);
+    c.polyline_f(
+        &[(gx(6.0), gy(3.0)), (gx(13.0), gy(3.0)), (gx(13.0), gy(10.0))],
+        color,
+        w,
+    );
+    c.line_f(gx(13.0), gy(3.0), gx(6.5), gy(9.5), color, w);
+}
 
 fn clipped_lines(lines: Vec<String>, max: usize) -> Vec<String> {
     if lines.len() <= max {
@@ -24,11 +70,24 @@ pub(crate) unsafe fn update_notice_modal(
     let px = |v: i32| t.px(v);
     c.fill_alpha(area, 0x0B0D12, 54);
 
-    let card_w = px(480);
-    let pad = px(24);
-    let heading_size = t.font_title * 3 / 4;
+    // 卡片外框：560 宽、上 22 / 左右 24 / 下 20 内边距（设计稿 13）。
+    let card_w = px(560);
+    let pad_top = px(22);
+    let pad_x = px(24);
+    let pad_bottom = px(20);
+    let inner_w = card_w - pad_x * 2;
+    let border = px(1).max(1);
 
-    let (heading, body, accept): (String, String, &str) = match &notice.outcome {
+    let mut rich_body: Option<(String, String)> = None;
+    let (heading, body, accept, icon, ib_bg, ib_border, ib_fg): (
+        String,
+        String,
+        &str,
+        NoticeIcon,
+        u32,
+        u32,
+        u32,
+    ) = match &notice.outcome {
         Ok(CheckOutcome::Newer(rel)) => {
             let mut parts: Vec<String> = Vec::new();
             let name = rel.name.trim();
@@ -44,50 +103,116 @@ pub(crate) unsafe fn update_notice_modal(
             } else {
                 parts.join("\n\n")
             };
-            (format!("发现新版本 {}", rel.tag), body, "打开 GitHub Release")
+            (
+                format!("发现新版本 {}", rel.tag),
+                body,
+                "打开 GitHub Release",
+                NoticeIcon::Info,
+                t.accent_soft,
+                t.accent_line,
+                t.accent,
+            )
         }
-        Ok(CheckOutcome::UpToDate(rel)) => (
-            "已是最新版本".to_string(),
-            format!("{} 是当前通道的最新版本。", rel.tag),
-            "打开 Releases 页面",
-        ),
+        Ok(CheckOutcome::UpToDate(rel)) => {
+            let tag = rel.tag.trim().to_string();
+            let rest = " 是当前通道的最新版本。".to_string();
+            let body = format!("{tag}{rest}");
+            rich_body = Some((tag, rest));
+            (
+                "已是最新版本".to_string(),
+                body,
+                "打开 Releases 页面",
+                NoticeIcon::Check,
+                t.ok_soft,
+                OK_LINE,
+                t.ok,
+            )
+        }
         Ok(CheckOutcome::NoRelease) => {
             let body = if notice.channel == UpdateChannel::Stable {
                 "正式版通道还没有正式 Release。\n可以切换到测试版（Preview），或稍后再检查。".to_string()
             } else {
                 "暂时还没有已发布的 Release，请稍后再检查。".to_string()
             };
-            ("当前通道暂无已发布版本".to_string(), body, "打开 Releases 页面")
+            (
+                "当前通道暂无已发布版本".to_string(),
+                body,
+                "打开 Releases 页面",
+                NoticeIcon::Warn,
+                t.warn_soft,
+                WARN_LINE,
+                t.warn,
+            )
         }
         Err(err) => (
             "检查更新失败".to_string(),
             format!("{err}\n\n请检查网络后重试，或打开 GitHub Releases 页面手动查看。"),
             "打开 Releases 页面",
+            NoticeIcon::Cross,
+            t.danger_soft,
+            t.danger_line,
+            t.danger,
         ),
     };
 
-    let meta = format!(
-        "当前版本 {}  ·  更新通道 {}",
-        crate::APP_VERSION_TAG,
-        notice.channel.label(),
-    );
-    let body_lines = clipped_lines(
-        widgets::wrap_lines(c, &body, t.font_body, W_BODY, card_w - pad * 2),
-        6,
-    );
-    let heading_h = c.measure("汉", heading_size, W_STRONG).cy;
-    let meta_h = c.measure("汉", t.font_mini, W_BODY).cy;
-    let line_h = c.measure("汉", t.font_body, W_BODY).cy;
-    let gap_y = px(16);
+    // ── InfoBar 文案与尺寸 ──
+    let ib_pad_x = px(16);
+    let ib_pad_y = px(14);
+    let ib_gap = px(12);
+    let icon_sz = px(21);
+    let title_size = px(17); // 组件特例：成功卡标题 17/650
+    let body_size = t.font_caption; // 13
+    let text_w = (inner_w - border * 2 - ib_pad_x * 2 - icon_sz - ib_gap).max(0);
+    let title_h = c.measure("汉", title_size, W_TITLE).cy;
+    let body_line_h = c.measure("汉", body_size, W_BODY).cy;
+
+    let mut rich: Option<(String, String)> = None;
+    let mut wrapped: Vec<String> = Vec::new();
+    match rich_body {
+        Some((tag, rest)) => {
+            let rich_w = c.measure_mono(&tag, body_size, W_STRONG).cx
+                + c.measure(&rest, body_size, W_BODY).cx;
+            if rich_w <= text_w {
+                rich = Some((tag, rest));
+            } else {
+                wrapped = clipped_lines(
+                    widgets::wrap_lines(c, &body, body_size, W_BODY, text_w),
+                    6,
+                );
+            }
+        }
+        None => {
+            wrapped = clipped_lines(
+                widgets::wrap_lines(c, &body, body_size, W_BODY, text_w),
+                6,
+            );
+        }
+    }
+    let body_h = if rich.is_some() {
+        body_line_h
+    } else {
+        wrapped.len() as i32 * body_line_h
+    };
+    let ib_h = border * 2 + ib_pad_y * 2 + title_h + px(5) + body_h;
+
+    // ── 两列键值 ──
+    let kv_label_size = t.font_mini; // 12
+    let kv_value_size = t.font_caption; // 13
+    let kv_label_h = c.measure("汉", kv_label_size, W_BODY).cy;
+    let kv_value_h = c.measure("汉", kv_value_size, W_MEDIUM).cy;
+    let kv_h = kv_label_h + px(3) + kv_value_h;
+
+    let rule_h = px(1).max(1);
     let btn_h = t.btn_h;
-    let card_h = pad * 2
-        + heading_h
-        + px(8)
-        + meta_h
+    let card_h = pad_top
+        + ib_h
+        + px(16)
+        + kv_h
+        + px(16)
+        + rule_h
         + px(14)
-        + body_lines.len() as i32 * line_h
-        + gap_y
-        + btn_h;
+        + btn_h
+        + pad_bottom;
 
     let cx = (area.left + area.right) / 2;
     let cy = (area.top + area.bottom) / 2;
@@ -97,38 +222,81 @@ pub(crate) unsafe fn update_notice_modal(
     app.push(ElemKind::Blank, *area, true, false);
     c.sprite(SpriteId::Bar, &card);
 
-    let mut y = card.top + pad;
-    let heading_color = match &notice.outcome {
-        Ok(CheckOutcome::Newer(_)) => t.accent,
-        Ok(CheckOutcome::UpToDate(_)) => t.ok,
-        Ok(CheckOutcome::NoRelease) => t.ink,
-        Err(_) => t.danger,
-    };
-    c.text(card.left + pad, y, &heading, heading_color, heading_size, W_STRONG);
-    y += heading_h + px(8);
-    c.text(card.left + pad, y, &meta, t.ink3, t.font_mini, W_BODY);
-    y += meta_h + px(14);
-    for line in &body_lines {
-        c.text(card.left + pad, y, line, t.ink2, t.font_body, W_BODY);
-        y += line_h;
+    // ── 内嵌状态横幅（InfoBar）──
+    let ib = rc(card.left + pad_x, card.top + pad_top, inner_w, ib_h);
+    c.round_rect(&ib, ib_bg, ib_border, t.radius_lg);
+    let ix = ib.left + border + ib_pad_x;
+    let iy = ib.top + border + ib_pad_y + px(1);
+    notice_icon(c, icon, ix, iy, icon_sz, ib_fg);
+    let tx = ix + icon_sz + ib_gap;
+    let ty = ib.top + border + ib_pad_y;
+    c.text(tx, ty, &heading, t.ink, title_size, W_TITLE);
+    let body_y = ty + title_h + px(5);
+    if let Some((tag, rest)) = &rich {
+        let base = c.baseline_of(body_y, body_size, W_BODY);
+        c.text_baseline(tx, base, tag, t.ink, body_size, W_STRONG, true);
+        let tag_w = c.measure_mono(tag, body_size, W_STRONG).cx;
+        c.text_baseline(tx + tag_w, base, rest, t.ink2, body_size, W_BODY, false);
+    } else {
+        let mut by = body_y;
+        for line in &wrapped {
+            c.text(tx, by, line, t.ink2, body_size, W_BODY);
+            by += body_line_h;
+        }
     }
 
-    let btn_y = card.bottom - pad - btn_h;
-    c.fill(
-        &rc(card.left + pad, btn_y - gap_y, card_w - pad * 2, 1),
-        t.line,
+    // ── 两列键值：当前版本 / 更新通道 ──
+    let kv_y = ib.bottom + px(16);
+    let kv_x = card.left + pad_x + px(2);
+    let kv_pad = px(2);
+    let kv_gap = px(28);
+    let col_w = (inner_w - kv_pad * 2 - kv_gap) / 2;
+    let lx = kv_x;
+    let rx = kv_x + col_w + kv_gap;
+    let value_y = kv_y + kv_label_h + px(3);
+    c.text(lx, kv_y, "当前版本", t.ink3, kv_label_size, W_BODY);
+    c.text_ellipsis(
+        &rc(lx, value_y, col_w, kv_value_h),
+        crate::APP_VERSION_TAG,
+        t.ink,
+        kv_value_size,
+        W_MEDIUM,
+        true,
     );
-    let gap = px(10);
-    let bw = (card_w - pad * 2 - gap) / 2;
-    let close = rc(card.left + pad, btn_y, bw, btn_h);
-    let open = rc(close.right + gap, btn_y, bw, btn_h);
+    c.text(rx, kv_y, "更新通道", t.ink3, kv_label_size, W_BODY);
+    c.text_ellipsis(
+        &rc(rx, value_y, col_w, kv_value_h),
+        notice.channel.label(),
+        t.ink,
+        kv_value_size,
+        W_MEDIUM,
+        false,
+    );
+
+    // ── 分隔线 + 右对齐按钮 ──
+    let btn_y = card.bottom - pad_bottom - btn_h;
+    let rule_y = btn_y - px(14) - rule_h;
+    c.fill(&rc(card.left + pad_x, rule_y, inner_w, rule_h), t.line);
+
+    let btn_size = t.font_body;
+    let btn_gap = px(10);
+    let ghost_pad = px(16);
+    let primary_pad = px(18);
+    let icon_gap = px(7);
+    let arrow_sz = px(14);
+    let close_label = "关闭";
+    let close_w = c.measure(close_label, btn_size, W_STRONG).cx + ghost_pad * 2;
+    let open_label_w = c.measure(accept, btn_size, W_STRONG).cx;
+    let open_w = open_label_w + icon_gap + arrow_sz + primary_pad * 2;
+    let open = rc(card.right - pad_x - open_w, btn_y, open_w, btn_h);
+    let close = rc(open.left - btn_gap - close_w, btn_y, close_w, btn_h);
 
     let id = app.elems.len();
     widgets::button(
         c,
         t,
         &close,
-        "关闭",
+        close_label,
         BtnVariant::Ghost,
         BtnState {
             hovered: app.hover == Some(id),
@@ -139,17 +307,23 @@ pub(crate) unsafe fn update_notice_modal(
     app.push(ElemKind::Act(Action::UpdateDialogClose), close, true, false);
 
     let id2 = app.elems.len();
-    widgets::button(
-        c,
-        t,
-        &open,
-        accept,
-        BtnVariant::Primary,
-        BtnState {
-            hovered: app.hover == Some(id2),
-            pressed: app.pressed == Some(id2),
-            enabled: true,
-        },
-    );
+    let hovered = app.hover == Some(id2);
+    let pressed = app.pressed == Some(id2);
+    let fill = if pressed {
+        brighten(t.accent, 0.94)
+    } else if hovered {
+        brighten(t.accent, 1.08)
+    } else {
+        t.accent
+    };
+    c.round_rect(&open, fill, fill, t.radius_md);
+    let label_sz = c.measure(accept, btn_size, W_STRONG);
+    let content_w = label_sz.cx + icon_gap + arrow_sz;
+    let content_x = open.left + ((open_w - content_w) / 2).max(0);
+    let label_y = open.top + (btn_h - label_sz.cy) / 2;
+    c.text(content_x, label_y, accept, t.accent_ink, btn_size, W_STRONG);
+    let arrow_x = content_x + label_sz.cx + icon_gap;
+    let arrow_y = open.top + (btn_h - arrow_sz) / 2;
+    external_arrow(c, arrow_x, arrow_y, arrow_sz, t.accent_ink);
     app.push(ElemKind::Act(Action::UpdateDialogOpen), open, true, false);
 }
