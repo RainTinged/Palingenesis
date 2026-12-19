@@ -1,0 +1,237 @@
+//! 设计令牌：全站唯一的颜色/圆角/间距/字号来源。
+//! 与 docs/design/design-tokens.md v1.1 对账（2026-11-29）。
+//! v1 固定全浅色（Fluent 原生蓝）；深色令牌存档于设计文档 §2，v2 换表即得。
+//! 纪律：所有控件只从 Theme 取值，不允许私自绘制。
+
+/// GDI COLORREF 布局为 0x00BBGGRR。
+pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    (b as u32) << 16 | (g as u32) << 8 | r as u32
+}
+
+/// 亮度调整（hover/pressed 变体；正式实现为烘焙位图，运行时计算为过渡方案）。
+pub fn brighten(c: u32, f: f32) -> u32 {
+    let ch = |v: u32| ((v as f32 * f).round() as u32).min(255);
+    let r = ch(c & 0xFF);
+    let g = ch((c >> 8) & 0xFF);
+    let b = ch((c >> 16) & 0xFF);
+    b << 16 | g << 8 | r
+}
+
+// 字重（GDI 数值字重）
+pub const W_TITLE: i32 = 650;
+pub const W_STRONG: i32 = 600;
+pub const W_MEDIUM: i32 = 500;
+pub const W_BODY: i32 = 400;
+
+#[derive(Clone, Copy)]
+pub struct Theme {
+    /// 生成这份主题的界面 DPI（基准 96）。`px` 与 `scaled` 共用同一取整规则，
+    /// 非标准 DPI（110/125/150/175%…）不再靠 `sp1 / 4` 二次截断。
+    pub dpi: u32,
+    // §1 色板 light
+    pub bg: u32,
+    pub surface: u32,
+    pub card: u32,
+    pub ink: u32,
+    pub ink2: u32,
+    pub ink3: u32,
+    pub line: u32,
+    pub line_strong: u32,
+    pub accent: u32,
+    pub accent_ink: u32,
+    pub accent_soft: u32,
+    pub accent_line: u32,
+    pub danger: u32,
+    pub danger_soft: u32,
+    pub danger_line: u32,
+    pub ok: u32,
+    pub ok_soft: u32,
+    pub warn: u32,
+    pub warn_soft: u32,
+    /// 滚动条拇指（列表内滚 / 整页滚动共用）。
+    pub sbar: u32,
+    // §4 字号（4 档 + mini）
+    pub font_title: i32,
+    pub font_strong: i32,
+    pub font_body: i32,
+    pub font_caption: i32,
+    pub font_mini: i32,
+    // §5 间距（4px 基数）
+    pub sp1: i32,
+    pub sp2: i32,
+    pub sp3: i32,
+    pub sp4: i32,
+    pub sp6: i32,
+    pub sp8: i32,
+    // §6 圆角
+    pub radius_sm: i32,
+    pub radius_md: i32,
+    pub radius_lg: i32,
+    pub radius_nav: i32,
+    // §8 控件尺寸
+    pub btn_h: i32,
+    pub btn_pad: i32,
+    pub nav_h: i32,
+    pub nav_w: i32,
+    pub nav_pad: i32,
+    pub nav_gap: i32,
+    pub content_top: i32,
+    pub content_side: i32,
+    pub footer_pad: i32,
+}
+
+/// 明色主题（v1 唯一主题）。
+pub const LIGHT: Theme = Theme {
+    dpi: 96,
+    bg: rgb(0xF3, 0xF4, 0xF6),
+    surface: rgb(0xF9, 0xF9, 0xF9),
+    card: rgb(0xFF, 0xFF, 0xFF),
+    ink: rgb(0x20, 0x20, 0x20),
+    ink2: rgb(0x5D, 0x60, 0x66),
+    // 三级文字：原来 #8A8D93 在浅底上只有 3.2:1，小字号配灰阶抗锯齿会"发虚"。
+    // 压到 #71757C（约 4.9:1），仍是明确的次要层级。
+    ink3: rgb(0x71, 0x75, 0x7C),
+    line: rgb(0xE5, 0xE6, 0xE8),
+    line_strong: rgb(0xD5, 0xD7, 0xDA),
+    accent: rgb(0x00, 0x67, 0xC0),
+    accent_ink: rgb(0xFF, 0xFF, 0xFF),
+    accent_soft: rgb(0xEA, 0xF3, 0xFB),
+    accent_line: rgb(0xB9, 0xD7, 0xF0),
+    danger: rgb(0xC4, 0x2B, 0x1C),
+    danger_soft: rgb(0xFD, 0xEC, 0xEA),
+    danger_line: rgb(0xF0, 0xB9, 0xB2),
+    ok: rgb(0x0F, 0x7B, 0x0F),
+    ok_soft: rgb(0xEA, 0xF6, 0xEA),
+    warn: rgb(0x9A, 0x67, 0x00),
+    warn_soft: rgb(0xFF, 0xF4, 0xE5),
+    sbar: rgb(0xA9, 0xAC, 0xB3),
+    font_title: 24,
+    font_strong: 15,
+    font_body: 14,
+    font_caption: 13,
+    font_mini: 12,
+    sp1: 4,
+    sp2: 8,
+    sp3: 12,
+    sp4: 16,
+    sp6: 24,
+    sp8: 32,
+    radius_sm: 4,
+    radius_md: 6,
+    radius_lg: 8,
+    radius_nav: 7,
+    btn_h: 33,
+    btn_pad: 17,
+    nav_h: 38,
+    nav_w: 184,
+    nav_pad: 10,
+    nav_gap: 4,
+    content_top: 18,
+    content_side: 24,
+    footer_pad: 10,
+};
+
+impl Theme {
+    /// 按系统 DPI 缩放尺寸类令牌（颜色不变）。
+    pub fn scaled(&self, dpi: u32) -> Theme {
+        let dpi = dpi.max(1);
+        let s = |v: i32| round_dpi(v, dpi);
+        Theme {
+            dpi,
+            font_title: s(self.font_title),
+            font_strong: s(self.font_strong),
+            font_body: s(self.font_body),
+            font_caption: s(self.font_caption),
+            font_mini: s(self.font_mini),
+            sp1: s(self.sp1),
+            sp2: s(self.sp2),
+            sp3: s(self.sp3),
+            sp4: s(self.sp4),
+            sp6: s(self.sp6),
+            sp8: s(self.sp8),
+            radius_sm: s(self.radius_sm),
+            radius_md: s(self.radius_md),
+            radius_lg: s(self.radius_lg),
+            radius_nav: s(self.radius_nav),
+            btn_h: s(self.btn_h),
+            btn_pad: s(self.btn_pad),
+            nav_h: s(self.nav_h),
+            nav_w: s(self.nav_w),
+            nav_pad: s(self.nav_pad),
+            nav_gap: s(self.nav_gap),
+            content_top: s(self.content_top),
+            content_side: s(self.content_side),
+            footer_pad: s(self.footer_pad),
+            ..*self
+        }
+    }
+
+    /// 把 96 DPI 设计稿像素换算成当前 DPI 的整数像素。
+    /// 全站（控件、页面布局、9-slice 几何）都读这一条规则：四舍五入，
+    /// 不做 `* dpi / 96` 的向下截断（例如 125% 时 14px→18、sp1→5，而 16px→21 不变，
+    /// 旧实现会让字体与间距/圆角各自按不同比例截断，几何错位）。
+    pub fn px(&self, v: i32) -> i32 {
+        scaled_px(self.dpi, v)
+    }
+}
+
+/// 不依赖 Theme 实例的同一套 DPI 取整（窗口/监视器尺寸计算也读这里）。
+pub fn scaled_px(dpi: u32, v: i32) -> i32 {
+    round_dpi(v, dpi.max(1))
+}
+
+fn round_dpi(v: i32, dpi: u32) -> i32 {
+    let n = v as i64 * dpi as i64;
+    // 对负数也按绝对值四舍五入（当前令牌均为正，保留通用性）。
+    let rounded = if n >= 0 { (n + 48) / 96 } else { -((-n + 48) / 96) };
+    rounded.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_tokens_round_instead_of_truncating() {
+        let t = LIGHT.scaled(110);
+        assert_eq!(t.dpi, 110);
+        assert_eq!(t.font_body, 16); // 14 * 110 / 96 = 16.04
+        assert_eq!(t.sp4, 18); // 18.33
+        assert_eq!(t.px(14), 16);
+        assert_eq!(t.px(10), 11); // 11.46 -> 11（四舍五入）
+        assert_eq!(t.px(96), 110);
+        assert_eq!(t.px(0), 0);
+    }
+
+    #[test]
+    fn standard_tiers_are_exact_multiples() {
+        for dpi in [96u32, 120, 144, 192] {
+            let t = LIGHT.scaled(dpi);
+            assert_eq!(t.sp1, 4 * dpi as i32 / 96);
+            assert_eq!(t.px(8), 8 * dpi as i32 / 96);
+            assert_eq!(t.px(96), dpi as i32);
+            assert_eq!(t.radius_lg, LIGHT.radius_lg * dpi as i32 / 96);
+        }
+        // LIGHT 自身保持 96 DPI 的精确值。
+        assert_eq!(LIGHT.px(16), 16);
+        assert_eq!(LIGHT.dpi, 96);
+    }
+
+    #[test]
+    fn nonstandard_dpi_uses_same_rounding_for_tokens_and_px() {
+        for dpi in [100u32, 110, 125, 150, 168, 175, 225, 250] {
+            let t = LIGHT.scaled(dpi);
+            assert_eq!(t.px(4), t.sp1);
+            assert_eq!(t.px(8), t.sp2);
+            assert_eq!(t.px(16), t.sp4);
+            assert_eq!(t.px(LIGHT.radius_lg), t.radius_lg);
+            // 相邻设计像素缩放后必须单调不降，不能像整数截断那样出现平台。
+            let mut prev = 0;
+            for v in 0..=96 {
+                let p = t.px(v);
+                assert!(p >= prev, "dpi {dpi}: px({v})={p} < {prev}");
+                prev = p;
+            }
+        }
+    }
+}

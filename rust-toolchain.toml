@@ -1,0 +1,5 @@
+# 固定工具链保证可复现构建（LetRecovery 同款思路）。
+# rust-src 是 Win7 tier-3 target（x86_64-win7-windows-msvc）build-std 的前提。
+[toolchain]
+channel = "1.100.1"
+components = ["rust-src", "rustfmt", "clippy"]

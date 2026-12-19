@@ -1,0 +1,13 @@
+Intel RST VMD driver package: intel-vmd-current
+Version: 20.2.12.1036
+Source: Microsoft Update Catalog (official Microsoft-hosted driver update)
+Catalog Update ID: d3ccf9fc-2543-4b7b-9ff0-369264a693be
+Source CAB SHA-256: a5dce6b59b3775d2f0519eeca69a5ef8754b0ab147474377c2684c6d9e8b47d9
+Hardware IDs: PCI\VEN_8086&DEV_467F, PCI\VEN_8086&DEV_A77F, PCI\VEN_8086&DEV_7D0B, PCI\VEN_8086&DEV_AD0B
+Driver provider: Intel Corporation. Use and redistribution are subject to Intel's license terms and Microsoft Update Catalog terms.
+Files:
+  iaStorVD.cat  12577  cf1ccddf06d502162fced96f11a0664ab36ea1b167cb795d14f410d4737df2ab
+  iaStorVD.inf  28570  fde7e9089c5eafda7ad6b3cea83f46f65dae21ede6ea50960fe7a923ad4a80a7
+  iaStorVD.sys  1624192  0d4017cb74827b6fd39365628829f54c9cf675891e6a511f2a23a2ace2ca9b8a
+  RstMwEventLogMsg.dll  30848  a3de1a8fb790bfc3e7bf126ec6aec20c56c165bfc49af55b93a84e12236b3585
+  RstMwService.exe  2066560  826ccc62ecfe4121df5db73382fd32c57384abbf8b6280ad0f6a5c54af87485d

@@ -1,0 +1,763 @@
+{
+  "schema": 1,
+  "description": "Bundled driver payload: Builtin/Win7 (NVMe/USB3), Builtin/Win10 + Builtin/Win11 (Intel VMD storage controller)",
+  "win7": {
+    "nvme": {
+      "architecture": "amd64",
+      "install_order": [
+        "Windows6.1-KB2990941-v3-x64.cab",
+        "Windows6.1-KB3087873-v2-x64.cab"
+      ],
+      "files": [
+        {
+          "path": "Windows6.1-KB2990941-v3-x64.cab",
+          "size": 6062245,
+          "sha256": "3ecc3fe4e588cc308690093fa65e91b87161e806c2b784c093f6e67a5f3828aa"
+        },
+        {
+          "path": "Windows6.1-KB3087873-v2-x64.cab",
+          "size": 539077,
+          "sha256": "3589d4f6fa3f024b7f9aa764f0f10d9fb4735f0c6a90cd11c52d4e5fc230ee22"
+        }
+      ]
+    },
+    "usb3": [
+      {
+        "directory": "amd30h",
+        "architectures": [
+          "x86",
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "amdhub30.cat",
+            "size": 9615,
+            "sha256": "c97d62fa98d82d55630e850e49b3f4c0bed719fb679c2ebd0e4337aaea447094"
+          },
+          {
+            "path": "amdhub30.inf",
+            "size": 4636,
+            "sha256": "fce4266aea73c1836e7cf3011d9d40dcb65683d0bff5988052f729df726a321f"
+          },
+          {
+            "path": "amdxhc.cat",
+            "size": 9603,
+            "sha256": "7fd27bd04988923e23751e906924119a7080f0b6e4e5ca685df6154023818e40"
+          },
+          {
+            "path": "amdxhc.inf",
+            "size": 2147,
+            "sha256": "b448c6921a60c262caded0798634951d69743135253a966833e9a1e239c7172b"
+          },
+          {
+            "path": "x64/amdhub30.sys",
+            "size": 117744,
+            "sha256": "804609e749e3f3c6bf1e52832a2bc6e39a15cc288c852480fe14882f157f57f2"
+          },
+          {
+            "path": "x64/amdxhc.sys",
+            "size": 237552,
+            "sha256": "b115900d5c5fccc8287ceddbebd6cf645b65eb5def01ee0d11b5c7c0d818b002"
+          },
+          {
+            "path": "x86/amdhub30.sys",
+            "size": 95216,
+            "sha256": "a2189adc3addc66ceffd30091437fb1ab18b9b36697fa44cf39eca215bbdd7c2"
+          },
+          {
+            "path": "x86/amdxhc.sys",
+            "size": 188400,
+            "sha256": "e7ddaf462a774e3c5ad2cae818b42fca7fd6b00cd98bd12de54c454cc0581016"
+          }
+        ]
+      },
+      {
+        "directory": "amd30ryzen",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "amdhub3.cat",
+            "size": 10679,
+            "sha256": "0568a7300255e8d88ab1b025617afca1c9f3d26314a418f008fa3deaa1620031"
+          },
+          {
+            "path": "amdhub3.inf",
+            "size": 2591,
+            "sha256": "b5bc256d20b7c16d8e281e1c7c6ddb6cce3ccd55b2fdd6dcb4f25601aed277c9"
+          },
+          {
+            "path": "amdhub3.sys",
+            "size": 162056,
+            "sha256": "6f92545d55fc765fb7bffafef76858398065d6b1bafff5f7ac31f840bf4f5bfd"
+          },
+          {
+            "path": "amdxhc.inf",
+            "size": 1854,
+            "sha256": "b984fea2b03a5082ff7f95df8b2c35be22db5de2f1124f936271cbea6afbaa7c"
+          },
+          {
+            "path": "amdxhci.cat",
+            "size": 10677,
+            "sha256": "a471526ef15c91f7e8643867dc7530c6ac707728c1b110d9f572b0a69b0ea06d"
+          },
+          {
+            "path": "amdxhci.sys",
+            "size": 348936,
+            "sha256": "ad0aeda775c44f95b912549959f56d2667b4b0815a777841abd60bae9d236a39"
+          }
+        ]
+      },
+      {
+        "directory": "amd3110013",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "amdRhub3.cat",
+            "size": 11031,
+            "sha256": "8865ac39b1e1a7a8f0bacc19189527e1aa3996845edf790215f07ef5cbbb49e9"
+          },
+          {
+            "path": "amdRhub3.inf",
+            "size": 2573,
+            "sha256": "8aec4dcc4bd8e7577730f18a23106829ea28a2c2860f3d17449a04e20127a666"
+          },
+          {
+            "path": "amdRhub3.sys",
+            "size": 173248,
+            "sha256": "130437967b6b025943573beb5d1e39d07205e77544ffae9abf8950c7240ad1d6"
+          },
+          {
+            "path": "amdRxhc.inf",
+            "size": 2325,
+            "sha256": "cb64115e2a381913f9e6e0fc47a21433105c608feb35f95de5d574d9b9941df4"
+          },
+          {
+            "path": "amdRxhci.cat",
+            "size": 11029,
+            "sha256": "398dd6d814d3e3ab3c34691472948449d8b629d9aaea52673d17e79c7cf4de89"
+          },
+          {
+            "path": "amdRxhci.sys",
+            "size": 359104,
+            "sha256": "8c8dcc4e071a5eb3c6a3e3d314fa807e96e823900a9b29c02599dfa58538aa46"
+          }
+        ]
+      },
+      {
+        "directory": "amd311053",
+        "architectures": [
+          "x86",
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "amdhub31.cat",
+            "size": 13142,
+            "sha256": "2eb6830bddb8b206f0499f5057f8e01433568db4c026c7c24e9c76ee5375c9d9"
+          },
+          {
+            "path": "amdhub31.inf",
+            "size": 23759,
+            "sha256": "b514192b23ed67460f4e515bab605d7143960ccb49b494382a1afb7a55ca0c8a"
+          },
+          {
+            "path": "amdhub31.msi",
+            "size": 116224,
+            "sha256": "b6652f27c7885c135cb29a1a96136d505da05e8974c59c307d39732ab459d6c6"
+          },
+          {
+            "path": "amdxhc31.cat",
+            "size": 13142,
+            "sha256": "8a73f2bf546f3047a3801dd2f606da5e97a094c93675cfbfb04f92d9f0b6c82f"
+          },
+          {
+            "path": "amdxhc31.inf",
+            "size": 37352,
+            "sha256": "a95de3979a8af18a67bf1a6793c45cc934a7b1a7b336c5874f46dd9c6a36c443"
+          },
+          {
+            "path": "amdxhc31.msi",
+            "size": 116736,
+            "sha256": "78e5b3aa7df35d9a2d8426b19915dd2986f8008024296c84d636f2b428754179"
+          },
+          {
+            "path": "x64/amdhub31.sys",
+            "size": 154464,
+            "sha256": "bc51a36d3bbb3fd155b1738b59e901ecb03809aaf3098707f73100076f008f7a"
+          },
+          {
+            "path": "x64/amdxhc31.sys",
+            "size": 465248,
+            "sha256": "cd4e891937f5d4386f11c91859503bd73dccbe7472138741b7431b8c2612a16e"
+          }
+        ]
+      },
+      {
+        "directory": "ASMedia",
+        "architectures": [
+          "x86",
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "amd64/asmthub3.sys",
+            "size": 155392,
+            "sha256": "ee388d46f4a5caa64a8ac2ee12f6008119a172fcf4ef28acf1be0088ad114d6e"
+          },
+          {
+            "path": "amd64/asmtxhci.sys",
+            "size": 470272,
+            "sha256": "941eeff00b47b91fdf6e4ddede0b65357a87cf732716571e05a8d818e1538fc5"
+          },
+          {
+            "path": "amd64/asmtxhcicoinstaller.dll",
+            "size": 27904,
+            "sha256": "00df626066fbc49ddf4c2269acfd8dda0c622b1516f5f9b302d85851e4fb2b60"
+          },
+          {
+            "path": "asmthub3.cat",
+            "size": 23330,
+            "sha256": "1e4e3a8435f1971745415124f8fecce96dc751a4d3d24c2ef8412402dfc0cf88"
+          },
+          {
+            "path": "asmthub3.inf",
+            "size": 19041,
+            "sha256": "3933cfe5bd1ddd3a9015b36421b7ff2e19e69b24bd768f11f0d7bf7522c700c4"
+          },
+          {
+            "path": "asmtxhci.cat",
+            "size": 24218,
+            "sha256": "30461aa15e05ba14a93ee7796bcd25344bb0b2a7a0348eeaabad09974feeb295"
+          },
+          {
+            "path": "asmtxhci.inf",
+            "size": 297007,
+            "sha256": "c411343619d2eaa734f7c9400fa1a105aae44c66c5728fa58e5e2aaa2b80e082"
+          },
+          {
+            "path": "i386/asmthub3.sys",
+            "size": 124672,
+            "sha256": "837491bc1ae5336582e454f0906b2fec2bcc9fb5d72e304953c9702780dab6b9"
+          },
+          {
+            "path": "i386/asmtxhci.sys",
+            "size": 378112,
+            "sha256": "138e553cbd0d98afc50080f5406de823f3c2f58873048832a3e4d94ea37b6523"
+          },
+          {
+            "path": "i386/asmtxhcicoinstaller.dll",
+            "size": 26368,
+            "sha256": "2ebe438629e350328dd0cc483d344527057a55939fc3386d431746afa49be9b4"
+          },
+          {
+            "path": "ia64/asmthub3.sys",
+            "size": 396032,
+            "sha256": "425cb36e8fa84eccf9d7d8c80e9cc182e1f0c03029e6beebd38dd0efb9074428"
+          },
+          {
+            "path": "ia64/asmtxhci.sys",
+            "size": 1215232,
+            "sha256": "de24cc8bf9787d811f7ae8be1d818f0d95c9c1c4ada201e6f24e9d9f40d4ade2"
+          },
+          {
+            "path": "ia64/asmtxhcicoinstaller.dll",
+            "size": 41216,
+            "sha256": "899895ff69f93a4f88ab33860beb749378283b33567f48530864f1f5db7483eb"
+          }
+        ]
+      },
+      {
+        "directory": "etron",
+        "architectures": [
+          "x86",
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "EtronHUB3.SYS",
+            "size": 65408,
+            "sha256": "4e492e1441a5bdea248a2a908a10d5db0b9ae530312e243d9c1afb002794b965"
+          },
+          {
+            "path": "EtronSTOR.SYS",
+            "size": 39296,
+            "sha256": "23d0f90169f9a12c37037d56c87368ca827cfefa9d7a71341d83eb4d92e32188"
+          },
+          {
+            "path": "etronxhci.cat",
+            "size": 10532,
+            "sha256": "57201cb871e74c9cd41126ca03beb1c3f3efde291d607fdadc312f279567a32d"
+          },
+          {
+            "path": "EtronXHCI.INF",
+            "size": 7842,
+            "sha256": "536c8d08724e0dd45c6d6c7bc52d72fbf3e642afa94e01ec77d98577673c5260"
+          },
+          {
+            "path": "EtronXHCI.SYS",
+            "size": 94208,
+            "sha256": "4ebf7f1394f0c9f90676802fff5fc5dc34a8cf703df347b432936ed09e64422e"
+          }
+        ]
+      },
+      {
+        "directory": "intel7th",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "iusb3hcs.cat",
+            "size": 8563,
+            "sha256": "34526f09f0d76d90055b799c0d511a34455793e4da4e16b94621a52b989ffa9c"
+          },
+          {
+            "path": "iusb3hcs.inf",
+            "size": 27936,
+            "sha256": "5c2d591a942e2fe09cd93445bf5174e4da7c9afca5069a584fa84f3619264aa1"
+          },
+          {
+            "path": "iusb3hcs.sys",
+            "size": 20464,
+            "sha256": "3423d53842cab2473eece6ef90ed25765b3db9d85ea5d3a4d2c59a947a959f4d"
+          },
+          {
+            "path": "iusb3hub.cat",
+            "size": 8566,
+            "sha256": "b0fd02a07345ec74ff51e7f9c37768e586f07189fc5dc6d3c088982bc014c3a0"
+          },
+          {
+            "path": "iusb3hub.inf",
+            "size": 27876,
+            "sha256": "2315b19502be4780ea4d79a1bafc3d1dd7b762a03caa6d4b024873828c38afd5"
+          },
+          {
+            "path": "IUsb3Hub.man",
+            "size": 178206,
+            "sha256": "eefc70358ed93d85fe0872dfb238fec460d594b76aa6d50d04e88f7e37f90996"
+          },
+          {
+            "path": "iusb3hub.sys",
+            "size": 358896,
+            "sha256": "11757969fcaa14c1dcd4cf06c11ba9ea528c2cd4c6f0c2f5c4efffa82aaa22a6"
+          },
+          {
+            "path": "iusb3xhc.cat",
+            "size": 8582,
+            "sha256": "2fe5fed4151d66afe85b06e4fd6315ba6a37ba0b3283ce1d16989ee1edcfa575"
+          },
+          {
+            "path": "iusb3xhc.inf",
+            "size": 17994,
+            "sha256": "68ac033212f817f6f8f1a7aa2c8b474cecc053446810047efda09af8b69345a1"
+          },
+          {
+            "path": "iusb3xhc.man",
+            "size": 467270,
+            "sha256": "fc7b21106d1e84e4db834055b44fb448fb457f458ca71d81f8139e98fc732c97"
+          },
+          {
+            "path": "iusb3xhc.sys",
+            "size": 795632,
+            "sha256": "517938881a8395b36847838407e1bde2c0a982af544cecc44c86beea382e9e63"
+          },
+          {
+            "path": "WdfCoInstaller01009.dll",
+            "size": 1721576,
+            "sha256": "18487b4ff94edccc98ed59d9fca662d4a1331c5f1e14df8db3093256dd9f1c3e"
+          }
+        ]
+      },
+      {
+        "directory": "intel8th+",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "iusb3hcs.cat",
+            "size": 8547,
+            "sha256": "64d15e147cc114c8adadbe763896dce04d96f1211691cf07aa9c3ffd7a78f4be"
+          },
+          {
+            "path": "iusb3hcs.inf",
+            "size": 28598,
+            "sha256": "e22920e0062d5a4f049baa066fb2e17c9b21e0b1f9b6daa247f068ebd6deff76"
+          },
+          {
+            "path": "iusb3hcs.sys",
+            "size": 23552,
+            "sha256": "89666d6dcd5477ac50b2d73df9ded1aebc14fafba4120e705603842e7a85f133"
+          },
+          {
+            "path": "iusb3hub.cat",
+            "size": 8622,
+            "sha256": "e6b6daa1fb6e23da72ddc6baeb0e526279ace98954843fbdd8e180b9273f9421"
+          },
+          {
+            "path": "iusb3hub.inf",
+            "size": 40854,
+            "sha256": "6a120389743a1e4dd25bd92ed7f405b68a0ca8dbfbc59809b5faeb8a6400ea93"
+          },
+          {
+            "path": "IUsb3Hub.man",
+            "size": 178206,
+            "sha256": "eefc70358ed93d85fe0872dfb238fec460d594b76aa6d50d04e88f7e37f90996"
+          },
+          {
+            "path": "iusb3hub.sys",
+            "size": 401408,
+            "sha256": "cd3e47d1a7439d545d7171dc7f17374932f389eb6a008c9906b26abbe050e62e"
+          },
+          {
+            "path": "iusb3xhc.cat",
+            "size": 11736,
+            "sha256": "ac94266d27f1a813207c89513b38726566f3300eea54e7ba30f848f99830256f"
+          },
+          {
+            "path": "iusb3xhc.inf",
+            "size": 36384,
+            "sha256": "d4d07e6854e08e80c4049be5a4b91284b75c2bc412863b53739651f06da079bf"
+          },
+          {
+            "path": "iusb3xhc.man",
+            "size": 468858,
+            "sha256": "c57d5595cb9b9221c174d1603fbef3abbb3bbdd9e9a56b8d05e58afa14e5851a"
+          },
+          {
+            "path": "iusb3xhc.sys",
+            "size": 816640,
+            "sha256": "f9c2220f17f4d47883d525292254bb71d218c9b2ac1adebe3aaf23e3f050d286"
+          },
+          {
+            "path": "WdfCoInstaller01009.dll",
+            "size": 1726464,
+            "sha256": "dc2fb85da7f6b58b514ee46ed3512b8c5ccbdbb4c51cbefd712b6e280adcba74"
+          }
+        ]
+      },
+      {
+        "directory": "inteltitan",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "tusb3hub.cat",
+            "size": 8992,
+            "sha256": "5903f1df6a38bdbe783289918d8d14f44c87361d05564c88ee8507af8562364b"
+          },
+          {
+            "path": "tusb3hub.inf",
+            "size": 40556,
+            "sha256": "d6801d90c3eab5d9469e54e27b70e5ff6d5896fc9915038cada46fca069e2cc8"
+          },
+          {
+            "path": "tusb3hub.sys",
+            "size": 409128,
+            "sha256": "c8875c8d03d0e6eea028f616a9575db892f2ad02f421da817a5cea27ccae232c"
+          },
+          {
+            "path": "tusb3xhc.cat",
+            "size": 8992,
+            "sha256": "b0d8a9a0e13c19c08d725dd47d74e4ba82b59b9731e9a1202fcfb7447ff6bd59"
+          },
+          {
+            "path": "tusb3xhc.inf",
+            "size": 30942,
+            "sha256": "6cdd9711203dba06601d5d5d3d09ef280262f6775d7e68790cc4153b73fb34aa"
+          },
+          {
+            "path": "tusb3xhc.sys",
+            "size": 824872,
+            "sha256": "1fcb9505aad4374c94cd45a5cdcb8c726af81aded490db3b1268a2954ee55ec5"
+          }
+        ]
+      },
+      {
+        "directory": "RenesasGen1",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "nusb3co.dll",
+            "size": 81920,
+            "sha256": "9f390ff3844eb516caeb8535ec38759c4291d79a9bfcfee696610cfb6c7894e3"
+          },
+          {
+            "path": "nusb3hub.cat",
+            "size": 8383,
+            "sha256": "6f3b96a4ec65a2917ac7efb2962c3c5beec999a6e2ebdfd62eada4035bc85abc"
+          },
+          {
+            "path": "nusb3hub.inf",
+            "size": 2591,
+            "sha256": "9f7fd10751925976ff4724a89d63651a86df20a3c26f67d9a77fe58cd3060997"
+          },
+          {
+            "path": "nusb3hub.sys",
+            "size": 107912,
+            "sha256": "407bd335fe7c87dfbd9ede49bdd828263d8c8d25c8216ff04ac70320e74ae8b6"
+          },
+          {
+            "path": "nusb3xhc.cat",
+            "size": 8780,
+            "sha256": "62c5d1b093111a0201bcc3575d8dd8c8854577c4d9704158409cc5a7ce1c0de6"
+          },
+          {
+            "path": "nusb3xhc.inf",
+            "size": 2286,
+            "sha256": "58296b391289b399707af6f275a617775d0af0426be9712df8b50926c179351c"
+          },
+          {
+            "path": "nusb3xhc.sys",
+            "size": 226696,
+            "sha256": "d26c921679888d90eec6fbfdf3884ff151e4c28fd3920ce7f3ab58a8eef3845e"
+          }
+        ]
+      },
+      {
+        "directory": "RenesasGen2",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "rusb3co.dll",
+            "size": 81920,
+            "sha256": "2a61157b6134afd3ae28a48b0ef3d44f3552c93008c5cebf7c2cad0d00be6068"
+          },
+          {
+            "path": "rusb3hub.cat",
+            "size": 8919,
+            "sha256": "c196022a261f14b3c955196497eb711e437a3afb36ad87622af2bcb2c4cfd23b"
+          },
+          {
+            "path": "rusb3hub.inf",
+            "size": 2991,
+            "sha256": "47e18f4bb9a9934d55ac19dc7faa1c5f1db04214355d534cc040a7de22f4076f"
+          },
+          {
+            "path": "rusb3hub.sys",
+            "size": 114568,
+            "sha256": "a1be2758ee21cbfb00e6f32d3c62323d890bd9ad177e880390cfad9f5326a9b3"
+          },
+          {
+            "path": "rusb3xhc.cat",
+            "size": 9316,
+            "sha256": "4ec1531fc29eb6d9da6e9626963c09ebc5e5dc624d0e880b5235d8557c353b04"
+          },
+          {
+            "path": "rusb3xhc.inf",
+            "size": 2977,
+            "sha256": "2e738d958a4e1b4c04fa05ead2d779f23d079cc037c3235257ee58bbb3b9e0b6"
+          },
+          {
+            "path": "rusb3xhc.sys",
+            "size": 230280,
+            "sha256": "3bca3269a6eca501508f2bac56db9c0b2dad3dda853c5fb168e4c628a94e1c83"
+          }
+        ]
+      },
+      {
+        "directory": "Texas",
+        "architectures": [
+          "x86",
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "amd64/tihub3.sys",
+            "size": 145904,
+            "sha256": "f0ea6accb89c6b9f326d370ca65c8b2957930f714f1a04aff792105b512be344"
+          },
+          {
+            "path": "amd64/tixhci.sys",
+            "size": 422392,
+            "sha256": "91e389a94ce5e792f80074ace4b2a1b2efe50d4534c983b71f3d70d31592ba20"
+          },
+          {
+            "path": "coinst-x64/difxapi.dll",
+            "size": 519232,
+            "sha256": "bf0798d3a4540b15f45c5b329798a2ac532ff693764948b9b4757265e145216e"
+          },
+          {
+            "path": "coinst-x64/xHCI_Inst.exe",
+            "size": 10240,
+            "sha256": "776addec866996f08a3a295d01a7447cb94c9eebfc4aadc8b12133268c85df82"
+          },
+          {
+            "path": "coinst-x86/difxapi.dll",
+            "size": 323648,
+            "sha256": "34998dc12e70cd7ddbf9a190ee52835dbe73488eab37c0be7916e0931a754feb"
+          },
+          {
+            "path": "coinst-x86/xHCI_Inst.exe",
+            "size": 10752,
+            "sha256": "1ace75e1d4c7c46b0bd2cdff0ee35bb46fc5eb45918b7b58257c7f047c240926"
+          },
+          {
+            "path": "i386/tihub3.sys",
+            "size": 118264,
+            "sha256": "128d50dd350acc4e2062a6da0296f1e6a3139d78d942a250f79a4fde8a58218f"
+          },
+          {
+            "path": "i386/tixhci.sys",
+            "size": 337400,
+            "sha256": "0941781fd464bab1c3cf7528670e168236188d16ab00679c876c8e6b0a2e29c4"
+          },
+          {
+            "path": "LICENSE.txt",
+            "size": 2153,
+            "sha256": "3d6c9a34096ffd70f400aa6a7f76a386347213473e5ce104aa5da3188a48e2c0"
+          },
+          {
+            "path": "tihub3.cat",
+            "size": 8841,
+            "sha256": "e218753025e4ec0327dfe5adf55042269f60ba1876d44062fcb1544c7d96a10a"
+          },
+          {
+            "path": "tihub3.inf",
+            "size": 4199,
+            "sha256": "ca7d80d811c22d8a145dafa5a6c00f882e141b4d1853283d32ddf8caf9c3a0b1"
+          },
+          {
+            "path": "tixhci.cat",
+            "size": 8752,
+            "sha256": "eb461d2f5ecd92db9e2d085f804c1712f15afc77c677865a06b03fcc6837f853"
+          },
+          {
+            "path": "tixhci.inf",
+            "size": 4845,
+            "sha256": "b8a50b8bca7535e2dfc151cff3d5e3c3e18864da2bae9587961fa25c874b2750"
+          }
+        ]
+      },
+      {
+        "directory": "via",
+        "architectures": [
+          "amd64"
+        ],
+        "files": [
+          {
+            "path": "viahub3.cat",
+            "size": 9823,
+            "sha256": "2f8f0d37dde505ad6034e956928b0a38efd883a529e5616dd8f456e2b96300aa"
+          },
+          {
+            "path": "ViaHub3.inf",
+            "size": 3977,
+            "sha256": "73c851dc6f76bc97b819e7cd970dd62802261996ee76747484d0edaccbecb3ef"
+          },
+          {
+            "path": "ViaHub3.sys",
+            "size": 231928,
+            "sha256": "abb552730326d234ed506e87ddce68f7c57b68a97a84a76e4f0acaae4a1d43fe"
+          },
+          {
+            "path": "WdfCoInstaller01009.dll",
+            "size": 1721576,
+            "sha256": "18487b4ff94edccc98ed59d9fca662d4a1331c5f1e14df8db3093256dd9f1c3e"
+          },
+          {
+            "path": "xhcdrv.cat",
+            "size": 9819,
+            "sha256": "d6e54c6b1df975be510f9f00987b04c39b9eeebd722fb9018725cb71f0e454fa"
+          },
+          {
+            "path": "xhcdrv.inf",
+            "size": 4889,
+            "sha256": "199d55d57a3e5f1622accf1fd5de71022b1f2346b3400eafe75bef2d1d31d313"
+          },
+          {
+            "path": "xhcdrv.sys",
+            "size": 306680,
+            "sha256": "7f194bb0f600fa983d6a6a07ac4499c4f58810bad5df20dde9c0f9a7595e275c"
+          }
+        ]
+      }
+    ]
+  },
+  "storage_controller": [
+    {
+      "name": "intel-vmd-11th",
+      "version": "20.2.4.1019",
+      "catalog_update_id": "d4c52691-b507-4a37-bce7-b018cd40b4d9",
+      "source_cab_sha256": "913a94e9e292ea984f9150d093456ff8595e6cf4aea3943801a5f2801781e00d",
+      "hardware_ids": [
+        "PCI\\VEN_8086&DEV_9A0B"
+      ],
+      "files": [
+        {
+          "name": "iaStorVD.cat",
+          "size": 12670,
+          "sha256": "7b5494a139f756aeefcbfffcc27f190625f629cf49d57ef15a198d687586f039"
+        },
+        {
+          "name": "iaStorVD.inf",
+          "size": 28852,
+          "sha256": "7186258dde0c9b4f5c78c93b571c5314394e01ee376bde6d89370a88df246038"
+        },
+        {
+          "name": "iaStorVD.sys",
+          "size": 1623632,
+          "sha256": "3dd035a3669b735b707be0fc2ba6840675090337062758d734458ceb4b55eef2"
+        },
+        {
+          "name": "RstMwEventLogMsg.dll",
+          "size": 30800,
+          "sha256": "e4e91da33405ded01dc716d1c1e7ba0842ff0a244617f62078e3e3267c45e797"
+        },
+        {
+          "name": "RstMwService.exe",
+          "size": 2065488,
+          "sha256": "064a6b48b0cb5fe5e5adf3fe66d7570c20c2eacf662d36a3943b37bdc406bce3"
+        }
+      ]
+    },
+    {
+      "name": "intel-vmd-current",
+      "version": "20.2.12.1036",
+      "catalog_update_id": "d3ccf9fc-2543-4b7b-9ff0-369264a693be",
+      "source_cab_sha256": "a5dce6b59b3775d2f0519eeca69a5ef8754b0ab147474377c2684c6d9e8b47d9",
+      "hardware_ids": [
+        "PCI\\VEN_8086&DEV_467F",
+        "PCI\\VEN_8086&DEV_A77F",
+        "PCI\\VEN_8086&DEV_7D0B",
+        "PCI\\VEN_8086&DEV_AD0B"
+      ],
+      "files": [
+        {
+          "name": "iaStorVD.cat",
+          "size": 12577,
+          "sha256": "cf1ccddf06d502162fced96f11a0664ab36ea1b167cb795d14f410d4737df2ab"
+        },
+        {
+          "name": "iaStorVD.inf",
+          "size": 28570,
+          "sha256": "fde7e9089c5eafda7ad6b3cea83f46f65dae21ede6ea50960fe7a923ad4a80a7"
+        },
+        {
+          "name": "iaStorVD.sys",
+          "size": 1624192,
+          "sha256": "0d4017cb74827b6fd39365628829f54c9cf675891e6a511f2a23a2ace2ca9b8a"
+        },
+        {
+          "name": "RstMwEventLogMsg.dll",
+          "size": 30848,
+          "sha256": "a3de1a8fb790bfc3e7bf126ec6aec20c56c165bfc49af55b93a84e12236b3585"
+        },
+        {
+          "name": "RstMwService.exe",
+          "size": 2066560,
+          "sha256": "826ccc62ecfe4121df5db73382fd32c57384abbf8b6280ad0f6a5c54af87485d"
+        }
+      ]
+    }
+  ]
+}

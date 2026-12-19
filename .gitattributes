@@ -1,0 +1,2 @@
+# 驱动被 manifest.json 按字节大小/SHA-256 锁定；关闭 Git 的换行转换以便克隆后校验一致。
+drivers/** -text

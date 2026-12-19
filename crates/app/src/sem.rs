@@ -1,0 +1,11 @@
+//! 磁盘分区语义色（独立于主题强调色，design-tokens §3）。
+//! GDI COLORREF = 0x00BBGGRR。
+
+use palingenesis_ui::theme::rgb;
+
+pub const ESP: u32 = rgb(0x6B, 0x72, 0x80);
+pub const MSR: u32 = rgb(0x8B, 0x5C, 0xF6);
+pub const SYS: u32 = rgb(0x25, 0x63, 0xEB);
+pub const DATA: u32 = rgb(0x0E, 0x7C, 0x66);
+pub const REC: u32 = rgb(0xB4, 0x53, 0x09);
+pub const OTH: u32 = rgb(0x9C, 0xA3, 0xAF);

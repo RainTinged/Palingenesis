@@ -1,0 +1,33 @@
+# 构建产物
+/target
+
+# 交付包（776 MB，GitHub 单文件上限 100 MB，绝不能提交）
+/dist
+*.zip
+
+# 微软系统工具/字体：只准调用系统自带的那一份，不准复制、不准打包、不准提交。
+# （版权原因，见 docs/design/UI-DESIGN-HANDOFF.md §17.35）
+# 注意：开源字体（思源黑体等）不在此列，方案 C 会单独入库到 crates/app/assets/fonts/。
+tools/
+bcdedit.exe
+bcdboot.exe
+diskpart.exe
+format.com
+dwrite.dll
+msyh*.tt?
+msyhl*.tt?
+segoeui*.tt?
+seguisym*.tt?
+consola*.tt?
+simsun*.tt?
+
+# Windows / 编辑器杂项
+*.pdb
+*.ilk
+*.obj
+*.tmp
+*.log
+Thumbs.db
+desktop.ini
+.vs/
+.idea/

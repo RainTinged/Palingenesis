@@ -1,0 +1,508 @@
+//! AppState 的驱动目标/高级选项/部署准备相关方法（由 state.rs 的 impl 拆出，P3 结构整理）。
+
+use super::*;
+
+impl AppState {
+    /// 当前选中目标镜像的 Windows 版本（主版本、build、架构）；未知返回 (0, 0, "")。
+    pub fn driver_target_version(&self) -> (u32, u32, String) {
+        let mut major = 0u32;
+        let mut build = 0u32;
+        let mut arch = "";
+        if let Some(img) = self.selected_image() {
+            if let Some(v) = img.version.as_deref() {
+                let mut it = v.split('.');
+                major = it
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let _minor = it.next();
+                build = it
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+            }
+            arch = match img.arch {
+                Some(0) => "x86",
+                Some(5) => "arm",
+                Some(9) => "amd64",
+                Some(12) => "arm64",
+                _ => "",
+            };
+        }
+        if major == 0 {
+            if let Some(src) = self.selected_source() {
+                major = match src.os_family {
+                    Some(7) | Some(8) => 6,
+                    Some(10) | Some(11) => 10,
+                    _ => 0,
+                };
+                if build == 0 {
+                    build = src.build.unwrap_or(0);
+                }
+            }
+        }
+        // 只知道系统家族、没有 build 时补齐代表值，避免 Win10 被当成 Win11（build=0）。
+        if build == 0 {
+            build = match self.selected_source().and_then(|s| s.os_family) {
+                Some(7) => 7601,
+                Some(10) => 19045,
+                Some(11) => 22000,
+                _ => 0,
+            };
+        }
+        (major, build, arch.to_string())
+    }
+
+    /// 目标镜像是否明确为 Windows 11（10.0 build ≥ 22000）。
+    pub fn is_win11_target(&self) -> bool {
+        let (major, build, _) = self.driver_target_version();
+        major == 10 && build >= 22000
+    }
+
+    /// 高级选项输入校验；有问题时阻止保存与部署。
+    pub fn adv_validation_error(&self) -> Option<String> {
+        if let Err(e) = palingenesis_core::options::validate_computer_name(&self.adv_a1) {
+            return Some(e);
+        }
+        if let Err(e) = palingenesis_core::options::validate_username(&self.adv_a2_user) {
+            return Some(e);
+        }
+        None
+    }
+
+    /// 当前能否使用 G9（磁盘信息已知且存在可清空的其他非保护磁盘）。
+    pub fn g9_available(&self) -> bool {
+        let Some(p) = self.target() else {
+            return false;
+        };
+        let Some(hw) = self.hw.as_ref() else {
+            return false;
+        };
+        let store = pick_store_part(&self.parts, p).and_then(|x| x.letter);
+        let sys = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next());
+        let exe = palingenesis_core::exe_drive().chars().next();
+        !palingenesis_core::options::clearable_other_disks(hw, store, p.disk_index, exe, sys)
+            .is_empty()
+    }
+
+    /// 目标镜像主版本 + 架构（兼容旧调用，未知返回 (0, "")）。
+    pub fn driver_target_info(&self) -> (u32, String) {
+        let (major, _build, arch) = self.driver_target_version();
+        (major, arch)
+    }
+
+    /// 当前选中目标分区所在的物理盘总线类型。
+    pub fn driver_target_bus(&self) -> Option<palingenesis_core::hw::BusKind> {
+        let p = self.target()?;
+        if let Some(bus) = self
+            .hw
+            .as_ref()
+            .and_then(|h| h.disks.iter().find(|d| d.index == p.disk_index))
+            .map(|d| d.bus)
+        {
+            return Some(bus);
+        }
+        palingenesis_core::hw::disk_bus(p.disk_index)
+    }
+
+    /// F5 当前生效的驱动目录：自定义文件夹直接读取 / 默认 `Drivers\User` 按目标系统进入子文件夹。
+    pub fn active_driver_dir(&self) -> String {
+        let custom = self
+            .opt_driver_dir
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+        if let Some(dir) = custom {
+            return dir;
+        }
+        let root = palingenesis_core::drivers::default_user_driver_root();
+        let (major, build, _) = self.driver_target_version();
+        let os = palingenesis_core::drivers::TargetOs::from_version(major, build);
+        palingenesis_core::drivers::user_driver_dir(&root, os)
+            .to_string_lossy()
+            .to_string()
+    }
+
+    /// 重新计算高级选项页的驱动状态快照（只读，不动系统）。
+    /// 未手动改过开关时，开关默认跟随自动识别结果：识别到则默认打开，否则默认关闭。
+    pub fn refresh_driver_snapshot(&mut self) {
+        let (major, build, arch) = self.driver_target_version();
+        let bus = self.driver_target_bus();
+        let user_root = self
+            .opt_driver_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::Path::new);
+        let snap =
+            palingenesis_core::drivers::snapshot_for(user_root, major, build, &arch, bus);
+        if !self.adv_force_nvme_touched {
+            self.adv_force_nvme = snap.nvme.active;
+        }
+        if !self.adv_force_usb3_touched {
+            self.adv_force_usb3 = snap.usb3.active;
+        }
+        if !self.adv_force_storage_touched {
+            self.adv_force_storage = snap.storage.active;
+        }
+        self.driver_snapshot = Some(snap);
+    }
+
+    /// 组装写入 task.json 的高级安装选项。
+    pub fn build_install_options(&self) -> palingenesis_core::options::InstallOptions {
+        use palingenesis_core::options::InstallOptions;
+        let hook = |h: &palingenesis_core::options::HookCmd| {
+            if h.cmd.trim().is_empty() {
+                None
+            } else {
+                Some(h.clone())
+            }
+        };
+        InstallOptions {
+            computer_name: self.adv_a1.trim().to_string(),
+            username: self.adv_a2_user.trim().to_string(),
+            // 没填用户名时密码不会被任何 XML/hive 使用：根本不带进 Task / 暂存文件。
+            password: if self.adv_a2_user.trim().is_empty() {
+                String::new()
+            } else {
+                self.adv_a2_pw.clone()
+            },
+            auto_logon: self.adv_a2_auto && !self.adv_a2_user.trim().is_empty(),
+            reg_files: self.adv_reg_files.clone(),
+            reg_backup_dir: self.reg_backup_dir.trim().to_string(),
+            reg_backup_store_rel: String::new(),
+            reg_backup_resolved: false,
+            desktop_this_pc: self.adv_c15,
+            disable_uac: self.adv_e5,
+            block_bitlocker_auto: self.adv_e9,
+            bypass_nro: self.adv_e10 && self.is_win11_target(),
+            bypass_win11_hw: self.adv_e11 && self.is_win11_target(),
+            hook_after_apply: hook(&self.adv_f1),
+            hook_setup: hook(&self.adv_f2),
+            hook_first_logon: hook(&self.adv_f3),
+            clear_other_disks: self.adv_g9 && self.adv_g9_ok && self.g9_available(),
+            force_nvme: {
+                let (major, arch) = self.driver_target_info();
+                self.adv_force_nvme && major == 6 && arch.eq_ignore_ascii_case("amd64")
+            },
+            force_usb3_all: {
+                let (major, arch) = self.driver_target_info();
+                self.adv_force_usb3 && major == 6 && arch.eq_ignore_ascii_case("amd64")
+            },
+            force_storage_controller: self.adv_force_storage,
+        }
+    }
+
+    pub(super) fn capture_adv(&self) -> AdvSnapshot {
+        AdvSnapshot {
+            opt_driver_dir: self.opt_driver_dir.clone(),
+            adv_a1: self.adv_a1.clone(),
+            adv_a2_user: self.adv_a2_user.clone(),
+            adv_a2_pw: self.adv_a2_pw.clone(),
+            adv_a2_auto: self.adv_a2_auto,
+            adv_reg_files: self.adv_reg_files.clone(),
+            adv_c15: self.adv_c15,
+            adv_e5: self.adv_e5,
+            adv_e9: self.adv_e9,
+            adv_e10: self.adv_e10,
+            adv_e11: self.adv_e11,
+            adv_f1: self.adv_f1.clone(),
+            adv_f2: self.adv_f2.clone(),
+            adv_f3: self.adv_f3.clone(),
+            adv_g9: self.adv_g9,
+            adv_g9_ok: self.adv_g9_ok,
+            adv_force_nvme: self.adv_force_nvme,
+            adv_force_usb3: self.adv_force_usb3,
+            adv_force_storage: self.adv_force_storage,
+            adv_force_nvme_touched: self.adv_force_nvme_touched,
+            adv_force_usb3_touched: self.adv_force_usb3_touched,
+            adv_force_storage_touched: self.adv_force_storage_touched,
+        }
+    }
+
+    pub(super) fn restore_adv(&mut self, s: AdvSnapshot) {
+        self.opt_driver_dir = s.opt_driver_dir;
+        self.adv_a1 = s.adv_a1;
+        self.adv_a2_user = s.adv_a2_user;
+        self.adv_a2_pw = s.adv_a2_pw;
+        self.adv_a2_auto = s.adv_a2_auto;
+        self.adv_reg_files = s.adv_reg_files;
+        self.adv_c15 = s.adv_c15;
+        self.adv_e5 = s.adv_e5;
+        self.adv_e9 = s.adv_e9;
+        self.adv_e10 = s.adv_e10;
+        self.adv_e11 = s.adv_e11;
+        self.adv_f1 = s.adv_f1;
+        self.adv_f2 = s.adv_f2;
+        self.adv_f3 = s.adv_f3;
+        self.adv_g9 = s.adv_g9;
+        self.adv_g9_ok = s.adv_g9_ok;
+        self.adv_force_nvme = s.adv_force_nvme;
+        self.adv_force_usb3 = s.adv_force_usb3;
+        self.adv_force_storage = s.adv_force_storage;
+        self.adv_force_nvme_touched = s.adv_force_nvme_touched;
+        self.adv_force_usb3_touched = s.adv_force_usb3_touched;
+        self.adv_force_storage_touched = s.adv_force_storage_touched;
+    }
+
+    pub fn adv_reset_options(&mut self) {
+        self.adv_a1.clear();
+        self.adv_a2_user.clear();
+        self.adv_a2_pw.clear();
+        self.adv_a2_auto = false;
+        self.adv_reg_files.clear();
+        self.adv_c15 = false;
+        self.adv_e5 = false;
+        self.adv_e9 = false;
+        self.adv_e10 = false;
+        self.adv_e11 = false;
+        self.adv_f1 = palingenesis_core::options::HookCmd::new();
+        self.adv_f2 = palingenesis_core::options::HookCmd::new();
+        self.adv_f3 = palingenesis_core::options::HookCmd::new();
+        self.adv_g9 = false;
+        self.adv_g9_ok = false;
+        let (n, u, s) = self
+            .driver_snapshot
+            .as_ref()
+            .map(|s| (s.nvme.active, s.usb3.active, s.storage.active))
+            .unwrap_or((false, false, false));
+        self.adv_force_nvme = n;
+        self.adv_force_usb3 = u;
+        self.adv_force_storage = s;
+        self.adv_force_nvme_touched = false;
+        self.adv_force_usb3_touched = false;
+        self.adv_force_storage_touched = false;
+        self.adv_text_focus = None;
+    }
+
+    /// 高级选项页字符输入（WM_CHAR 调用）。返回 true 表示需要重绘。
+    pub fn adv_handle_char(&mut self, ch: u16) -> bool {
+        let Some(id) = self.adv_text_focus else {
+            return false;
+        };
+        if ch == 13 || ch == 27 {
+            self.adv_text_focus = None;
+            return true;
+        }
+        let mut handled = false;
+        {
+            let Some(slot) = (match id {
+                ADV_F_A1 => Some(&mut self.adv_a1),
+                ADV_F_A2USER => Some(&mut self.adv_a2_user),
+                ADV_F_A2PASS => Some(&mut self.adv_a2_pw),
+                ADV_F_F1ARGS => Some(&mut self.adv_f1.args),
+                ADV_F_F2ARGS => Some(&mut self.adv_f2.args),
+                ADV_F_F3ARGS => Some(&mut self.adv_f3.args),
+                _ => None,
+            }) else {
+                return false;
+            };
+            if ch == 8 {
+                slot.pop();
+                handled = true;
+            } else if ch >= 32 && ch != 127 {
+                let max = match id {
+                    ADV_F_A1 => 15,
+                    ADV_F_A2USER => 20,
+                    _ => 260,
+                };
+                if slot.chars().count() < max {
+                    if let Some(c) = char::from_u32(ch as u32) {
+                        let forbidden = match id {
+                            ADV_F_A1 => {
+                                matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                            }
+                            ADV_F_A2USER => {
+                                c.is_control()
+                                    || matches!(
+                                        c,
+                                        '"' | '/' | '\\' | '[' | ']' | ':' | ';' | '|' | '='
+                                            | ',' | '+' | '*' | '?' | '<' | '>' | '@'
+                                    )
+                            }
+                            _ => false,
+                        };
+                        if !forbidden {
+                            slot.push(c);
+                            handled = true;
+                        }
+                    }
+                }
+            }
+        }
+        if handled && id == ADV_F_A2USER && self.adv_a2_user.trim().is_empty() {
+            self.adv_a2_auto = false;
+        }
+        handled
+    }
+
+    /// 桌面 + 当前系统分区 = 重启准备态。
+    pub fn prepare_mode(&self) -> bool {
+        self.ctx == Ctx::Desktop && self.parts.get(self.part_sel).map(|p| p.current).unwrap_or(false)
+    }
+
+    /// PE 桌面态：直接把选中镜像写到选中分区（不重启）。
+    pub(super) fn build_direct_task(
+        &self,
+    ) -> Result<(char, palingenesis_core::deploy::Task), String> {
+        use palingenesis_core::hw::PartKind;
+        let p = self.target().ok_or("没有选中目标分区")?.clone();
+        let hw = self.hw.as_ref().ok_or("还没读到磁盘信息")?;
+        let disk = hw
+            .disks
+            .iter()
+            .find(|d| d.index == p.disk_index)
+            .ok_or("找不到目标磁盘")?;
+        let target_part = if p.number > 0 {
+            p.number
+        } else {
+            disk.parts
+                .iter()
+                .position(|x| x.offset == p.offset)
+                .map(|i| i as u32 + 1)
+                .ok_or("在磁盘分区表里定位不到目标分区")?
+        };
+        let uefi = self.firmware_kind() == Some(palingenesis_core::hw::FirmKind::Uefi);
+        let esp_part = if uefi {
+            disk.parts
+                .iter()
+                .enumerate()
+                .find(|(_, x)| x.kind == PartKind::Esp)
+                .map(|(i, x)| if x.number > 0 { x.number } else { i as u32 + 1 })
+        } else {
+            None
+        };
+        if uefi && esp_part.is_none() {
+            return Err("该磁盘没有 EFI 分区，无法重建 UEFI 引导".into());
+        }
+        let sig = palingenesis_core::hw::disk_signature(p.disk_index)
+            .ok_or("读不到磁盘签名，已拒绝写入")?;
+        let src = self.selected_source().ok_or("没有选中镜像")?;
+        let img = self.selected_image().ok_or("没有选中要安装的版本")?;
+        let path_bytes = src.path.as_bytes();
+        if path_bytes.len() < 3 || path_bytes[1] != b':' {
+            return Err("镜像必须在本机盘符上（不支持网络路径）".into());
+        }
+        let store = src.path.chars().next().unwrap_or('C');
+        let rel = src.path[2..].to_string();
+        let kind = match src.kind {
+            Some(palingenesis_core::images::SourceKind::Iso) => "iso",
+            Some(palingenesis_core::images::SourceKind::Wim) => "wim",
+            Some(palingenesis_core::images::SourceKind::Esd) => "esd",
+            Some(palingenesis_core::images::SourceKind::Swm) => "swm",
+            None => "wim",
+        };
+        let mut image_parts: Vec<String> = Vec::new();
+        if matches!(src.kind, Some(palingenesis_core::images::SourceKind::Swm)) {
+            let parts = if src.parts.is_empty() {
+                palingenesis_core::images::swm_parts(&src.path)
+            } else {
+                src.parts.clone()
+            };
+            for part in &parts {
+                if part.len() < 3 || part.as_bytes()[1] != b':' {
+                    return Err(format!("分卷路径无效：{part}"));
+                }
+                if !part.chars().next().map(|c| c.eq_ignore_ascii_case(&store)).unwrap_or(false) {
+                    return Err("分卷镜像必须全部位于同一盘符".into());
+                }
+                image_parts.push(part[2..].to_string());
+            }
+        }
+
+        let target_os_major = img
+            .version
+            .as_deref()
+            .and_then(|v| v.split('.').next())
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        let target_os_build = img
+            .version
+            .as_deref()
+            .and_then(|v| v.split('.').nth(2))
+            .and_then(|s| s.parse::<u32>().ok())
+            .or(src.build)
+            .unwrap_or(0);
+        let target_arch = match img.arch {
+            Some(0) => "x86",
+            Some(5) => "arm",
+            Some(9) => "amd64",
+            Some(12) => "arm64",
+            _ => "",
+        }
+        .to_string();
+        let task = palingenesis_core::deploy::Task {
+            mode: "deploy".into(),
+            target_disk: p.disk_index,
+            target_part,
+            target_offset: p.offset,
+            target_size: p.size_bytes,
+            target_vol: p.vol.clone(),
+            target_label: p.label.clone(),
+            disk_sig: sig,
+            disk_model: disk.model.clone().unwrap_or_default(),
+            uefi,
+            esp_part,
+            image_rel: rel,
+            image_parts,
+            image_kind: kind.into(),
+            image_index: img.index,
+            image_sha256: String::new(),
+            target_os_major,
+            target_os_build,
+            target_arch,
+            custom_driver_dir: self.opt_driver_dir.clone().unwrap_or_default(),
+            install: self.build_install_options(),
+            edition: img.display_name.clone().unwrap_or_default(),
+            storage_vol: format!("{store}:"),
+            bcd_guid: String::new(),
+            ramdisk_guid: String::new(),
+            format_partition: self.opt_format_partition,
+            add_boot: self.opt_add_boot,
+            reboot_after: true,
+            log_level: self.dd_sel[DD_SET_LOG as usize] as u8,
+            ..Default::default()
+        };
+        Ok((store, task))
+    }
+
+    /// PE 桌面态部署：后台线程跑「格式化 → 应用 → 重建引导」，界面读 pe_prog。
+    pub fn start_pe_direct_deploy(&mut self) {
+        if self.qa_sim {
+            self.pe_prog = Some(std::sync::Arc::new(std::sync::Mutex::new(
+                palingenesis_core::deploy::PeProgress {
+                    phase: 0,
+                    msg: "QA 模拟环境：不会执行真实部署".into(),
+                    err: Some("QA 模拟环境：不会执行真实部署".into()),
+                    ..Default::default()
+                },
+            )));
+            return;
+        }
+        let (store, task) = match self.build_direct_task() {
+            Ok(v) => v,
+            Err(e) => {
+                self.pe_prog = Some(std::sync::Arc::new(std::sync::Mutex::new(
+                    palingenesis_core::deploy::PeProgress {
+                        phase: 0,
+                        err: Some(e),
+                        ..Default::default()
+                    },
+                )));
+                return;
+            }
+        };
+        let prog = std::sync::Arc::new(std::sync::Mutex::new(
+            palingenesis_core::deploy::PeProgress {
+                phase: 0,
+                pct: 0.0,
+                msg: "准备部署…".into(),
+                ..Default::default()
+            },
+        ));
+        self.pe_prog = Some(prog.clone());
+        std::thread::spawn(move || {
+            let _ = palingenesis_core::deploy::run_direct(&task, store, &prog);
+        });
+    }
+
+}

@@ -1,0 +1,287 @@
+//! 设置页独立模块（由 screens.rs 拆出，P3 结构整理）。
+//! 只负责设置页布局与命中区；偏好/状态仍来自 AppState。
+
+use super::*;
+
+// ============ 设置 ============
+
+/// 设置行底板：卡片 + 标题；返回说明文字的顶边 y。
+fn set_row(c: &Canvas, t: &Theme, y: i32, w: i32, row_h: i32, pad: i32, title: &str) -> i32 {
+    c.sprite(SpriteId::Card, &rc(0, y, w, row_h));
+    c.text(pad, y + pxv(t, 10), title, t.ink, t.font_body, W_STRONG);
+    y + pxv(t, 10) + c.measure(title, t.font_body, W_STRONG).cy + pxv(t, 2)
+}
+
+/// 设置行说明：单行省略；给右侧控件留位后剩余过窄则不画。
+fn set_sub(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, text: &str) {
+    if w < pxv(t, 40) {
+        return;
+    }
+    c.text_ellipsis(&rc(x, y, w, pxv(t, 20)), text, t.ink2, t.font_mini, W_BODY, false);
+}
+
+/// 路径中间省略：等宽字按字宽估算，保留头尾；估算落空时回退逐字收缩。
+fn elide_middle(c: &Canvas, s: &str, size: i32, weight: i32, max_w: i32) -> String {
+    if c.measure_mono(s, size, weight).cx <= max_w {
+        return s.to_string();
+    }
+    let ch: Vec<char> = s.chars().collect();
+    let adv = c.measure_mono("M", size, weight).cx.max(1);
+    let n = (max_w / adv).max(5) as usize;
+    if ch.len() <= n {
+        return s.to_string();
+    }
+    let keep = n - 1;
+    let mut head = (keep * 55 / 100).max(1);
+    loop {
+        let tail = keep.saturating_sub(head).max(1);
+        let mut out: String = ch[..head].iter().collect();
+        out.push('…');
+        out.extend(ch[ch.len() - tail..].iter());
+        if head <= 1 || c.measure_mono(&out, size, weight).cx <= max_w {
+            return out;
+        }
+        head -= 1;
+    }
+}
+
+/// 下载连接数步进器：三联控件（− / 值 / ＋），右侧对齐；返回总宽。
+unsafe fn stepper(app: &mut AppState, c: &Canvas, t: &Theme, right: i32, y: i32, val: u32) -> i32 {
+    let cell = pxv(t, 28);
+    let numw = pxv(t, 36);
+    let total = cell * 2 + numw;
+    let x = right - total;
+    let ctrl = rc(x, y, total, t.btn_h);
+    c.round_rect(&ctrl, t.card, t.line_strong, t.radius_md);
+    c.fill(&rc(x + cell, y + 1, 1, t.btn_h - 2), t.line);
+    c.fill(&rc(x + cell + numw, y + 1, 1, t.btn_h - 2), t.line);
+
+    let lr = rc(x, y, cell, t.btn_h);
+    let lon = app.hover == Some(app.elems.len()) && val > 1;
+    let lc = if lon { t.accent } else if val > 1 { t.ink } else { t.ink3 };
+    c.text_center(&lr, "−", lc, t.font_body, W_BODY);
+    app.push(ElemKind::StepBtn(-1, ctrl), lr, val > 1, true);
+
+    let num = val.to_string();
+    c.text_center(&rc(x + cell, y, numw, t.btn_h), &num, t.ink, t.font_caption, W_STRONG);
+
+    let rr = rc(x + cell + numw, y, cell, t.btn_h);
+    let ron = app.hover == Some(app.elems.len()) && val < 16;
+    let rc2 = if ron { t.accent } else if val < 16 { t.ink } else { t.ink3 };
+    c.text_center(&rr, "+", rc2, t.font_body, W_BODY);
+    app.push(ElemKind::StepBtn(1, ctrl), rr, val < 16, true);
+    total
+}
+
+/// 设置页「路径 + 更改」行（下载位置 / 镜像扫描目录共用）：返回本行占用的高度。
+unsafe fn path_set_row(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    w: i32,
+    pad: i32,
+    y: i32,
+    row_h: i32,
+    pv: i32,
+    ctrl_gap: i32,
+    title: &str,
+    sub: &str,
+    value: &str,
+    action: Action,
+) {
+    let bw = btn_w(c, t, "更改", false);
+    let gap2 = pxv(t, 8);
+    // 固定宽度：保证各路径行的输入框左右边缘互相对齐
+    let pw = (w * 46 / 100).clamp(pxv(t, 240), pxv(t, 400));
+    let sy = set_row(c, t, y, w, row_h, pad, title);
+    set_sub(c, t, pad, sy, w - pad * 2 - pw - bw - gap2 - ctrl_gap, sub);
+    let bx = w - pad - bw;
+    let f = rc(bx - gap2 - pw, y + pv, pw, t.btn_h);
+    c.round_rect(&f, t.card, t.line_strong, t.radius_md);
+    let shown = elide_middle(c, value, t.font_mini, W_BODY, pw - pxv(t, 18));
+    let sc = c.measure_mono(&shown, t.font_mini, W_BODY);
+    c.mono_text(
+        f.left + pxv(t, 9),
+        y + pv + (t.btn_h - sc.cy) / 2,
+        &shown,
+        t.ink,
+        t.font_mini,
+        W_BODY,
+    );
+    btn(app, c, t, bx, y + pv, "更改", BtnVariant::Ghost, true, action, false);
+}
+
+pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
+    let mut y = head(app, c, t, w, 0, "设置", PAGES[PAGE_SETTINGS].1);
+    let row_h = pxv(t, 58);
+    let pad = pxv(t, 16);
+    let right = w - pad;
+    let gap = pxv(t, 5);
+    let ctrl_gap = pxv(t, 20);
+    let pv = (row_h - t.btn_h) / 2;
+
+    // ---- 外观 ----
+    y += t.sp3;
+    y += widgets::section(c, t, 0, y, w, "外观", false);
+
+    // 界面语言
+    {
+        let dw = dd_w(c, t, DD_SET_LANG).max(pxv(t, 176));
+        let sy = set_row(c, t, y, w, row_h, pad, "界面语言");
+        set_sub(c, t, pad, sy, w - pad * 2 - dw - ctrl_gap, "手动指定界面语言");
+        dropdown_right(app, c, t, right, y + pv, DD_SET_LANG, pxv(t, 176));
+        y += row_h + gap;
+    }
+
+    // ---- 系统安装 ----
+    y += t.sp3;
+    y += widgets::section(c, t, 0, y, w, "系统安装", false);
+
+    // 注册表备份位置（默认跟存储分区走，重装格式化目标盘不会丢）
+    {
+        let v = app.reg_backup_preview_dir();
+        path_set_row(
+            app,
+            c,
+            t,
+            w,
+            pad,
+            y,
+            row_h,
+            pv,
+            ctrl_gap,
+            "注册表备份位置",
+            "安装时备份原注册表，默认随存储分区保存",
+            &v,
+            Action::PickRegBackupDir,
+        );
+        y += row_h + gap;
+    }
+
+    // ---- 下载与维护 ----
+    y += t.sp3;
+    y += widgets::section(c, t, 0, y, w, "下载与维护", false);
+
+    // 默认下载位置（真实路径 + 更改按钮）
+    {
+        let v = app.dl_save_dir.clone();
+        path_set_row(
+            app,
+            c,
+            t,
+            w,
+            pad,
+            y,
+            row_h,
+            pv,
+            ctrl_gap,
+            "默认下载位置",
+            "默认保存到软件目录 \\ISO\\，可随时更改",
+            &v,
+            Action::PickSaveDir,
+        );
+        y += row_h + gap;
+    }
+
+    // 镜像扫描目录（自动识别 / 重扫的根目录）
+    {
+        let v = app.scan_root.clone();
+        path_set_row(
+            app,
+            c,
+            t,
+            w,
+            pad,
+            y,
+            row_h,
+            pv,
+            ctrl_gap,
+            "镜像扫描目录",
+            "默认跟随软件目录 \\ISO\\；手动更改后固定为该目录",
+            &v,
+            Action::PickScanDir,
+        );
+        y += row_h + gap;
+    }
+
+    // 下载连接数（aria2 单服务器上限 16）
+    {
+        let st_w = pxv(t, 92);
+        let sy = set_row(c, t, y, w, row_h, pad, "下载连接数");
+        set_sub(
+            c,
+            t,
+            pad,
+            sy,
+            w - pad * 2 - st_w - ctrl_gap,
+            "同时连接服务器下载的分片数；默认 8，aria2 单服务器上限 16（过高易被限速）",
+        );
+        stepper(app, c, t, right, y + pv, app.dl_conn);
+        y += row_h + gap;
+    }
+
+    // 日志级别
+    {
+        let dw = dd_w(c, t, DD_SET_LOG).max(pxv(t, 176));
+        let sy = set_row(c, t, y, w, row_h, pad, "日志级别");
+        set_sub(c, t, pad, sy, w - pad * 2 - dw - ctrl_gap, "部署日志的详细程度");
+        dropdown_right(app, c, t, right, y + pv, DD_SET_LOG, pxv(t, 176));
+        y += row_h + gap;
+    }
+
+    // 检查更新
+    {
+        let bw = btn_w(c, t, "检查更新", false);
+        let ver = crate::APP_VERSION_TAG;
+        let vw = c.measure_mono(ver, t.font_mini, W_BODY).cx;
+        let sy = set_row(c, t, y, w, row_h, pad, "检查更新");
+        set_sub(c, t, pad, sy, w - pad * 2 - bw - vw - ctrl_gap * 2, "仅连接 GitHub Releases，不收集设备信息");
+        btn(app, c, t, right - bw, y + pv, "检查更新", BtnVariant::Ghost, true, Action::CheckUpdate, false);
+        c.mono_text(
+            right - bw - ctrl_gap - vw,
+            y + (row_h - c.measure_mono(ver, t.font_mini, W_BODY).cy) / 2,
+            ver,
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+        );
+        y += row_h;
+    }
+
+    // 恢复默认：只重置偏好，不动下载队列；和默认值一致时改为显示状态文字
+    y += t.sp4;
+    {
+        let def_dir = format!("{}\\ISO\\", app.exe_dir.trim_end_matches('\\'));
+        let rb = app.reg_backup_dir.trim();
+        let rb_dirty =
+            !rb.is_empty() && !rb.eq_ignore_ascii_case(&app.reg_backup_default_dir());
+        let dirty = app.dl_conn != 8
+            || app.dl_save_dir != def_dir
+            || app.scan_root != palingenesis_core::images::default_root()
+            || rb_dirty
+            || app.dd_sel[DD_SET_LANG as usize] != 0
+            || app.dd_sel[DD_SET_LOG as usize] != 0;
+        if dirty {
+            let label = "恢复默认设置";
+            let sz = c.measure(label, t.font_caption, W_STRONG);
+            let id = app.elems.len();
+            let hov = app.hover == Some(id);
+            c.text(pad, y, label, if hov { t.ink } else { t.accent }, t.font_caption, W_STRONG);
+            app.push(
+                ElemKind::Act(Action::ResetSettings),
+                rc(pad - pxv(t, 6), y - pxv(t, 4), sz.cx + pxv(t, 12), sz.cy + pxv(t, 8)),
+                true,
+                true,
+            );
+            y += sz.cy;
+        } else {
+            let label = "当前均为默认值";
+            let sz = c.measure(label, t.font_mini, W_BODY);
+            c.text(pad, y, label, t.ink3, t.font_mini, W_BODY);
+            y += sz.cy;
+        }
+    }
+
+    y + t.sp2
+}
+

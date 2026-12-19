@@ -1,0 +1,636 @@
+//! 下载器：aria2c 子进程封装（为「镜像下载」页下载 Windows ISO / PE 镜像准备）。
+//!
+//! - `aria2c.exe` 随包分发（`vendor/aria2/`，构建时复制到 exe 同目录），
+//!   由本模块按需启动**外部进程**，不常驻、不链接其代码。
+//! - 许可：aria2 为 GPL-2.0-or-later，与本项目 GPL-3.0-or-later 兼容；
+//!   随包附 `vendor/aria2/COPYING`（以及 OpenSSL 的 `LICENSE.OpenSSL`）。
+//! - 目前只做「阻塞下载 + 进度回调」；UI 侧用工作线程调用，不要放在绘制线程。
+
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// `Err` 里表示「被调用方主动停止」（不是失败）。已下载数据保留，可续传。
+pub const CANCELED: &str = "已取消";
+
+/// 主线程轮询取消 / 子进程退出的间隔：既保证取消在 ~50ms 内生效，也不空转。
+const POLL_MS: u64 = 50;
+
+/// 停止令牌：可克隆、跨线程置位。
+///
+/// 置位后正在运行的 [`download_with`] 会终止 aria2c 子进程；已下载数据与 `.aria2`
+/// 控制文件保留，下次同一 URL + 同名文件调用 `download` 会从中断处续传。
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 请求停止。
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn canceled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// 一次下载任务。
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub url: String,
+    /// 保存目录（不存在会自动建）
+    pub dir: String,
+    /// 目标文件名；`None` = 由 URL 决定
+    pub name: Option<String>,
+    /// 每服务器并发连接数（默认 8）
+    pub connections: u32,
+    /// 分片数（默认 8）
+    pub split: u32,
+}
+
+impl Job {
+    pub fn new(url: &str, dir: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            dir: dir.to_string(),
+            name: None,
+            connections: 8,
+            split: 8,
+        }
+    }
+}
+
+/// 进度快照（aria2 控制台读数解析；解析不到就只带原始行）。
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    pub percent: Option<f32>,
+    pub done_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    /// 速度（B/s），来自 `DL:`
+    pub speed_bps: Option<u64>,
+    /// 当前连接数（`CN:`），用于底栏显示真实并发
+    pub connections: Option<u32>,
+    pub eta: Option<String>,
+    /// 原文（调试/日志用）
+    pub line: String,
+}
+
+/// P2-01 下载源策略：只接受 HTTPS；仅本机回环地址（localhost / 127.0.0.0/8 / ::1）允许 HTTP，
+/// 供自建源或测试使用。其它协议（file/ftp 等）、无主机名的 URL 一律拒绝，避免误用明文或本地文件。
+pub fn validate_download_url(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    let Some((scheme, rest)) = u.split_once("://") else {
+        return Err("下载 URL 缺少协议（只支持 https://；本机回环测试可用 http://）".into());
+    };
+    if scheme.eq_ignore_ascii_case("https") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+        if authority.is_empty() {
+            return Err("下载 URL 缺少主机名".into());
+        }
+        return Ok(());
+    }
+    if scheme.eq_ignore_ascii_case("http") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let hostport = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+        let host = if let Some(v6) = hostport.strip_prefix('[') {
+            v6.split(']').next().unwrap_or("")
+        } else {
+            hostport.split(':').next().unwrap_or("")
+        };
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || host == "::1"
+            || host == "[::1]"
+            || host
+                .strip_prefix("127.")
+                .is_some_and(|tail| {
+                    !tail.is_empty()
+                        && tail.split('.').count() == 3
+                        && tail.split('.').all(|o| !o.is_empty() && o.len() <= 3 && o.parse::<u8>().is_ok())
+                });
+        if loopback {
+            return Ok(());
+        }
+        return Err(format!(
+            "下载 URL 必须使用 HTTPS：拒绝明文 HTTP（{u}；仅 localhost/127.x/::1 测试地址例外）"
+        ));
+    }
+    Err(format!("不支持的下载 URL 协议 {scheme}：只允许 https://（本机回环可 http://）"))
+}
+
+/// 查找 aria2c.exe：只查 exe 同目录 / `Tools\` 及基于 exe 目录的开发目录绝对路径。
+pub fn exe_path() -> Option<PathBuf> {
+    if let Some(p) = crate::sibling_file("aria2c.exe") {
+        return Some(p);
+    }
+    let exe_dir = crate::exe_dir();
+    let mut cands: Vec<PathBuf> = vec![
+        Path::new(&exe_dir).join("aria2c.exe"),
+        Path::new(&exe_dir).join("Tools\\aria2c.exe"),
+        Path::new(&exe_dir).join("tools\\aria2c.exe"),
+    ];
+    cands.push(Path::new(&exe_dir).join("..\\..\\vendor\\aria2\\aria2c.exe"));
+    cands.push(Path::new(&exe_dir).join("vendor\\aria2\\aria2c.exe"));
+    // 只接受基于 exe 目录的绝对候选；找不到就返回 None，不再回退当前目录/PATH 里的同名程序。
+    cands.into_iter().find(|c| c.is_absolute() && c.is_file())
+}
+
+/// `aria2c --version` 的第一行（含版本号），失败为 `None`。
+pub fn version() -> Option<String> {
+    let exe = exe_path()?;
+    let out = Command::new(&exe)
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = crate::decode_console(&out.stdout);
+    text.lines().next().map(|s| s.trim().to_string())
+}
+
+/// 阻塞下载；每读到一段 aria2 控制台读数就回调一次。
+/// 返回 `Ok` = aria2 退出码 0（文件已完整写出）。
+pub fn download<F>(job: &Job, on: F) -> Result<(), String>
+where
+    F: FnMut(&Progress),
+{
+    download_with(job, &Cancel::new(), on)
+}
+
+/// 同 [`download`]，但可被 [`Cancel`] 中止（中止返回 [`CANCELED`]）。
+///
+/// 续传说明：aria2 用 `--continue=true` + 同名 `.aria2` 控制文件；控制文件按
+/// `--auto-save-interval=1` 每秒落盘，所以即便进程被强行结束（关机、任务管理器结束、
+/// 断网导致子进程被杀），最多丢 1 秒的数据，下次接着下。
+pub fn download_with<F>(job: &Job, cancel: &Cancel, on: F) -> Result<(), String>
+where
+    F: FnMut(&Progress),
+{
+    download_with_pid(job, cancel, None, on)
+}
+
+/// 同 [`download_with`]，额外把 aria2 子进程 PID 写进 `pid_out`（0 = 还没起来/已退出）。
+///
+/// 关窗时 UI 线程可以直接拿这个 PID 结束子进程，不必等 worker 线程反应过来。
+pub fn download_with_pid<F>(
+    job: &Job,
+    cancel: &Cancel,
+    pid_out: Option<&std::sync::atomic::AtomicU32>,
+    mut on: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Progress),
+{
+    // 点暂停 / 取消可能发生在 worker 拿到调度之前：先查一次，别启动 aria2。
+    if cancel.canceled() {
+        return Err(CANCELED.to_string());
+    }
+    validate_download_url(&job.url)?;
+    let exe = exe_path().ok_or_else(|| "找不到 aria2c.exe".to_string())?;
+    let dir = Path::new(&job.dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("建目录失败：{e}"))?;
+    let conns = job.connections.max(1).to_string();
+    let split = job.split.max(1).to_string();
+
+    let mut cmd = Command::new(&exe);
+    crate::hide_console(&mut cmd);
+    cmd.arg("--no-conf")
+        .args(["--console-log-level=notice"])
+        .args(["--summary-interval=1"])
+        .args(["--file-allocation=none"])
+        .args(["--allow-overwrite=true"])
+        .args(["--auto-file-renaming=false"])
+        // 断点续传：接着已有的半成品 + `.aria2` 控制文件继续
+        .args(["--continue=true"])
+        // 控制文件每秒落盘；默认 60 秒，崩溃/强杀会白丢一大段
+        .args(["--auto-save-interval=1"])
+        // 大文件（6 GB ISO）网络抖动时自动重试
+        .args(["--max-tries=5"])
+        .args(["--retry-wait=3"])
+        .args(["--connect-timeout=20"])
+        .args(["--timeout=60"])
+        .args(["--min-split-size=1M"])
+        .arg(format!("--max-connection-per-server={conns}"))
+        .arg(format!("--split={split}"))
+        .arg("--dir")
+        .arg(dir);
+    if let Some(n) = job.name.as_deref().filter(|n| !n.is_empty()) {
+        cmd.arg("--out").arg(n);
+    }
+    cmd.arg(&job.url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .stdin(Stdio::null());
+
+    // 建目录 / 组参数之后、真正 spawn 之前再查一次，缩小「取消与启动」的竞态窗口。
+    if cancel.canceled() {
+        return Err(CANCELED.to_string());
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("启动 aria2c 失败：{e}"))?;
+    if let Some(p) = pid_out {
+        p.store(child.id(), Ordering::SeqCst);
+    }
+    let Some(stdout) = child.stdout.take() else {
+        // 已经 spawn：任何错误路径都必须 kill + wait，确认回收后才清 PID。
+        let _ = reap_child(&mut child, pid_out);
+        return Err("拿不到 aria2 输出".to_string());
+    };
+
+    // stdout 的阻塞读交给 reader 线程；主线程用 recv_timeout 轮询取消，
+    // 这样 aria2 长时间没有输出（重连 / 卡住）时也点得动「暂停」。
+    let (tx, rx) = mpsc::channel::<Result<String, String>>();
+    std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        let mut buf = [0u8; 1024];
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for &b in &buf[..n] {
+                        if b == b'\r' || b == b'\n' {
+                            if !pending.is_empty() {
+                                let line = crate::decode_console(&pending);
+                                pending.clear();
+                                if !line.is_empty() && tx.send(Ok(line)).is_err() {
+                                    return; // 主线程已不再收行（已取消/已退出）
+                                }
+                            }
+                        } else {
+                            pending.push(b);
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(format!("读 aria2 输出失败：{e}")));
+                    return;
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let line = crate::decode_console(&pending);
+            if !line.is_empty() {
+                let _ = tx.send(Ok(line));
+            }
+        }
+    });
+
+    let mut outcome: Result<(), String> = Ok(());
+    loop {
+        if cancel.canceled() {
+            outcome = Err(CANCELED.to_string());
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(POLL_MS)) {
+            Ok(Ok(line)) => on(&parse_progress(&line)),
+            Ok(Err(e)) => {
+                outcome = Err(e);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            // stdout 已关闭：aria2 即将退出，转到 try_wait 轮询（仍可响应取消）。
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if outcome.is_ok() {
+        outcome = wait_child(&mut child, cancel, pid_out);
+    }
+    // 取消 / 读失败 / 等待失败 / 非零退出：统一 kill + wait；只有确认回收才清 PID。
+    // （wait_child 对已退出的子进程已清过 PID，重复 kill/wait 无害。）
+    if outcome.is_err() {
+        let _ = reap_child(&mut child, pid_out);
+    }
+    outcome
+}
+
+/// 轮询等待子进程退出；只有 try_wait 确认已退出后才清 PID。
+/// 取消时返回 CANCELED，由调用方统一 kill + wait 收尾。
+fn wait_child(
+    child: &mut Child,
+    cancel: &Cancel,
+    pid_out: Option<&std::sync::atomic::AtomicU32>,
+) -> Result<(), String> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // 进程已被回收：这时才允许退役清理（它按 pid==0 判断 worker 收尾）。
+                if let Some(p) = pid_out {
+                    p.store(0, Ordering::SeqCst);
+                }
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("aria2 退出码 {}", status.code().unwrap_or(-1)))
+                };
+            }
+            Ok(None) => {
+                if cancel.canceled() {
+                    return Err(CANCELED.to_string());
+                }
+                std::thread::sleep(Duration::from_millis(POLL_MS));
+            }
+            Err(e) => return Err(format!("等待 aria2 退出失败：{e}")),
+        }
+    }
+}
+
+/// kill + wait 的统一收尾；只有 wait 成功（进程确实被回收）才把 PID 清 0。
+/// 清 0 = 允许 UI 的退役清理删除半成品；wait 失败时保留 PID，宁可不清也不误删。
+fn reap_child(child: &mut Child, pid_out: Option<&std::sync::atomic::AtomicU32>) -> bool {
+    // 已退出时 kill 会失败（忽略）；随后 wait 仍能回收退出状态。
+    let _ = child.kill();
+    match child.wait() {
+        Ok(_) => {
+            if let Some(p) = pid_out {
+                p.store(0, Ordering::SeqCst);
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 解析 aria2 控制台读数，例如：
+/// `[#2089b0 1.2GiB/6.0GiB(20%) CN:5 DL:8.0MiB ETA:8m]`
+fn parse_progress(line: &str) -> Progress {
+    let mut p = Progress {
+        line: line.to_string(),
+        ..Default::default()
+    };
+    // 百分比
+    if let Some(inner) = line.split('(').nth(1) {
+        if let Some(num) = inner.split('%').next() {
+            p.percent = num.trim().parse::<f32>().ok();
+        }
+    }
+    // 已完成 / 总量：括号前的 `done/total`
+    if let Some(before) = line.split('(').next() {
+        if let Some(sz) = before.split(' ').next_back() {
+            let mut it = sz.split('/');
+            if let (Some(d), Some(t)) = (it.next(), it.next()) {
+                p.done_bytes = parse_size(d);
+                p.total_bytes = parse_size(t);
+            }
+        }
+    }
+    // 速度 / ETA
+    for tok in line.split_whitespace() {
+        if let Some(v) = tok.strip_prefix("DL:") {
+            p.speed_bps = parse_size(v);
+        } else if let Some(v) = tok.strip_prefix("CN:") {
+            p.connections = v.trim_end_matches(']').parse::<u32>().ok();
+        } else if let Some(v) = tok.strip_prefix("ETA:") {
+            p.eta = Some(v.trim_end_matches(']').to_string());
+        }
+    }
+    p
+}
+
+/// aria2 的人类可读大小：`0B` / `512KiB` / `8.0MiB` / `1.2GiB`。
+fn parse_size(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let split = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let v: f64 = num.parse().ok()?;
+    let mult: f64 = match unit {
+        "" | "B" => 1.0,
+        "KiB" | "KB" => 1024.0,
+        "MiB" | "MB" => 1024.0 * 1024.0,
+        "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" | "TB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some((v * mult) as u64)
+}
+
+/// `<dir>/<name>.aria2`：aria2 的断点续传控制文件路径。
+pub fn control_path(dir: &str, name: &str) -> PathBuf {
+    Path::new(dir).join(format!("{name}.aria2"))
+}
+
+/// 是否存在未完成的下载（`.aria2` 控制文件在）。
+///
+/// 为真时，用同一个 URL + 同样的文件名再调 [`download`]，aria2 会从中断处续传，
+/// 不会从头下载。UI 可据此提示「继续上次下载 / 重新下载」。
+pub fn resumable(dir: &str, name: &str) -> bool {
+    control_path(dir, name).is_file()
+}
+
+/// 目录所在卷的剩余空间（字节），拿不到为 `None`。下载前用它做空间检查。
+pub fn free_bytes(dir: impl AsRef<Path>) -> Option<u64> {
+    volume_space(dir).map(|(_, free)| free)
+}
+
+/// 目录所在卷的（总容量, 剩余空间），拿不到为 `None`。
+pub fn volume_space(dir: impl AsRef<Path>) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut wide: Vec<u16> = dir.as_ref().as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut total = 0u64;
+    let mut free = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), None, Some(&mut total), Some(&mut free)) }.is_ok();
+    ok.then_some((total, free))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirState {
+    /// 目录存在且可写
+    Ready,
+    /// 目录还不存在，但父卷可写（开始时创建）
+    Missing,
+    /// 存在但不可写（权限 / 只读 / 满盘）
+    Denied,
+    /// 盘符不存在 / 路径不可达
+    Unreachable,
+}
+
+/// 目标目录可用性：存在性 + 真写一次临时文件再删掉。
+pub fn dir_state(dir: impl AsRef<Path>) -> DirState {
+    let d = dir.as_ref();
+    if d.is_dir() {
+        let probe = d.join(format!(".pal-write-{}.tmp", std::process::id()));
+        return match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&probe);
+                DirState::Ready
+            }
+            Err(_) => DirState::Denied,
+        };
+    }
+    // 目录还没建：只要所在卷读得到，就算「可创建」。
+    let s = d.as_os_str().to_string_lossy().to_string();
+    let vol = if s.len() >= 2 && s.as_bytes()[1] == b':' {
+        format!("{}\\", &s[..2])
+    } else {
+        s.clone()
+    };
+    if volume_space(&s).is_some() || volume_space(&vol).is_some() {
+        DirState::Missing
+    } else {
+        DirState::Unreachable
+    }
+}
+
+/// 删除一个下载目标及其 `.aria2` 控制文件（供「重新下载」清理旧文件）。
+///
+/// 文件本来就不存在视为成功；删除后再次确认路径确实不存在，
+/// 任何删除失败都返回可读错误，调用方不得把它当成已清空。
+pub fn remove_download_files(path: impl AsRef<Path>) -> Result<(), String> {
+    let target = path.as_ref();
+    let control = PathBuf::from(format!("{}.aria2", target.display()));
+    for p in [target.to_path_buf(), control] {
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "无法删除 {}：{e}（请关闭占用该文件的程序后重试）",
+                    p.display()
+                ));
+            }
+        }
+        // 再确认一次：删掉的是文件、且路径确实没了（防止权限/占用导致「假成功」）。
+        if std::fs::symlink_metadata(&p).is_ok() {
+            return Err(format!("无法删除 {}：文件仍存在", p.display()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    fn temp_case(tag: &str) -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "palingenesis-dl-test-{}-{}-{}",
+            std::process::id(),
+            tag,
+            N.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    #[test]
+    fn canceled_before_spawn_returns_canceled_and_leaves_pid_untouched() {
+        let c = Cancel::new();
+        c.cancel();
+        let pid = AtomicU32::new(0);
+        let job = Job::new("http://127.0.0.1:9/never", &std::env::temp_dir().to_string_lossy());
+        let r = download_with_pid(&job, &c, Some(&pid), |_| {});
+        assert_eq!(r.unwrap_err(), CANCELED);
+        assert_eq!(pid.load(Ordering::SeqCst), 0, "取消前不得写入假 PID");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reap_child_kills_process_and_clears_pid_after_wait() {
+        let mut child = Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = AtomicU32::new(0);
+        pid.store(child.id(), Ordering::SeqCst);
+        assert!(reap_child(&mut child, Some(&pid)));
+        assert_eq!(pid.load(Ordering::SeqCst), 0, "wait 回收后才清 PID");
+        assert!(child.try_wait().unwrap().is_some(), "子进程必须已经被回收");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wait_child_reports_nonzero_and_clears_pid_after_exit() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit", "3"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = AtomicU32::new(0);
+        pid.store(child.id(), Ordering::SeqCst);
+        let e = wait_child(&mut child, &Cancel::new(), Some(&pid)).unwrap_err();
+        assert!(e.contains("退出码 3"), "{e}");
+        assert_eq!(pid.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn remove_download_files_removes_target_and_control() {
+        let base = temp_case("remove");
+        std::fs::create_dir_all(&base).unwrap();
+        let iso = base.join("win.iso");
+        let ctl = base.join("win.iso.aria2");
+        std::fs::write(&iso, b"partial").unwrap();
+        std::fs::write(&ctl, b"control").unwrap();
+        remove_download_files(&iso).unwrap();
+        assert!(!iso.exists() && !ctl.exists());
+        // 已经不存在时重复调用也视为成功。
+        remove_download_files(&iso).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_download_files_reports_failure() {
+        let base = temp_case("remove-fail");
+        std::fs::create_dir_all(&base).unwrap();
+        let dir_at_target = base.join("busy.iso");
+        std::fs::create_dir_all(&dir_at_target).unwrap();
+        let e = remove_download_files(&dir_at_target).unwrap_err();
+        assert!(e.contains("无法删除"), "{e}");
+        assert!(dir_at_target.exists(), "删除失败时目标必须仍在（不能假报清空）");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn download_url_policy_allows_https_and_loopback_only() {
+        for ok in [
+            "https://dl.delivery.mp.microsoft.com/filestreamingservice/files/x.esd",
+            "HTTPS://example.com/a.iso",
+            "https://example.com:8443/a?b=c",
+            "http://127.0.0.1:9/never",
+            "http://127.0.0.1/a",
+            "http://localhost:8080/a",
+            "http://[::1]:8080/a",
+        ] {
+            assert!(validate_download_url(ok).is_ok(), "应允许 {ok}");
+        }
+        for bad in [
+            "",
+            "not a url",
+            "http://dl.delivery.mp.microsoft.com/x.esd",
+            "http://example.com/x.iso",
+            "http://127.example.com/x",
+            "http://127.0.0.1.evil.com/x",
+            "http://127.0.0.999/x",
+            "file:///C:/Windows/win.ini",
+            "ftp://example.com/a.iso",
+            "https://",
+            "https:///a.iso",
+        ] {
+            assert!(validate_download_url(bad).is_err(), "应拒绝 {bad}");
+        }
+    }
+
+    #[test]
+    fn download_rejects_plain_http_before_looking_for_aria2() {
+        let job = Job::new("http://example.com/win.esd", &std::env::temp_dir().to_string_lossy());
+        let e = download(&job, |_| {}).unwrap_err();
+        assert!(e.contains("HTTPS"), "{e}");
+        assert!(e.contains("拒绝明文 HTTP"), "{e}");
+    }
+}

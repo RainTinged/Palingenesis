@@ -1,0 +1,2437 @@
+//! 真实装机执行器（桌面准备 + PE 内执行）。
+//!
+//! 桌面侧：`peboot` 把 PE 准备好后，本模块负责写 `task.json`（目标磁盘签名/分区序号、
+//! 镜像相对路径+索引、引导模式），PE 侧：读任务 → 校验磁盘 → 磁盘分区/格式化 →
+//! 应用映像 → 重建引导 → 清理并重启。
+//!
+//! 约定：PE 里盘符不可信，一律用 `磁盘号 + 分区序号` 通过 diskpart 定位。
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::run_tool as run;
+
+use serde::{Deserialize, Serialize};
+
+/// 部署任务（落在 `<存储分区>\Palingenesis\task.json`）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Task {
+    /// `deploy` / `diagnostic`
+    pub mode: String,
+    pub created: String,
+    /// 目标磁盘号（PhysicalDriveN）
+    pub target_disk: u32,
+    /// 目标分区在磁盘内的 1-based 序号（按偏移排序）
+    pub target_part: u32,
+    pub target_offset: u64,
+    pub target_size: u64,
+    pub target_vol: String,
+    pub target_label: String,
+    /// 磁盘签名（MBR 4 字节 / GPT DiskId.data1），PE 里先核对再动手
+    pub disk_sig: u32,
+    pub disk_model: String,
+    pub uefi: bool,
+    /// 同盘 ESP 的分区序号（UEFI 用；MBR 为 None）
+    pub esp_part: Option<u32>,
+    /// 镜像相对存储分区根的路径，如 `\ISO\Win11.iso`
+    pub image_rel: String,
+    /// 分卷 WIM 的全部卷（相对存储分区根路径，首卷在前）；空 = 单文件镜像
+    pub image_parts: Vec<String>,
+    /// `iso` / `wim` / `esd`
+    pub image_kind: String,
+    /// WIM/ESD 镜像索引（1 起）
+    pub image_index: u32,
+    pub image_sha256: String,
+    pub edition: String,
+    /// 存储分区盘符（桌面侧的，仅用于日志）
+    pub storage_vol: String,
+    /// 自建 BCD 条目（PE 里清理用）
+    pub bcd_guid: String,
+    /// ramdisk 选项对象标识（自建 GUID 时 PE 里一并清理；{ramdiskoptions} 留着不动）
+    pub ramdisk_guid: String,
+    /// 是否格式化目标分区（第 1 步「选项」）
+    pub format_partition: bool,
+    /// 是否重建引导（第 1 步「选项」）
+    pub add_boot: bool,
+    /// 诊断模式跑完是否自动重启
+    pub reboot_after: bool,
+    /// 日志详细程度（0 标准 / 1 详细 / 2 仅错误），桌面侧设置随任务带到 PE
+    pub log_level: u8,
+    /// 目标镜像 Windows 主版本（6 = Win7，10 = Win10/11；0 = 未知）
+    pub target_os_major: u32,
+    /// 目标镜像 build 号；Win10/11 主版本同为 10，用 build 22000 区分
+    pub target_os_build: u32,
+    /// 目标镜像架构：`amd64` / `x86` / `arm64` / `arm` / 空 = 未知
+    pub target_arch: String,
+    /// F5 用户驱动根目录；空 = 使用软件目录下的 `Drivers\User`（其下按 Win7/Win10/Win11 分目录）
+    pub custom_driver_dir: String,
+    /// 用户驱动是否已在桌面阶段复制进 `payload\drivers-custom`。
+    /// 旧版本任务没有该字段，按 true 处理（其桌面阶段已做过暂存），避免 PE 内再次删目录重拷。
+    #[serde(default = "legacy_custom_drivers_staged")]
+    pub custom_drivers_staged: bool,
+    /// 高级安装选项（无人值守 / 注册表 / 钩子 / 清盘等）
+    pub install: crate::options::InstallOptions,
+}
+
+impl Default for Task {
+    fn default() -> Self {
+        Task {
+            mode: "deploy".into(),
+            created: String::new(),
+            target_disk: 0,
+            target_part: 0,
+            target_offset: 0,
+            target_size: 0,
+            target_vol: String::new(),
+            target_label: String::new(),
+            disk_sig: 0,
+            disk_model: String::new(),
+            uefi: true,
+            esp_part: None,
+            image_rel: String::new(),
+            image_parts: Vec::new(),
+            image_kind: String::new(),
+            image_index: 1,
+            image_sha256: String::new(),
+            edition: String::new(),
+            storage_vol: String::new(),
+            bcd_guid: String::new(),
+            ramdisk_guid: String::new(),
+            log_level: 0,
+            target_os_major: 0,
+            target_os_build: 0,
+            target_arch: String::new(),
+            custom_driver_dir: String::new(),
+            custom_drivers_staged: false,
+            install: crate::options::InstallOptions::default(),
+            // 破坏性字段默认值必须保守；真正执行由各调用方显式决定。
+            format_partition: false,
+            add_boot: false,
+            reboot_after: false,
+        }
+    }
+}
+
+fn legacy_custom_drivers_staged() -> bool {
+    true
+}
+
+pub fn write_task(path: &str, t: &Task) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(t).map_err(|e| e.to_string())?;
+    if let Some(d) = Path::new(path).parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, text + "\n").map_err(|e| format!("写 {path} 失败：{e}"))
+}
+
+pub fn read_task(path: &str) -> Result<Task, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读 {path} 失败：{e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("task.json 解析失败：{e}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "task.json 顶层不是对象".to_string())?;
+    // `#[serde(default)]` 只适合给可选字段补默认值，绝不能用来补破坏性字段。
+    // 缺少必要的控制字段时直接拒绝，不能让默认 true 的格式化/重启继续执行。
+    const REQUIRED: &[&str] = &[
+        "mode",
+        "created",
+        "target_disk",
+        "target_part",
+        "target_offset",
+        "target_size",
+        "target_vol",
+        "disk_sig",
+        "uefi",
+        "image_rel",
+        "image_kind",
+        "image_index",
+        "format_partition",
+        "add_boot",
+        "reboot_after",
+        "storage_vol",
+        "install",
+    ];
+    let missing: Vec<&str> = REQUIRED
+        .iter()
+        .copied()
+        .filter(|k| !obj.contains_key(*k))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("task.json 缺少必要字段：{}", missing.join(", ")));
+    }
+    let task: Task = serde_json::from_value(value).map_err(|e| format!("task.json 解析失败：{e}"))?;
+    match task.mode.as_str() {
+        "diagnostic" => {}
+        "deploy" => {
+            if task.image_rel.trim().is_empty() {
+                return Err("task.json 缺少镜像路径".into());
+            }
+            if !matches!(task.image_kind.as_str(), "iso" | "wim" | "esd" | "swm") {
+                return Err(format!("task.json 的镜像类型无效：{}", task.image_kind));
+            }
+            if task.target_part == 0 || task.target_size == 0 {
+                return Err("task.json 目标分区身份不完整（分区号或大小缺失）".into());
+            }
+            if task.target_disk > 31 {
+                return Err(format!("task.json 目标磁盘号无效：{}", task.target_disk));
+            }
+            if task.storage_vol.trim().is_empty() {
+                return Err("task.json 缺少存储卷标识".into());
+            }
+        }
+        other => return Err(format!("task.json 模式无效：{other}")),
+    }
+    Ok(task)
+}
+
+/// PE 里找任务：扫 C..Z，跳过 PE 自己的系统盘（X:），找 `\Palingenesis\task.json`。
+/// 只接受通过安全校验的任务；多个候选按创建时间取最新，存储卷匹配与 mtime 用于平局。
+/// PE 盘符可能和桌面不同，所以 storage_vol 只作优先匹配，不能作为硬过滤。
+pub fn find_task() -> Option<(char, String, Task)> {
+    let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "X:".to_string());
+    let skip = sys.chars().next().unwrap_or('X').to_ascii_uppercase();
+    type TaskRank = (String, bool, u128, u32);
+    let mut best: Option<(TaskRank, (char, String, Task))> = None;
+    for c in 'C'..='Z' {
+        if c == skip {
+            continue;
+        }
+        let p = format!("{c}:\\Palingenesis\\task.json");
+        if !Path::new(&p).is_file() {
+            continue;
+        }
+        let t = match read_task(&p) {
+            Ok(t) => t,
+            Err(e) => {
+                crate::log::warn("deploy", &format!("跳过无效任务 {p}：{e}"));
+                continue;
+            }
+        };
+        let task_vol = t
+            .storage_vol
+            .trim()
+            .trim_end_matches(':')
+            .chars()
+            .next()
+            .map(|x| x.to_ascii_uppercase());
+        // PE 里盘符可能与桌面不同，storage_vol 只能作为“优先匹配”而不能作为硬条件。
+        let vol_match = task_vol == Some(c);
+        if !vol_match {
+            crate::log::warn(
+                "deploy",
+                &format!("任务 {p} 记录的桌面存储卷是 {}，当前盘为 {c}:（PE 盘符可能已变）", t.storage_vol),
+            );
+        }
+        let mtime = std::fs::metadata(&p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        // 先按任务创建时间取最新，再以存储卷匹配、文件 mtime 和盘符顺序打破平局。
+        let key = (t.created.clone(), vol_match, mtime, c as u32);
+        if best.as_ref().is_none_or(|(old, _)| key > *old) {
+            best = Some((key, (c, p, t)));
+        }
+    }
+    best.map(|(_, found)| found)
+}
+
+/// 当前已占用盘符的位图（bit0=A … bit25=Z）：直接问系统，不看根目录能否访问。
+/// 空光驱 / 脱机卷 / 无介质读卡器的根目录 Path::exists 可能是 false，但盘符其实已被占用。
+fn logical_drive_mask() -> Option<u32> {
+    let mask = unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() };
+    // 0 既表示失败也可能（理论上）一个盘符都没有：此时不猜，交回调用方报错。
+    (mask != 0).then_some(mask)
+}
+
+/// 从位图里按 Z→D 选第一个未占用盘符（纯逻辑，便于单测）。
+fn free_letter_from_mask(mask: u32) -> Option<char> {
+    ('D'..='Z').rev().find(|c| {
+        let bit = 1u32 << (*c as u8 - b'A');
+        mask & bit == 0
+    })
+}
+
+fn letter_in_use(letter: char) -> bool {
+    logical_drive_mask().is_some_and(|mask| mask & (1u32 << (letter as u8 - b'A')) != 0)
+}
+
+/// 找空闲盘符（默认从 Z 往前）。
+///
+/// 用 GetLogicalDrives 的真实盘符位图，而不是 Path::exists：否则空光驱 / 脱机卷的
+/// 盘符会被误判为空闲，diskpart assign 失败后还会白等 4 秒。
+pub fn free_letter() -> Option<char> {
+    free_letter_from_mask(logical_drive_mask()?)
+}
+
+fn diskpart(script: &str, log: &mut dyn FnMut(&str)) -> Result<String, String> {
+    let path = std::env::temp_dir().join(format!("pal-diskpart-{}.txt", std::process::id()));
+    std::fs::write(&path, script).map_err(|e| e.to_string())?;
+    let out = {
+        let mut c = Command::new(crate::system32("diskpart.exe"));
+        crate::hide_console(&mut c);
+        c.arg("/s").arg(&path).output()
+    };
+    let _ = std::fs::remove_file(&path);
+    let out = out.map_err(|e| format!("启动 diskpart 失败：{e}"))?;
+    let text = format!(
+        "{}{}",
+        crate::decode_console(&out.stdout),
+        crate::decode_console(&out.stderr)
+    );
+    log(&text);
+    if !out.status.success() {
+        return Err("diskpart 返回失败".into());
+    }
+    Ok(text)
+}
+
+/// 格式化后按系统真实卷信息确认：NTFS、卷标一致、容量可读。
+/// 不只看 format.com/diskpart 的退出码 —— diskpart 的不少脚本错误仍然返回 0。
+fn verify_formatted_volume(letter: char, label: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationW};
+    let root: Vec<u16> = format!("{letter}:\\")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let text = |buf: &[u16]| -> String {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..end])
+    };
+    let mut last = String::from("卷尚未就绪");
+    for _ in 0..15 {
+        let mut name = vec![0u16; 128];
+        let mut fs = vec![0u16; 32];
+        let mut total = 0u64;
+        let mut free = 0u64;
+        let info_ok = unsafe {
+            GetVolumeInformationW(
+                PCWSTR(root.as_ptr()),
+                Some(&mut name),
+                None,
+                None,
+                None,
+                Some(&mut fs),
+            )
+        };
+        let space_ok = unsafe {
+            GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), None, Some(&mut total), Some(&mut free))
+        };
+        if info_ok.is_ok() && space_ok.is_ok() && total > 0 {
+            let got_fs = text(&fs);
+            let got_label = text(&name);
+            if got_fs.eq_ignore_ascii_case("NTFS") && got_label.eq_ignore_ascii_case(label) {
+                return Ok(());
+            }
+            last = format!(
+                "文件系统={got_fs:?} 卷标={got_label:?}（期望 NTFS/{label:?}）"
+            );
+        } else {
+            last = "读不到格式化后的卷信息".into();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Err(format!("格式化后校验失败：{last}"))
+}
+
+/// 把磁盘上的第 `part` 个分区挂到 `letter`。
+pub fn assign_partition(
+    disk: u32,
+    part: u32,
+    letter: char,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let script = format!(
+        "select disk {disk}\r\nselect partition {part}\r\nassign letter={letter}\r\n"
+    );
+    diskpart(&script, log)?;
+    // 分配后验证：盘符必须出现在 GetLogicalDrives 位图里，且其 disk extents 确实指向目标盘。
+    // 不只用 Path::exists（空光驱 / 脱机卷会误报）；读不到归属时继续等，超时后只在
+    // 盘符确实出现但归属读不到的情况下放行并留日志（free_letter 已保证选前未占用）。
+    let mut seen = false;
+    for _ in 0..20 {
+        if letter_in_use(letter) {
+            seen = true;
+            match crate::usb::volume_disks(letter) {
+                Some(disks) if disks.contains(&disk) => return Ok(()),
+                Some(disks) => {
+                    return Err(format!(
+                        "盘符 {letter}: 已出现但属于磁盘 {disks:?}，不是目标磁盘 {disk}，已中止"
+                    ));
+                }
+                None => {}
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if seen {
+        log(&format!(
+            "[!] {letter}: 已出现在逻辑盘符中，但读不到其物理盘归属（无法复核是否目标盘 {disk}）"
+        ));
+        return Ok(());
+    }
+    Err(format!("分区已分配 {letter}: 但仍不可访问"))
+}
+
+/// 快格 + NTFS + 卷标。
+pub fn format_partition(letter: char, label: &str, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    if label.is_empty()
+        || label.chars().count() > 32
+        || label.chars().any(|c| c.is_control() || c == '"')
+    {
+        return Err("卷标无效：不能包含控制字符/引号，长度 1..=32".into());
+    }
+    // 先用 format.com（PE 自带），失败或格式化后验证不通过再用 diskpart 兜底。
+    // 注意 `/V:` 必须和卷标连成一个参数（/V:Windows）；拆成 "/V:" + "Windows"
+    // 会被 format.com 当成多余的无效参数（退出码 4，日志里会看到「无效参数 - Windows」）。
+    let vol = format!("{letter}:");
+    let volume_label = format!("/V:{label}");
+    let r = run(
+        "format.com",
+        &[&vol, "/FS:NTFS", "/Q", "/Y", &volume_label],
+    );
+    match r {
+        Ok(out) => {
+            log(&out);
+            match verify_formatted_volume(letter, label) {
+                Ok(()) => return Ok(()),
+                Err(e) => log(&format!("format.com 返回成功但校验不通过：{e}；尝试 diskpart 兜底")),
+            }
+        }
+        Err(e) => log(&format!("format.com 失败，改用 diskpart：{e}")),
+    }
+    // diskpart 对很多脚本错误仍返回 0：去掉 noerr，并在命令返回后重新读取真实卷信息。
+    let script = format!(
+        "select volume {letter}\r\nformat fs=ntfs quick label={label}\r\n"
+    );
+    diskpart(&script, log)?;
+    verify_formatted_volume(letter, label).map_err(|e| format!("diskpart 格式化后校验失败：{e}"))
+}
+
+/// 应用映像（wim/esd；ISO 由调用方先挂载出 wim 路径）。
+/// 重建引导：UEFI 写 ESP；Legacy 写 MBR/VBR + 目标分区 + 标活动分区。
+pub fn rebuild_boot(
+    task: &Task,
+    target: char,
+    esp: Option<char>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    // 先把「待引导的系统」本身核一遍：装错索引 / 应用不完整时这里就能拦住，
+    // 不至于重启后只看到「自动修复」。
+    let winloads = [
+        format!("{target}:\\Windows\\System32\\winload.efi"),
+        format!("{target}:\\Windows\\System32\\winload.exe"),
+    ];
+    if !winloads.iter().any(|p| Path::new(p).is_file()) {
+        return Err(format!(
+            "{target}:\\Windows 下没有 winload.efi/.exe —— 应用的可能不是完整系统映像（选错索引？），已中止重建引导"
+        ));
+    }
+    if !Path::new(&format!("{target}:\\Windows\\System32\\config\\SYSTEM")).is_file() {
+        return Err(format!(
+            "{target}:\\Windows\\System32\\config\\SYSTEM 不存在 —— 系统注册表没写进去，应用映像可能不完整"
+        ));
+    }
+    log(&format!("{target}:\\Windows 完整性检查通过（winload + SYSTEM）"));
+
+    match esp {
+        Some(s) => {
+            // 注意：bcdboot 的目标卷必须用 `/s <卷>` 指定，写成第二个位置参数会报
+            // 退出码 87（参数无效）——这正是之前「自动修复」的根因。
+            run(
+                "bcdboot.exe",
+                &[
+                    &format!("{target}:\\Windows"),
+                    "/s",
+                    &format!("{s}:"),
+                    "/f",
+                    "UEFI",
+                ],
+            )
+            .map(|out| {
+                log(&out);
+            })?;
+            if !Path::new(&format!("{s}:\\EFI\\Microsoft\\Boot\\bootmgfw.efi")).is_file() {
+                return Err("bcdboot 完成但 ESP 上没有 bootmgfw.efi".into());
+            }
+            log(&format!("ESP {s}: 上已有 bootmgfw.efi"));
+        }
+        None => {
+            // MBR/Legacy（本软件只让 Win7 走这条）：
+            // 引导链 = MBR 引导代码 → 活动分区 VBR → bootmgr → BCD。
+            // bcdboot 只写 bootmgr/BCD，不碰 MBR、也不设活动分区，所以这里必须补全。
+            let vol = format!("{target}:");
+            let bootsect = crate::resolve_tool("bootsect.exe");
+            if Path::new(&bootsect).is_file() {
+                run("bootsect.exe", &["/nt60", &vol, "/mbr", "/force"]).map(|out| {
+                    log(&out);
+                })?;
+                log("bootsect：MBR 与目标分区引导扇区已写入");
+            } else {
+                // 兜底：极简 PE 可能没带 bootsect.exe。若磁盘已有 MBR 引导代码，
+                // format 已写好 VBR，bcdboot + active 仍可启动；否则必须中止。
+                match crate::hw::mbr_boot_code_ok(task.target_disk) {
+                    Some(true) => log(&format!(
+                        "未找到 bootsect.exe（{bootsect}），沿用磁盘现有 MBR 引导代码（仅重写 VBR/BCD/active）"
+                    )),
+                    _ => {
+                        return Err(format!(
+                            "缺少 bootsect.exe（{bootsect}），且磁盘 MBR 引导代码不可用，无法建立 Legacy 引导"
+                        ))
+                    }
+                }
+            }
+
+            let src = format!("{target}:\\Windows");
+            let bios_args = [src.as_str(), "/s", &vol, "/f", "BIOS"];
+            match run("bcdboot.exe", &bios_args) {
+                Ok(out) => log(&out),
+                Err(e) => {
+                    // Win7 自带的 bcdboot 没有 /f（Win8+ 才有）：去掉 /f 再试一次，
+                    // 没有 /f 时默认就是写 BIOS 引导文件。
+                    log(&format!("bcdboot /f BIOS 失败，去掉 /f 重试：{e}"));
+                    let compat_args = [src.as_str(), "/s", &vol];
+                    run("bcdboot.exe", &compat_args).map(|out| log(&out))?;
+                }
+            }
+            if !Path::new(&format!("{target}:\\bootmgr")).is_file() {
+                return Err("bcdboot 完成但目标分区没有 bootmgr".into());
+            }
+            if !Path::new(&format!("{target}:\\Boot\\BCD")).is_file() {
+                return Err("bcdboot 完成但目标分区没有 Boot\\BCD".into());
+            }
+            log("目标分区已有 bootmgr + Boot\\BCD");
+
+            // 最后才接管活动分区：bcdboot 失败时旧的 active 仍在，至少还能回旧系统。
+            set_mbr_active(task.target_disk, task.target_part, log)?;
+        }
+    }
+
+    // 把重建后的引导项记进日志：出问题时能直接看出 device/path 指向哪里
+    if let Ok(out) = run("bcdedit.exe", &["/enum", "{default}"]) {
+        for ln in out.lines().take(14) {
+            log(&format!("default| {ln}"));
+        }
+    }
+    Ok(())
+}
+
+/// 生成 MBR 活动分区接管脚本：先清掉同盘其他 active，再把目标设为 active。
+/// 单独抽出来便于单测（真正执行时还会回读 MBR 校验）。
+fn mbr_active_script(disk: u32, target: u32, actives: &[u32]) -> String {
+    let mut s = format!("select disk {disk}\r\n");
+    for a in actives {
+        if *a != target {
+            s.push_str(&format!("select partition {a}\r\ninactive\r\n"));
+        }
+    }
+    s.push_str(&format!("select partition {target}\r\nactive\r\n"));
+    s
+}
+
+/// 把目标分区设为同盘唯一活动分区并回读校验（MBR 接管策略）。
+fn set_mbr_active(disk: u32, target: u32, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let actives = crate::hw::mbr_active_parts(disk)
+        .ok_or("读不到 MBR 分区表，无法安全设置活动分区")?;
+    let script = mbr_active_script(disk, target, &actives);
+    log(&format!("接管 MBR 活动分区：目标 = 分区 {target}，原 active = {actives:?}"));
+    diskpart(&script, log)?;
+    let after = crate::hw::mbr_active_parts(disk)
+        .ok_or("设置活动分区后读不回 MBR 分区表")?;
+    if !after.contains(&target) {
+        return Err("diskpart 已执行，但目标分区仍不是活动分区".into());
+    }
+    if after.iter().any(|a| *a != target) {
+        return Err(format!(
+            "同盘仍存在其他活动分区 {after:?}，重启可能进错系统，已中止"
+        ));
+    }
+    log(&format!("MBR 活动分区已接管到分区 {target}（旧系统引导将不再使用）"));
+    Ok(())
+}
+
+/// 清理自建引导项（PE 里部署成功后调用）。
+pub fn cleanup_boot(guid: &str, rd: &str, uefi: bool, log: &mut dyn FnMut(&str)) {
+    if guid.is_empty() {
+        return;
+    }
+    let _ = run("bcdedit.exe", &["/delete", guid, "/f"]).map(|o| log(&o));
+    if !rd.is_empty() && rd != "{ramdiskoptions}" {
+        let _ = run("bcdedit.exe", &["/delete", rd, "/f"]).map(|o| log(&o));
+    }
+    let _ = uefi;
+    for fw in ["{fwbootmgr}", "{bootmgr}"] {
+        let _ = run("bcdedit.exe", &["/deletevalue", fw, "bootsequence"]).map(|o| log(&o));
+    }
+}
+
+pub fn reboot() {
+    crate::log::warn("deploy", "触发重启（5 秒）");
+    let mut c = Command::new(crate::system32("shutdown.exe"));
+    crate::hide_console(&mut c);
+    let _ = c.args(["/r", "/t", "5", "/f"]).spawn();
+}
+
+/// 延迟重启（秒）：给「部署完成」的画面留时间。
+pub fn reboot_delayed(secs: u32) {
+    crate::log::warn("deploy", &format!("触发重启（{secs} 秒后）"));
+    let mut c = Command::new(crate::system32("shutdown.exe"));
+    crate::hide_console(&mut c);
+    let _ = c.args(["/r", "/t", &secs.to_string(), "/f"]).spawn();
+}
+
+/// PE 侧入口（无界面）：返回退出码。与界面版共用 `pe_run`。
+pub fn pe_main() -> i32 {
+    pe_run(None)
+}
+
+/// PE 侧部署进度（GUI 版：后台线程写，界面读）。
+#[derive(Clone, Default)]
+pub struct PeProgress {
+    /// 0 检查/格式化 · 1 应用映像 · 2 重建引导 · 3 完成
+    pub phase: u8,
+    /// 当前阶段百分比（应用映像时是 wimlib 的真实进度）
+    pub pct: f32,
+    pub msg: String,
+    pub log: Vec<String>,
+    /// 失败原因；有值即视为失败（phase 保留失败时所处的阶段）
+    pub err: Option<String>,
+    pub done: bool,
+    /// 部署完成后自动重启的时刻（界面倒计时用；None = 不自动重启）
+    pub reboot_at: Option<std::time::Instant>,
+    /// 任务信息（界面摘要卡）
+    pub image_name: String,
+    pub target: String,
+    pub store: String,
+    /// 本次部署日志的完整路径（界面「查看完整日志」用）
+    pub log_path: String,
+}
+
+/// 给部署失败原因补上真实日志路径；已含「详细日志见」时不重复拼接。
+pub(crate) fn failure_with_log_path(reason: &str, log_path: &str) -> String {
+    let reason = reason.trim();
+    let log_path = log_path.trim();
+    if log_path.is_empty() || reason.contains("详细日志见") {
+        reason.to_string()
+    } else if reason.is_empty() {
+        format!("部署失败；详细日志见 {log_path}")
+    } else {
+        format!("{reason}；详细日志见 {log_path}")
+    }
+}
+
+impl PeProgress {
+    pub fn failed(&self) -> bool {
+        self.err.is_some()
+    }
+
+    /// 距离自动重启还有几秒（60 → 1；0 表示已到点/不重启）。
+    pub fn reboot_secs_left(&self) -> Option<u32> {
+        self.reboot_at.map(|t| {
+            let d = t.saturating_duration_since(std::time::Instant::now());
+            d.as_secs() as u32 + u32::from(d.subsec_millis() > 0)
+        })
+    }
+}
+
+/// 带界面的 PE 部署：与 `pe_main` 同样的步骤，但把进度写进 `prog` 供 UI 显示。
+/// 成功后延迟 10 秒自动重启（给界面留出「部署完成」的画面）。
+/// 带界面的 PE 部署：进度写进 `prog` 供界面读。与无界面版共用 `pe_run`。
+pub fn pe_main_ui(prog: std::sync::Arc<std::sync::Mutex<PeProgress>>) -> i32 {
+    pe_run(Some(prog))
+}
+
+/// PE 桌面态（不读 task.json）：直接按内存里的 Task 执行「格式化 → 应用 → 重建引导」。
+/// `store` 是镜像所在盘符（`image_rel` 相对它）。不自动重启，由界面上的按钮决定。
+pub fn run_direct(
+    task: &Task,
+    store: char,
+    prog: &std::sync::Arc<std::sync::Mutex<PeProgress>>,
+) -> Result<(), String> {
+    crate::log::init();
+    let sink = prog.clone();
+    let mut log = move |s: &str| {
+        for line in s.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            crate::log::info("pe", line);
+            if let Ok(mut g) = sink.lock() {
+                g.log.push(line.to_string());
+                if g.log.len() > 500 {
+                    let cut = g.log.len() - 500;
+                    g.log.drain(0..cut);
+                }
+            }
+        }
+    };
+    if let Ok(mut g) = prog.lock() {
+        g.phase = 0;
+        g.pct = 0.0;
+        g.msg = "准备部署…".into();
+        let (y, m, d, _, _) = crate::now_local();
+        g.log_path = format!(
+            "{}\\app-{:04}{:02}{:02}.log",
+            crate::log::local_dir(),
+            y,
+            m,
+            d
+        );
+        g.image_name = task
+            .image_rel
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(&task.image_rel)
+            .to_string();
+        g.target = format!(
+            "磁盘 {} · 分区 {}{}",
+            task.target_disk,
+            task.target_part,
+            if task.target_vol.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", task.target_vol)
+            }
+        );
+        g.store = format!("{store}:");
+        g.done = false;
+        g.err = None;
+    }
+    match deploy_inner(store, task, &mut log, Some(prog)) {
+        Ok(()) => {
+            if let Ok(mut g) = prog.lock() {
+                g.done = true;
+                g.phase = 3;
+                g.pct = 100.0;
+                g.msg = "部署完成，可以重启进入新系统".into();
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let msg = if let Ok(mut g) = prog.lock() {
+                let msg = failure_with_log_path(&e, &g.log_path);
+                g.err = Some(msg.clone());
+                msg
+            } else {
+                e.clone()
+            };
+            crate::log::error("pe", &format!("部署失败：{msg}"));
+            Err(msg)
+        }
+    }
+}
+
+/// PE 公共流程。`prog = None` 为无界面（纯后台），`Some` 为带界面；
+/// 两者只差「进度是否回写」与重启延时（后台 5s / 界面 10s 留画面）。
+fn pe_run(prog: Option<std::sync::Arc<std::sync::Mutex<PeProgress>>>) -> i32 {
+    // GUI 完成屏留 60 秒倒计时；无界面（日志/脚本）仍用 5 秒。
+    let delay = if prog.is_some() { 60 } else { 5 };
+    let Some((store, task_path, task)) = find_task() else {
+        let _ = std::fs::write(
+            "X:\\palingenesis-pe-error.txt",
+            "找不到任何分区上的 \\Palingenesis\\task.json\n",
+        );
+        if let Some(p) = &prog {
+            if let Ok(mut g) = p.lock() {
+                g.phase = 0;
+                g.err = Some("找不到 task.json（存储分区没挂上？）".into());
+                g.msg = "找不到 task.json".into();
+            }
+        }
+        return 2;
+    };
+    if let Some(p) = &prog {
+        if let Ok(mut g) = p.lock() {
+            g.image_name = task
+                .image_rel
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(&task.image_rel)
+                .to_string();
+            g.target = format!(
+                "磁盘 {} · 分区 {}{}",
+                task.target_disk,
+                task.target_part,
+                if task.target_vol.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", task.target_vol)
+                }
+            );
+            g.store = format!("{store}:");
+        }
+    }
+    let logs = format!("{store}:\\Palingenesis\\logs");
+    let _ = std::fs::create_dir_all(&logs);
+    let stamp = crate::now_local();
+    let log_path = format!(
+        "{logs}\\pe-{:04}{:02}{:02}-{:02}{:02}.log",
+        stamp.0, stamp.1, stamp.2, stamp.3, stamp.4
+    );
+    // 统一日志：本机每日 + 存储分区每日 + 本次运行的 pe-*.log
+    crate::log::init();
+    // 详细程度由桌面侧写进 task.json，PE 里沿用同一个设置
+    crate::log::set_verbosity(task.log_level);
+    crate::log::set_mirror_dir(Some(logs.clone()));
+    crate::log::set_session_file(Some(log_path.clone()));
+    if let Some(p) = &prog {
+        if let Ok(mut g) = p.lock() {
+            g.log_path = log_path.clone();
+        }
+    }
+    let sink = prog.clone();
+    let mut log = move |s: &str| {
+        for line in s.lines() {
+            if !line.trim().is_empty() {
+                crate::log::info("pe", line);
+            }
+        }
+        if let Some(p) = &sink {
+            if let Ok(mut g) = p.lock() {
+                for line in s.lines() {
+                    if !line.trim().is_empty() {
+                        g.log.push(line.to_string());
+                    }
+                }
+                if g.log.len() > 500 {
+                    let cut = g.log.len() - 500;
+                    g.log.drain(0..cut);
+                }
+            }
+        }
+    };
+
+    crate::log::info("deploy", "开始部署（PE）");
+    log(&format!("task = {task_path}"));
+    log(&format!(
+        "mode = {} · target = 磁盘{} 分区{} · uefi={} · 日志 {log_path}",
+        task.mode, task.target_disk, task.target_part, task.uefi
+    ));
+    crate::log::info(
+        "deploy",
+        &format!(
+            "镜像 {} #{} · 目标 磁盘{} 分区{}（签名 {:#x} · ESP {:?}）",
+            task.image_rel,
+            task.image_index,
+            task.target_disk,
+            task.target_part,
+            task.disk_sig,
+            task.esp_part
+        ),
+    );
+    if let Some(p) = &prog {
+        if let Ok(mut g) = p.lock() {
+            g.phase = 0;
+            g.pct = 0.0;
+            g.msg = "核对磁盘签名…".into();
+            g.log.push("PE 环境就绪，开始部署".into());
+        }
+    }
+
+    if task.mode == "diagnostic" {
+        diag(store, &task, &mut log);
+        if let Some(p) = &prog {
+            if let Ok(mut g) = p.lock() {
+                g.done = true;
+                g.phase = 3;
+                g.pct = 100.0;
+                g.msg = format!("诊断完成，{delay} 秒后重启");
+                g.reboot_at = task.reboot_after.then(|| {
+                    std::time::Instant::now() + std::time::Duration::from_secs(delay as u64)
+                });
+            }
+        }
+        if task.reboot_after {
+            log(&format!("诊断完成，{delay} 秒后重启"));
+            reboot_delayed(delay);
+        }
+        return 0;
+    }
+
+    match deploy_inner(store, &task, &mut log, prog.as_ref()) {
+        Ok(()) => {
+            log("== 部署完成 ==");
+            let _ = std::fs::write(format!("{store}:\\Palingenesis\\pe-ok.txt"), "ok\n");
+            let tail = if task.reboot_after {
+                format!("部署完成，{delay} 秒后自动重启")
+            } else {
+                "部署完成，可手动重启".to_string()
+            };
+            if let Some(p) = &prog {
+                if let Ok(mut g) = p.lock() {
+                    g.done = true;
+                    g.phase = 3;
+                    g.pct = 100.0;
+                    g.msg = tail.clone();
+                    g.log.push(format!("== {tail} =="));
+                    g.reboot_at = task.reboot_after.then(|| {
+                        std::time::Instant::now() + std::time::Duration::from_secs(delay as u64)
+                    });
+                }
+            }
+            if task.reboot_after {
+                reboot_delayed(delay);
+            }
+            0
+        }
+        Err(e) => {
+            let msg = failure_with_log_path(&e, &log_path);
+            log(&format!("== 失败：{msg} =="));
+            crate::log::error("pe", &format!("部署失败：{msg}"));
+            let _ = std::fs::write(
+                format!("{store}:\\Palingenesis\\pe-fail.txt"),
+                format!("{msg}\n"),
+            );
+            if let Some(p) = &prog {
+                if let Ok(mut g) = p.lock() {
+                    g.err = Some(msg);
+                }
+            }
+            1
+        }
+    }
+}
+
+/// 读 wimlib 的进度行（形如「Applying image 1 (0/1) 12% done」），取出百分比。
+fn parse_pct(line: &str) -> Option<f32> {
+    let i = line.find('%')?;
+    let head = &line[..i];
+    let digits: String = head
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    digits.parse::<f32>().ok()
+}
+
+/// 目标卷剩余可用字节（按已用空间估算真实写入进度）。
+fn free_bytes(vol: char) -> Option<u64> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = format!("{vol}:\\")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut total = 0u64;
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), None, Some(&mut total), Some(&mut free)) }
+        .is_ok()
+        .then_some(free)
+}
+
+/// 本次应用使用的独立暂存目录（与目标卷根同卷：成功后再 rename 合并，失败只清理它）。
+fn apply_staging_dir(target: char) -> PathBuf {
+    PathBuf::from(format!("{target}:\\$PalApply-{}", std::process::id()))
+}
+
+/// 暂存目录守卫：没有成功合并到卷根前，离开作用域时整目录删除，不在目标卷根留下半成品。
+struct StagingDir {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl StagingDir {
+    fn create(target: char) -> Result<Self, String> {
+        let path = apply_staging_dir(target);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            std::fs::remove_dir_all(&path)
+                .map_err(|e| format!("清理残留暂存目录 {} 失败：{e}", path.display()))?;
+        }
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("创建映像暂存目录 {} 失败：{e}", path.display()))?;
+        Ok(Self { path, cleanup: true })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 解压成功后把暂存内容合并进卷根，并解除守卫的清理职责。
+    fn into_root(mut self, root: &Path) -> Result<(), String> {
+        promote_staged_tree(&self.path, root)?;
+        self.cleanup = false;
+        Ok(())
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// 删除目标位置上已有的文件/目录（只读属性先清掉再重试一次）。不存在视为成功。
+fn remove_existing_destination(dst: &Path) -> Result<(), String> {
+    let md = match std::fs::symlink_metadata(dst) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("读取 {} 失败：{e}", dst.display())),
+    };
+    let attempt = || {
+        if md.is_dir() {
+            std::fs::remove_dir_all(dst)
+        } else {
+            std::fs::remove_file(dst)
+        }
+    };
+    if attempt().is_ok() {
+        return Ok(());
+    }
+    let mut perms = md.permissions();
+    if perms.readonly() {
+        // Windows 上只读位就是文件属性；这里必须明确清掉才能覆盖只读文件。
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(dst, perms);
+    }
+    attempt().map_err(|e| format!("覆盖 {} 失败：{e}", dst.display()))
+}
+
+/// 把单个暂存项移动到卷根的目标位置：同名目录递归合并，同名文件/目录覆盖。
+fn move_merge_entry(src: &Path, dst: &Path) -> Result<(), String> {
+    let md = std::fs::symlink_metadata(src)
+        .map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
+    let dst_is_dir = std::fs::symlink_metadata(dst)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if md.is_dir() && dst_is_dir {
+        // 跳过格式化时卷根可能已有旧目录：逐项合并覆盖，不整目录删除用户数据。
+        let entries = std::fs::read_dir(src)
+            .map_err(|e| format!("读取目录 {} 失败：{e}", src.display()))?;
+        for ent in entries {
+            let ent = ent.map_err(|e| format!("遍历 {} 失败：{e}", src.display()))?;
+            move_merge_entry(&ent.path(), &dst.join(ent.file_name()))?;
+        }
+        std::fs::remove_dir(src)
+            .map_err(|e| format!("删除空目录 {} 失败：{e}", src.display()))?;
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(dst).is_ok() {
+        remove_existing_destination(dst)?;
+    }
+    std::fs::rename(src, dst)
+        .map_err(|e| format!("移动 {} → {} 失败：{e}", src.display(), dst.display()))
+}
+
+/// 把暂存目录下的所有顶层项合并移动到目标卷根，最后删除空的暂存目录。
+/// 只做同一卷内的 rename（不复制数据），保留 wimlib 写出的属性和 ACL。
+fn promote_staged_tree(staging: &Path, root: &Path) -> Result<(), String> {
+    let entries = std::fs::read_dir(staging)
+        .map_err(|e| format!("读取暂存目录 {} 失败：{e}", staging.display()))?;
+    for ent in entries {
+        let ent = ent.map_err(|e| format!("遍历暂存目录失败：{e}"))?;
+        move_merge_entry(&ent.path(), &root.join(ent.file_name()))?;
+    }
+    std::fs::remove_dir(staging)
+        .map_err(|e| format!("删除暂存目录 {} 失败：{e}", staging.display()))?;
+    Ok(())
+}
+
+/// stderr 读取线程体：wimlib 用 \r 刷新，按 \r / \n 都切；
+/// 管道读到 EOF 后把最后不带换行的尾行也发出去（否则最后一错误行会丢）。
+fn pump_stderr<R: std::io::Read>(mut err: R, tx: std::sync::mpsc::Sender<String>) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = match err.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        while let Some(pos) = buf.iter().position(|b| *b == b'\r' || *b == b'\n') {
+            let raw: Vec<u8> = buf.drain(..=pos).collect();
+            let line = crate::decode_console(&raw);
+            if !line.is_empty() {
+                let _ = tx.send(line);
+            }
+        }
+    }
+    let tail = crate::decode_console(&buf);
+    if !tail.is_empty() {
+        let _ = tx.send(tail);
+    }
+}
+
+/// 子进程守卫：任何提前返回 / panic 展开时都 kill + wait，错误路径不会留下还在写盘的 wimlib。
+struct ChildGuard {
+    child: std::process::Child,
+    reaped: bool,
+}
+
+impl ChildGuard {
+    fn new(child: std::process::Child) -> Self {
+        Self { child, reaped: false }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let r = self.child.try_wait()?;
+        if r.is_some() {
+            self.reaped = true;
+        }
+        Ok(r)
+    }
+
+    /// 等待出错 / 需要中止时：先 kill 再 wait 回收，缺一不可。
+    fn kill_and_wait(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+    }
+}
+
+/// 命令行应用（回退路径）：解压到 `dest`（独立暂存目录），保留进度估算与 --ref 分卷逻辑。
+/// 子进程退出后 join stderr reader 收完最后一行，再决定成败；错误路径一律 kill + wait。
+#[allow(clippy::too_many_arguments)]
+fn run_wimlib_cli_apply(
+    exe: &str,
+    image: &str,
+    parts: &[String],
+    index: u32,
+    dest: &str,
+    target: char,
+    total: u64,
+    free0: u64,
+    log: &mut dyn FnMut(&str),
+    prog: &mut dyn FnMut(f32, &str),
+) -> Result<(), String> {
+    use std::process::Stdio;
+    use std::sync::mpsc;
+
+    let mut c = Command::new(exe);
+    crate::hide_console(&mut c);
+    let mut args: Vec<String> = vec![
+        "apply".into(),
+        image.into(),
+        index.to_string(),
+        dest.to_string(),
+        "--check".into(),
+    ];
+    for part in parts {
+        if !part.eq_ignore_ascii_case(image) {
+            args.push(format!("--ref={part}"));
+        }
+    }
+    c.args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let child = c
+        .spawn()
+        .map_err(|e| format!("启动 wimlib-imagex 失败：{e}"))?;
+    let mut guard = ChildGuard::new(child);
+    let err = match guard.child.stderr.take() {
+        Some(e) => e,
+        None => {
+            guard.kill_and_wait();
+            return Err("读不到 wimlib 输出".to_string());
+        }
+    };
+
+    let (tx, rx) = mpsc::channel::<String>();
+    let mut reader = Some(std::thread::spawn(move || pump_stderr(err, tx)));
+
+    let mut pct = 0.0f32;
+    let mut last_written = 0u64;
+    let mut last_at = std::time::Instant::now();
+    loop {
+        // 1) 有输出就显示（状态行 + 顺带的百分比）
+        if let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(250)) {
+            log(&line);
+            if let Some(p) = parse_pct(&line) {
+                if p > pct {
+                    pct = p;
+                }
+            }
+            prog(pct, &line);
+        }
+        // 2) 轮询目标卷：已用空间增量 = 已写入（暂存目录在同一目标卷，读数含义不变）
+        if total > 0 {
+            if let Some(free) = free_bytes(target) {
+                if free <= free0 {
+                    let written = free0 - free;
+                    let p = (written as f64 / total as f64 * 100.0).clamp(0.0, 99.0) as f32;
+                    if p > pct {
+                        pct = p;
+                    }
+                    let now = std::time::Instant::now();
+                    let dt = now.duration_since(last_at).as_secs_f32().max(0.05);
+                    let speed = written.saturating_sub(last_written) as f32 / 1024.0 / 1024.0 / dt;
+                    last_written = written;
+                    last_at = now;
+                    let msg = format!(
+                        "已写入 {:.2} GB / {:.2} GB · {:.0} MB/s",
+                        written as f64 / 1073741824.0,
+                        total as f64 / 1073741824.0,
+                        speed
+                    );
+                    prog(pct, &msg);
+                }
+            }
+        }
+        // 3) 结束？
+        match guard.try_wait() {
+            Ok(Some(status)) => {
+                // 关键：先 join reader，让 stderr 管道读到 EOF 并把最后一行（可能不带换行）
+                // 发进 channel；然后才把 channel 里剩余的所有行收完，不能只 try_recv 抢跑。
+                if let Some(h) = reader.take() {
+                    let _ = h.join();
+                }
+                while let Ok(line) = rx.try_recv() {
+                    log(&line);
+                    if let Some(p) = parse_pct(&line) {
+                        if p > pct {
+                            pct = p;
+                        }
+                    }
+                }
+                log(&format!("wimlib 退出码 {}", status.code().unwrap_or(-1)));
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "应用映像失败：wimlib 返回非 0（退出码 {}）",
+                        status.code().unwrap_or(-1)
+                    ))
+                };
+            }
+            Ok(None) => {}
+            Err(e) => {
+                // 等待失败：kill + wait 回收子进程，再 join reader 收尾，最后返回错误。
+                guard.kill_and_wait();
+                if let Some(h) = reader.take() {
+                    let _ = h.join();
+                }
+                while let Ok(line) = rx.try_recv() {
+                    log(&line);
+                }
+                return Err(format!("等待 wimlib 失败：{e}"));
+            }
+        }
+    }
+}
+
+/// 应用映像并实时上报进度。
+/// wimlib 在管道里**不打进度百分比**（只打警告/错误），所以进度靠轮询目标卷已用空间估算，
+/// 输出行只用来显示"当前在做什么"。这样即使换镜像、换 PE 也一定有真实进度。
+///
+/// P1-01：库解压和命令行回退都先写目标卷上的独立暂存目录，成功后才合并进卷根；
+/// 库失败只清理暂存目录再回退，不会把半成品留在目标卷根。命令行子进程由 ChildGuard 守卫，
+/// 错误路径 kill + wait；退出代码后 join stderr reader 收完最后一行。
+fn apply_image_streaming(
+    image: &str,
+    parts: &[String],
+    index: u32,
+    target: char,
+    log: &mut dyn FnMut(&str),
+    prog: &mut dyn FnMut(f32, &str),
+    shared: &std::sync::Arc<std::sync::Mutex<PeProgress>>,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let total = crate::wim::probe(image)
+        .ok()
+        .and_then(|f| f.images.into_iter().find(|i| i.index == index))
+        .and_then(|i| i.bytes)
+        .unwrap_or(0);
+    log(&format!(
+        "镜像未压缩大小 = {} MB",
+        if total > 0 { total / 1024 / 1024 } else { 0 }
+    ));
+
+    // 首选：wimlib **库**直接解压；进度由独立线程每 200ms 采样「本进程已写入字节」，
+    // 不依赖 wimlib 多久回调一次，界面一定在动。
+    if total > 0 {
+        match StagingDir::create(target) {
+            Ok(staging) => {
+                let base = crate::wim::process_write_bytes().unwrap_or(0);
+                let free0 = free_bytes(target).unwrap_or(0);
+                let stop = std::sync::Arc::new(AtomicBool::new(false));
+                let mon = {
+                    let stop = stop.clone();
+                    let shared = shared.clone();
+                    std::thread::spawn(move || {
+                        let mut last = 0u64;
+                        let mut last_at = std::time::Instant::now();
+                        let mut last_bucket = 0u32;
+                        while !stop.load(Ordering::Relaxed) {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            // 主指标：本进程写入字节；兜底：目标卷已用空间（防某些 PE 里 IO 计数不准）
+                            let by_io = crate::wim::process_write_bytes()
+                                .map(|w| w.saturating_sub(base))
+                                .unwrap_or(0);
+                            let by_disk = match free_bytes(target) {
+                                Some(f) if free0 > f => free0 - f,
+                                _ => 0,
+                            };
+                            let done = by_io.max(by_disk).min(total);
+                            if done <= last {
+                                continue;
+                            }
+                            let now = std::time::Instant::now();
+                            let dt = now.duration_since(last_at).as_secs_f32();
+                            let sp = done.saturating_sub(last) as f32 / 1048576.0 / dt.max(0.05);
+                            last = done;
+                            last_at = now;
+                            let pct = (done as f64 / total as f64 * 100.0).min(99.5) as f32;
+                            if let Ok(mut g) = shared.lock() {
+                                g.phase = 1;
+                                g.pct = pct;
+                                g.msg = format!(
+                                    "已写入 {:.2} GB / {:.2} GB · {:.0} MB/s",
+                                    done as f64 / 1073741824.0,
+                                    total as f64 / 1073741824.0,
+                                    sp
+                                );
+                            }
+                            // 每跨过一个刻度记一条（标准 25%、详细 10%），便于事后对齐时间线
+                            let step = if crate::log::verbosity() >= 1 { 10.0 } else { 25.0 };
+                            let bucket = (pct / step) as u32;
+                            if bucket > last_bucket {
+                                last_bucket = bucket;
+                                crate::log::info(
+                                    "deploy",
+                                    &format!(
+                                        "应用映像 {}%（已写 {:.2} GB / {:.2} GB）",
+                                        (bucket as f32 * step) as i32,
+                                        done as f64 / 1073741824.0,
+                                        total as f64 / 1073741824.0
+                                    ),
+                                );
+                            }
+                        }
+                    })
+                };
+                let staging_text = staging.path().to_string_lossy().to_string();
+                // 只保留一种进度来源：下方监控线程轮询写入字节；库解压不注册空回调，
+                // 避免 wimlib 每个进度事件都做一次 GetProcessIoCounters 系统调用。
+                let r = crate::wim::extract_image_parts(image, parts, index, &staging_text);
+                stop.store(true, Ordering::Relaxed);
+                let _ = mon.join();
+                match r {
+                    Ok(()) => {
+                        match staging.into_root(Path::new(&format!("{target}:\\"))) {
+                            Ok(()) => {
+                                log("wimlib 库解压完成（进度来自本进程写入字节）");
+                                prog(100.0, "映像应用完成");
+                                return Ok(());
+                            }
+                            Err(e) => log(&format!(
+                                "[!] 库解压完成但合并到目标卷根失败（暂存目录已清理），改用命令行方式：{e}"
+                            )),
+                        }
+                    }
+                    Err(e) => log(&format!(
+                        "[!] 库解压失败（暂存目录已清理），改用命令行方式：{e}"
+                    )),
+                }
+            }
+            Err(e) => log(&format!("[!] 无法创建映像暂存目录，改用命令行方式：{e}")),
+        }
+    }
+
+    let exe = crate::backup::wimlib_exe().ok_or_else(|| "找不到 wimlib-imagex.exe".to_string())?;
+    let free0 = free_bytes(target).unwrap_or(0);
+    // 命令行回退同样解压到独立暂存目录；失败时 StagingDir 的 Drop 只删暂存，不留半成品。
+    let staging = StagingDir::create(target).map_err(|e| format!("无法创建映像暂存目录：{e}"))?;
+    let staging_text = staging.path().to_string_lossy().to_string();
+    run_wimlib_cli_apply(
+        &exe,
+        image,
+        parts,
+        index,
+        &staging_text,
+        target,
+        total,
+        free0,
+        log,
+        prog,
+    )?;
+    staging.into_root(Path::new(&format!("{target}:\\")))?;
+    log("wimlib 命令行应用完成");
+    prog(100.0, "映像应用完成");
+    Ok(())
+}
+
+/// 目标盘签名匹配：优先使用任务记录的盘号；序号漂移时只能自动定位到唯一一块同签名磁盘。
+fn select_target_disk(
+    disks: &[crate::hw::DiskInfo],
+    requested: u32,
+    wanted_sig: u32,
+    sig_of: &dyn Fn(u32) -> Option<u32>,
+) -> Result<u32, String> {
+    if sig_of(requested) == Some(wanted_sig) && disks.iter().any(|d| d.index == requested) {
+        return Ok(requested);
+    }
+    let mut matches: Vec<u32> = disks
+        .iter()
+        .filter(|d| sig_of(d.index) == Some(wanted_sig))
+        .map(|d| d.index)
+        .collect();
+    matches.sort_unstable();
+    matches.dedup();
+    match matches.as_slice() {
+        [only] => Ok(*only),
+        [] => Err(format!(
+            "目标磁盘签名不匹配（任务 {wanted_sig:#x}，找不到可确认的磁盘）；已中止，未做任何修改"
+        )),
+        _ => Err(format!(
+            "发现 {} 块磁盘具有相同签名 {wanted_sig:#x}，无法唯一确认目标，已中止",
+            matches.len()
+        )),
+    }
+}
+
+/// 在格式化前按 offset + size 找回目标分区，并校验 diskpart 序号与 ESP 身份。
+fn validate_target_layout(disk: &crate::hw::DiskInfo, task: &Task) -> Result<(), String> {
+    if disk.layout_failed {
+        return Err(format!("磁盘 {} 的分区表读取失败，无法确认目标分区，已中止", disk.index));
+    }
+    let Some(idx) = disk
+        .parts
+        .iter()
+        .position(|p| p.offset == task.target_offset && p.size == task.target_size)
+    else {
+        return Err(format!(
+            "目标分区身份不匹配：磁盘 {} 上找不到 offset={} size={} 的分区（分区表可能已变化），已中止",
+            disk.index, task.target_offset, task.target_size
+        ));
+    };
+    let part = &disk.parts[idx];
+    let number = if part.number > 0 { part.number } else { idx as u32 + 1 };
+    if number != task.target_part {
+        return Err(format!(
+            "目标分区序号不匹配：任务为 {}，同一位置的实际序号为 {number}，已中止",
+            task.target_part
+        ));
+    }
+    if task.uefi && task.add_boot {
+        let Some(esp) = task.esp_part else {
+            return Err("UEFI 任务缺少 ESP 分区序号".into());
+        };
+        let esp_ok = disk.parts.iter().enumerate().any(|(i, p)| {
+            p.kind == crate::hw::PartKind::Esp
+                && if p.number > 0 { p.number } else { i as u32 + 1 } == esp
+        });
+        if !esp_ok {
+            return Err(format!(
+                "ESP 分区身份不匹配：磁盘 {} 上找不到序号为 {esp} 的 EFI 分区，已中止",
+                disk.index
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 核对分卷齐全，并用 wimlib 元数据确认没有缺后面的卷。
+fn validate_swm_set(parts: &[String]) -> Result<(), String> {
+    if parts.is_empty() {
+        return Err("分卷镜像没有可用文件".into());
+    }
+    if parts.len() == 1 {
+        return Err("分卷镜像只找到首卷，缺少其余分卷".into());
+    }
+    for p in parts {
+        if !Path::new(p).is_file() {
+            return Err(format!("镜像分卷不存在：{p}"));
+        }
+    }
+    let w = crate::wim::probe_parts(parts).map_err(|e| format!("分卷镜像无法读取：{e}"))?;
+    if let Some((_, total)) = w.part {
+        if total as usize > parts.len() {
+            return Err(format!(
+                "分卷镜像不完整：需要 {total} 卷，只找到 {} 卷",
+                parts.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 在格式化前准备镜像路径：SWM 列出全部卷并验证齐全；单卷返回首文件。
+fn prepare_image_parts(store: char, task: &Task, image_path: &str) -> Result<Vec<String>, String> {
+    match task.image_kind.as_str() {
+        "iso" => Ok(vec![image_path.to_string()]),
+        "wim" | "esd" => Ok(vec![image_path.to_string()]),
+        "swm" => {
+            let parts: Vec<String> = if task.image_parts.is_empty() {
+                crate::images::swm_parts(image_path)
+            } else {
+                let root = format!("{store}:");
+                task.image_parts.iter().map(|rel| format!("{root}{rel}")).collect()
+            };
+            if !parts.iter().any(|p| p.eq_ignore_ascii_case(image_path)) {
+                return Err(format!("分卷清单不包含首卷 {image_path}，已中止"));
+            }
+            validate_swm_set(&parts)?;
+            Ok(parts)
+        }
+        other => Err(format!("不支持的镜像类型：{other}")),
+    }
+}
+
+/// 部署主流程（PE 侧唯一实现）。`prog = None` 时不回写进度（无界面后台），
+/// `Some` 时把阶段/百分比写进共享进度供界面读；阶段提示在详细档落盘。
+fn deploy_inner(
+    store: char,
+    task: &Task,
+    log: &mut dyn FnMut(&str),
+    prog: Option<&std::sync::Arc<std::sync::Mutex<PeProgress>>>,
+) -> Result<(), String> {
+    let mut task = task.clone();
+    let set = |phase: u8, pct: f32, msg: &str| {
+        if let Some(p) = prog {
+            if let Ok(mut g) = p.lock() {
+                g.phase = phase;
+                g.pct = pct;
+                g.msg = msg.to_string();
+            }
+        }
+        // 详细模式把每个阶段提示也落盘（标准模式只记关键节点，见下面 log(...)）
+        if crate::log::verbosity() >= 1 {
+            crate::log::info("pe.stage", &format!("[{phase}] {msg}"));
+        }
+    };
+
+    // 0. 先把用户选中的 .reg / 钩子 / F5 用户驱动暂存到存储分区（必须在格式化目标盘前完成）。
+    if let Err(e) = crate::options::stage_assets(store, &mut task, log) {
+        return Err(format!("暂存高级选项文件失败：{e}"));
+    }
+    if task.custom_drivers_staged {
+        log("使用桌面阶段已暂存的用户驱动，PE 内不再删除重拷");
+    } else {
+        if let Err(e) = stage_custom_drivers(store, &task, log) {
+            return Err(format!("暂存 F5 用户驱动失败：{e}"));
+        }
+        task.custom_drivers_staged = true;
+    }
+
+    // 1. 磁盘签名 + 目标分区 offset/size/序号 + ESP 身份。
+    set(0, 5.0, "核对目标磁盘与分区身份…");
+    let (disks, _unidentified, _diag) = crate::hw::probe_disks_only();
+    let target_disk = select_target_disk(
+        &disks,
+        task.target_disk,
+        task.disk_sig,
+        &|i| crate::hw::disk_signature(i),
+    )?;
+    if target_disk != task.target_disk {
+        log(&format!(
+            "目标盘序号变化：任务 {} → 实际 {target_disk}（签名 {:#x} 唯一匹配）",
+            task.target_disk, task.disk_sig
+        ));
+        task.target_disk = target_disk;
+    }
+    let disk = disks
+        .iter()
+        .find(|d| d.index == task.target_disk)
+        .ok_or_else(|| format!("找不到磁盘 {} 的布局信息", task.target_disk))?;
+    validate_target_layout(disk, &task)?;
+    log("磁盘签名、目标分区 offset/size 与 ESP 身份校验通过");
+
+    // 1.5 镜像/分卷必须在格式化之前检查并挂载验证，避免清空目标盘后才发现缺文件。
+    let store_root = format!("{store}:");
+    let image_path = format!("{store_root}{}", task.image_rel);
+    if !Path::new(&image_path).is_file() {
+        return Err(format!("镜像不存在：{image_path}"));
+    }
+    let mut image_parts = prepare_image_parts(store, &task, &image_path)?;
+    let mut wim_path = image_path.clone();
+    let mut _iso: Option<crate::images::IsoImage> = None;
+    if task.image_kind == "iso" {
+        set(0, 9.0, "挂载 ISO 并检查镜像…");
+        let m = crate::images::mount_install_iso(&image_path)?;
+        let p = m.image.clone();
+        if p.to_ascii_lowercase().ends_with(".swm") {
+            image_parts = crate::images::swm_parts(&p);
+            validate_swm_set(&image_parts)?;
+        } else {
+            image_parts = vec![p.clone()];
+        }
+        wim_path = p;
+        _iso = Some(m);
+    }
+
+    // 2. 盘符 + 格式化
+    set(0, 20.0, "给目标分区分配盘符…");
+    let tletter = free_letter().ok_or_else(|| "没有空闲盘符".to_string())?;
+    assign_partition(task.target_disk, task.target_part, tletter, log)?;
+    log(&format!("目标分区 = {tletter}:"));
+    if task.format_partition {
+        set(0, 45.0, &format!("格式化 {tletter}: …"));
+        if let Err(e) = format_partition(tletter, "Windows", log) {
+            return Err(format!("格式化 {tletter}: 失败：{e}"));
+        }
+        log(&format!("已格式化 {tletter}:"));
+        set(0, 100.0, &format!("{tletter}: 已格式化"));
+    } else {
+        log(&format!("按选项跳过格式化 {tletter}:（保留原有内容）"));
+        set(0, 100.0, &format!("{tletter}: 已跳过格式化"));
+    }
+
+    // 3. 镜像路径已在上方验证；ISO 已挂载，SWM 已确认全部分卷。
+    log(&format!("镜像 = {wim_path}"));
+
+    // 4. 应用（库解压 + IO 采样进度；库不可用时流式函数内部退回命令行）
+    set(1, 0.0, "应用映像…");
+    let shared = prog
+        .cloned()
+        .unwrap_or_else(|| std::sync::Arc::new(std::sync::Mutex::new(PeProgress::default())));
+    apply_image_streaming(
+        &wim_path,
+        &image_parts,
+        task.image_index,
+        tletter,
+        log,
+        &mut |pct, line| {
+            set(1, pct, line);
+        },
+        &shared,
+    )?;
+    log("映像已应用");
+    set(1, 100.0, "映像已应用");
+
+    // 4.5 随包驱动 / F5 默认用户驱动离线注入（在引导重建前完成）
+    set(1, 98.0, "注入驱动…");
+    if let Err(e) = apply_offline_drivers(store, tletter, &task, log) {
+        return Err(format!("驱动注入失败：{e}"));
+    }
+
+    // 4.6 高级安装选项：unattend / 离线注册表 / .reg / 钩子（均在目标盘已应用映像后写入）
+    set(1, 99.0, "应用高级安装选项…");
+    let mut on_fallback = || {
+        set(
+            1,
+            99.0,
+            crate::options::REG_FALLBACK_RUNTIME_MSG,
+        );
+    };
+    if let Err(e) =
+        crate::options::apply_offline_with_fallback(store, tletter, &task, log, &mut on_fallback)
+    {
+        return Err(format!("应用高级安装选项失败：{e}"));
+    }
+
+    // 5. 引导
+    if task.add_boot {
+        set(2, 10.0, "准备 ESP…");
+        let esp = if task.uefi {
+            let p = task
+                .esp_part
+                .ok_or_else(|| "UEFI 任务缺少 ESP 分区序号".to_string())?;
+            let s = free_letter().ok_or_else(|| "没有空闲盘符给 ESP".to_string())?;
+            assign_partition(task.target_disk, p, s, log)?;
+            log(&format!("ESP = {s}:"));
+            Some(s)
+        } else {
+            None
+        };
+        set(2, 50.0, "bcdboot 重建引导…");
+        if let Err(e) = rebuild_boot(&task, tletter, esp, log) {
+            // 重建失败也要把本次自建的 PE 引导项清掉，否则重启还会回到 PE 死循环
+            log("引导重建失败，清理本次自建的 PE 引导项…");
+            cleanup_boot(&task.bcd_guid, &task.ramdisk_guid, task.uefi, log);
+            set(2, 100.0, "重建引导失败");
+            return Err(e);
+        }
+        log("引导已重建");
+        set(2, 100.0, "引导已重建");
+    } else {
+        log("按选项跳过引导重建（保留现有引导）");
+        set(2, 100.0, "已跳过引导重建");
+    }
+
+    // 5.5 G9：安装后清空其他非目标硬盘（谨慎：核心侧已排除目标/存储/可移动/系统盘）
+    if task.install.clear_other_disks {
+        set(2, 100.0, "清空其他硬盘…");
+        if let Err(e) = crate::options::clear_other_disks(store, task.target_disk, log) {
+            return Err(format!("清空其他硬盘失败：{e}"));
+        }
+    }
+
+    // 6. 清理
+    set(3, 95.0, "清理 PE 引导项…");
+    cleanup_boot(&task.bcd_guid, &task.ramdisk_guid, task.uefi, log);
+    Ok(())
+}
+
+fn diag(store: char, task: &Task, log: &mut dyn FnMut(&str)) {
+    log("诊断模式：只记录，不写盘");
+    let snap = crate::hw::probe();
+    let mut text = format!(
+        "pe diagnostic\nsystem_drive={:?}\nstorage={store}:\n",
+        std::env::var("SystemDrive")
+    );
+    for d in &snap.disks {
+        text.push_str(&format!(
+            "disk {} model={:?} size={} style={:?} parts={}\n",
+            d.index,
+            d.model,
+            d.size,
+            d.style,
+            d.parts.len()
+        ));
+        for p in &d.parts {
+            text.push_str(&format!(
+                "  off={} size={} kind={:?} letter={:?}\n",
+                p.offset, p.size, p.kind, p.letter
+            ));
+        }
+    }
+    text.push_str(&format!(
+        "task target: disk={} part={} sig={:#x} model={:?}\n",
+        task.target_disk, task.target_part, task.disk_sig, task.disk_model
+    ));
+    match crate::hw::disk_signature(task.target_disk) {
+        Some(sig) => text.push_str(&format!(
+            "live signature = {sig:#x} → {}\n",
+            if sig == task.disk_sig { "匹配" } else { "不匹配！" }
+        )),
+        None => text.push_str("live signature = 读不到\n"),
+    }
+    let path = format!("{store}:\\Palingenesis\\pe-ok.txt");
+    let _ = std::fs::write(&path, &text);
+    log(&text);
+    log(&format!("已写 {path}"));
+}
+
+fn drivers_payload_dir(store: char) -> Option<PathBuf> {
+    let staged = PathBuf::from(format!("{store}:\\Palingenesis\\drivers"));
+    if staged.join("manifest.json").is_file() {
+        return Some(staged);
+    }
+    crate::bundled_drivers_dir()
+}
+
+/// F5 当前目标系统对应的用户驱动来源：默认目录按目标系统进入子目录；
+/// 若填写了自定义文件夹，则默认目录和自定义文件夹都会读取（两者同时生效）。
+fn user_driver_sources(task: &Task) -> Vec<(crate::drivers::TargetOs, &'static str, PathBuf)> {
+    let os = crate::drivers::TargetOs::from_version(task.target_os_major, task.target_os_build);
+    if os == crate::drivers::TargetOs::Unknown {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let default_dir = crate::drivers::user_driver_dir(&crate::drivers::default_user_driver_root(), os);
+    if crate::drivers::has_inf(&default_dir) {
+        out.push((os, "默认目录", default_dir.clone()));
+    }
+    let custom = task.custom_driver_dir.trim();
+    if !custom.is_empty() {
+        let custom_dir = PathBuf::from(custom);
+        if custom_dir != default_dir && crate::drivers::has_inf(&custom_dir) {
+            out.push((os, "自定义目录", custom_dir));
+        }
+    }
+    out
+}
+
+/// 把默认目录和自定义目录里的用户驱动分别暂存到 payload 下。
+fn stage_custom_drivers(
+    store: char,
+    task: &Task,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let base = PathBuf::from(format!("{store}:\\Palingenesis\\payload\\drivers-custom"));
+    if base.exists() {
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    // 先复制默认目录，再复制自定义目录到同一目录：相对路径相同的文件由自定义目录覆盖。
+    for (os, label, src) in user_driver_sources(task) {
+        log(&format!(
+            "暂存 F5 用户驱动（{} · {}）：{} → {}",
+            os.label(),
+            label,
+            src.display(),
+            base.display()
+        ));
+        copy_dir_all(&src, &base, log)?;
+    }
+    Ok(())
+}
+
+fn copy_dir_all(src: &Path, dst: &Path, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("创建 {} 失败：{e}", dst.display()))?;
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((s, d)) = stack.pop() {
+        let rd = std::fs::read_dir(&s).map_err(|e| format!("读取 {} 失败：{e}", s.display()))?;
+        for ent in rd {
+            let ent = ent.map_err(|e| e.to_string())?;
+            let sp = ent.path();
+            let dp = d.join(ent.file_name());
+            let meta = std::fs::symlink_metadata(&sp).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                return Err(format!("驱动目录不允许符号链接：{}", sp.display()));
+            }
+            if meta.is_dir() {
+                std::fs::create_dir_all(&dp).map_err(|e| e.to_string())?;
+                stack.push((sp, dp));
+            } else if meta.is_file() {
+                std::fs::copy(&sp, &dp).map_err(|e| format!("复制 {} 失败：{e}", sp.display()))?;
+                count += 1;
+                bytes += meta.len();
+            }
+        }
+    }
+    log(&format!(
+        "复制驱动目录 {} → {}（{} 个文件，{:.1} MB）",
+        src.display(),
+        dst.display(),
+        count,
+        bytes as f64 / (1024.0 * 1024.0)
+    ));
+    Ok(())
+}
+
+fn run_dism(
+    args: &[String],
+    store: char,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let logs = format!("{store}:\\Palingenesis\\logs");
+    let _ = std::fs::create_dir_all(&logs);
+    let mut full = args.to_vec();
+    full.push(format!("/LogPath:{logs}\\dism-driver.log"));
+    full.push("/LogLevel:3".into());
+    let refs: Vec<&str> = full.iter().map(|s| s.as_str()).collect();
+    let out = run("dism.exe", &refs)?;
+    log(&out);
+    Ok(())
+}
+
+/// P1-15：需要按当前硬件匹配驱动时，枚举失败必须向上返回错误；只有不需要枚举时
+/// （无匹配需求 / 已手动强制）才允许得到空列表。
+fn resolve_driver_hardware_ids<F>(needed: bool, enumerate: F) -> Result<Vec<String>, String>
+where
+    F: FnOnce() -> Result<Vec<String>, String>,
+{
+    if !needed {
+        return Ok(Vec::new());
+    }
+    enumerate().map_err(|e| {
+        format!("枚举当前硬件 ID 失败，无法判断该注入哪些驱动（已中止，不按「无驱动」继续）：{e}")
+    })
+}
+
+/// 映像应用完成后：Win7 NVMe/USB3 离线注入、目标系统存储控制器驱动、F5 用户自备驱动。
+fn apply_offline_drivers(
+    store: char,
+    target: char,
+    task: &Task,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let Some(dir) = drivers_payload_dir(store) else {
+        log("未找到随包 Drivers 目录，跳过离线驱动注入");
+        return Ok(());
+    };
+    let verified = crate::drivers::verify_dir(&dir)
+        .map_err(|e| format!("随包驱动目录校验失败：{e}"))?;
+    let image = format!("{target}:\\");
+    let target_os = crate::drivers::TargetOs::from_version(
+        task.target_os_major,
+        task.target_os_build,
+    );
+    let win7 = target_os == crate::drivers::TargetOs::Win7;
+    let win7_x64 = win7 && task.target_arch.eq_ignore_ascii_case("amd64");
+    // P1-15：只有确实需要按当前硬件 ID 自动匹配时才枚举；枚举失败必须中止，
+    // 绝不能把失败当成空列表、静默按「无驱动」继续。
+    // 手动强制注入（force_usb3_all / force_storage_controller）不依赖硬件 ID。
+    let need_hw_ids = (win7_x64 && !task.install.force_usb3_all)
+        || (task.target_os_major >= 10 && !task.install.force_storage_controller);
+    let hw_ids = resolve_driver_hardware_ids(need_hw_ids, crate::drivers::present_hardware_ids)?;
+    if !need_hw_ids {
+        log("当前驱动注入不依赖硬件 ID（无需匹配或已手动指定），跳过硬件枚举");
+    }
+    let win7_dir = crate::drivers::builtin_os_dir(&dir, crate::drivers::TargetOs::Win7)
+        .ok_or_else(|| "无法定位随包 Win7 驱动目录".to_string())?;
+    let storage_base = crate::drivers::storage_controller_base(&dir, target_os);
+
+    // G3：Win7 x64 + 原生 NVMe（或手动强制）-> 按顺序安装两个微软补丁 CAB。
+    let force_nvme = task.install.force_nvme;
+    if win7_x64 && (crate::hw::disk_bus(task.target_disk) == Some(crate::hw::BusKind::Nvme) || force_nvme) {
+        let cabs = crate::drivers::nvme_cab_paths(&verified.manifest, &dir)?;
+        log(&format!(
+            "Win7 x64：{}，安装 {} 个补丁 CAB",
+            if force_nvme { "手动强制 NVMe 补丁" } else { "原生 NVMe 目标盘" },
+            cabs.len()
+        ));
+        for cab in cabs {
+            log(&format!("DISM Add-Package {}", cab.display()));
+            let args = vec![
+                format!("/Image:{image}"),
+                "/Add-Package".into(),
+                format!("/PackagePath:{}", cab.display()),
+            ];
+            run_dism(&args, store, log)?;
+        }
+        let sys = format!("{target}:\\Windows\\System32\\drivers\\stornvme.sys");
+        let port = format!("{target}:\\Windows\\System32\\drivers\\storport.sys");
+        if !Path::new(&sys).is_file() {
+            return Err(format!("NVMe 补丁安装后缺少 {sys}"));
+        }
+        let v = crate::drivers::file_version(Path::new(&sys))
+            .ok_or_else(|| format!("读不到 {sys} 的文件版本"))?;
+        if v.0 != 6 || v.1 != 1 || v.2 != 7601 {
+            return Err(format!(
+                "stornvme.sys 版本异常：{}.{}.{}.{}",
+                v.0, v.1, v.2, v.3
+            ));
+        }
+        log(&format!(
+            "stornvme.sys 版本 {}.{}.{}.{}，storport.sys 存在={}",
+            v.0,
+            v.1,
+            v.2,
+            v.3,
+            Path::new(&port).is_file()
+        ));
+    } else if win7_x64 {
+        log("目标盘不是原生 NVMe 总线，跳过 Win7 NVMe 补丁");
+    }
+
+    // G4：Win7 x64 自动匹配只注入匹配包；手动强制时一次注入全部 13 个随包厂商包。
+    if win7_x64 {
+        if task.install.force_usb3_all {
+            log("Win7 USB3：手动指定，注入全部 13 个随包 USB3 驱动包");
+            let mut ok_count = 0usize;
+            let mut err_count = 0usize;
+            for pkg in &verified.manifest.win7.usb3 {
+                let pkg_dir = win7_dir.join("usb3").join(&pkg.directory);
+                log(&format!("Win7 USB3：强制注入 {}", pkg.directory));
+                let args = vec![
+                    format!("/Image:{image}"),
+                    "/Add-Driver".into(),
+                    format!("/Driver:{}", pkg_dir.display()),
+                    "/Recurse".into(),
+                ];
+                match run_dism(&args, store, log) {
+                    Ok(()) => ok_count += 1,
+                    Err(e) => {
+                        err_count += 1;
+                        log(&format!("Win7 USB3：{} 注入失败（继续其他包）：{e}", pkg.directory));
+                    }
+                }
+            }
+            if ok_count == 0 {
+                return Err("全部 USB3 驱动包注入均失败".into());
+            }
+            log(&format!(
+                "Win7 USB3 全部注入完成：成功 {ok_count} 个，失败 {err_count} 个"
+            ));
+        } else if !hw_ids.is_empty() {
+            let selected = crate::drivers::select_usb3_packages(
+                &verified.manifest,
+                &dir,
+                &hw_ids,
+                &task.target_arch,
+            )?;
+            if selected.is_empty() {
+                log("Win7 USB3：当前硬件未匹配到随包 WHQL 驱动包");
+            } else {
+                for (pkg, pkg_dir) in selected {
+                    log(&format!(
+                        "Win7 USB3：匹配包 {}，DISM Add-Driver {}",
+                        pkg.directory,
+                        pkg_dir.display()
+                    ));
+                    let args = vec![
+                        format!("/Image:{image}"),
+                        "/Add-Driver".into(),
+                        format!("/Driver:{}", pkg_dir.display()),
+                        "/Recurse".into(),
+                    ];
+                    run_dism(&args, store, log)?;
+                }
+            }
+        }
+    }
+
+    // G5：目标系统为 Win10/11 时，把匹配到的存储控制器驱动也加入离线系统 DriverStore。
+    if task.target_os_major >= 10 {
+        let selected: Vec<&crate::drivers::StoragePackage> = if task.install.force_storage_controller {
+            log("目标系统离线注入：手动指定，依次尝试两个 Intel VMD 驱动包");
+            verified.manifest.storage_controller.iter().collect()
+        } else if !hw_ids.is_empty() {
+            crate::drivers::select_storage_packages(&verified.manifest, &hw_ids)?
+        } else {
+            Vec::new()
+        };
+        for pkg in selected {
+            let pkg_dir = storage_base.join(&pkg.name);
+            log(&format!(
+                "目标系统离线注入存储控制器驱动：{} {}",
+                pkg.name, pkg.version
+            ));
+            let args = vec![
+                format!("/Image:{image}"),
+                "/Add-Driver".into(),
+                format!("/Driver:{}", pkg_dir.display()),
+                "/Recurse".into(),
+            ];
+            if task.install.force_storage_controller {
+                match run_dism(&args, store, log) {
+                    Ok(()) => {}
+                    Err(e) => log(&format!("离线注入 {} 失败（继续尝试另一个包）：{e}", pkg.name)),
+                }
+            } else {
+                run_dism(&args, store, log)?;
+            }
+        }
+    }
+
+    // F5：目标系统对应的用户驱动目录暂存到 payload 后有 .inf 时递归注入。
+    let custom = PathBuf::from(format!("{store}:\\Palingenesis\\payload\\drivers-custom"));
+    if crate::drivers::has_inf(&custom) {
+        log(&format!(
+            "F5 用户自备驱动（{}）：DISM Add-Driver {}",
+            target_os.label(),
+            custom.display()
+        ));
+        let mut args = vec![
+            format!("/Image:{image}"),
+            "/Add-Driver".into(),
+            format!("/Driver:{}", custom.display()),
+            "/Recurse".into(),
+        ];
+        if win7 {
+            args.push("/ForceUnsigned".into());
+        }
+        run_dism(&args, store, log)?;
+    }
+    Ok(())
+}
+
+/// 桌面侧：把 PE 运行环境（wim/sdi/exe/运行库/随包驱动）复制到存储分区，并写任务文件。
+#[allow(clippy::too_many_arguments)]
+pub fn stage_payload(
+    work_pe_wim: &str,
+    work_boot_sdi: &str,
+    exe_src: &str,
+    store: char,
+    task: &mut Task,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let root = format!("{store}:\\Palingenesis");
+    let boot = format!("{root}\\boot");
+    std::fs::create_dir_all(&boot).map_err(|e| e.to_string())?;
+    copy_file(work_pe_wim, &format!("{boot}\\pe.wim"), log)?;
+    copy_file(work_boot_sdi, &format!("{boot}\\boot.sdi"), log)?;
+    copy_file(exe_src, &format!("{root}\\palingenesis.exe"), log)?;
+    if let Some(dir) = Path::new(exe_src).parent() {
+        for name in ["libwim-15.dll", "wimlib-imagex.exe"] {
+            let src = crate::sibling_file(name).unwrap_or_else(|| dir.join(name));
+            if src.is_file() {
+                copy_file(
+                    &src.display().to_string(),
+                    &format!("{root}\\{name}"),
+                    log,
+                )?;
+            }
+        }
+    }
+    // 随包驱动整包复制到存储分区，PE 内按同一份 manifest 校验后再使用。
+    if let Some(src) = crate::bundled_drivers_dir() {
+        let dst = Path::new(&root).join("drivers");
+        copy_dir_all(&src, &dst, log)?;
+    }
+    // F5 用户驱动目录：默认目录按目标系统进入 Win7/Win10/Win11 子目录；
+    // 若选了自定义文件夹，则两者一起暂存，安装时都会注入。
+    stage_custom_drivers(store, task, log)?;
+    task.custom_drivers_staged = true;
+    // 高级选项文件在桌面准备阶段就暂存到存储分区并改写为相对 payload 路径，
+    // 避免重启进 PE 后盘符变化导致原路径失效。
+    crate::options::stage_assets(store, task, log)?;
+    std::fs::create_dir_all(format!("{root}\\logs")).map_err(|e| e.to_string())?;
+    write_task(&format!("{root}\\task.json"), task)?;
+    log(&format!("任务文件：{root}\\task.json"));
+    Ok(())
+}
+
+/// 桌面侧：把镜像复制到存储分区（镜像原本在目标分区或别的盘时）。
+pub fn copy_image_to_store(
+    src: &str,
+    store: char,
+    rel: &str,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let dst = format!("{store}:{rel}");
+    copy_file(src, &dst, log)
+}
+
+fn copy_file(src: &str, dst: &str, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    if let Some(d) = Path::new(dst).parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(src, dst).map_err(|e| format!("复制到 {dst} 失败：{e}"))?;
+    let mb = std::fs::metadata(dst).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+    log(&format!("{dst}  {mb} MB"));
+    Ok(())
+}
+
+/// 桌面侧：清理已安装的 PE 负载（保留日志）。
+pub fn remove_payload(store: char, log: &mut dyn FnMut(&str)) {
+    let root = format!("{store}:\\Palingenesis");
+    for rel in [
+        "boot",
+        "palingenesis.exe",
+        "libwim-15.dll",
+        "wimlib-imagex.exe",
+        "task.json",
+        "drivers",
+        "payload",
+    ] {
+        let p = PathBuf::from(&root).join(rel);
+        let r = if p.is_dir() {
+            std::fs::remove_dir_all(&p)
+        } else {
+            std::fs::remove_file(&p)
+        };
+        if r.is_ok() {
+            log(&format!("已删除 {}", p.display()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_wimlib_percent() {
+        assert_eq!(parse_pct("Extracting file data: 37% done"), Some(37.0));
+        assert_eq!(parse_pct("1.2 GiB written, 740 MiB/s"), None);
+        assert_eq!(parse_pct("no percent"), None);
+    }
+
+    fn valid_task_for_test() -> Task {
+        Task {
+            mode: "deploy".into(),
+            created: "2026-12-18 21:00".into(),
+            target_disk: 1,
+            target_part: 3,
+            target_offset: 1024,
+            target_size: 4096,
+            target_vol: "C:".into(),
+            disk_sig: 0xDEAD_BEEF,
+            uefi: false,
+            image_rel: "\\ISO\\a.iso".into(),
+            image_kind: "iso".into(),
+            image_index: 1,
+            storage_vol: "D:".into(),
+            format_partition: true,
+            add_boot: true,
+            reboot_after: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn task_roundtrip_and_safe_defaults() {
+        let dir = std::env::temp_dir().join("pal-task-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("task.json");
+        let t = valid_task_for_test();
+        write_task(p.to_string_lossy().as_ref(), &t).unwrap();
+        let back = read_task(p.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(back.target_disk, 1);
+        assert_eq!(back.disk_sig, 0xDEAD_BEEF);
+        assert_eq!(back.image_parts, Vec::<String>::new());
+        let _ = std::fs::remove_file(&p);
+
+        // 安全默认值：不能因为缺字段而默认格式化/重启。
+        let d = Task::default();
+        assert!(!d.format_partition);
+        assert!(!d.add_boot);
+        assert!(!d.reboot_after);
+    }
+
+    #[test]
+    fn task_rejects_missing_or_invalid_critical_fields() {
+        let dir = std::env::temp_dir().join("pal-task-invalid-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("task.json");
+        let t = valid_task_for_test();
+        let full = serde_json::to_value(&t).unwrap();
+        for key in ["mode", "format_partition", "reboot_after", "target_size", "image_kind"] {
+            let mut v = full.clone();
+            v.as_object_mut().unwrap().remove(key);
+            std::fs::write(&p, serde_json::to_string(&v).unwrap()).unwrap();
+            let e = read_task(p.to_string_lossy().as_ref()).unwrap_err();
+            assert!(e.contains(key), "缺 {key} 的错误不够明确：{e}");
+        }
+        let mut bad = full.clone();
+        bad["image_kind"] = serde_json::json!("raw");
+        std::fs::write(&p, serde_json::to_string(&bad).unwrap()).unwrap();
+        assert!(read_task(p.to_string_lossy().as_ref()).is_err());
+        let mut empty = full.clone();
+        empty.as_object_mut().unwrap().remove("image_rel");
+        std::fs::write(&p, serde_json::to_string(&empty).unwrap()).unwrap();
+        assert!(read_task(p.to_string_lossy().as_ref()).is_err());
+        // 旧任务没有这个字段：按桌面已暂存处理，避免 PE 内再次删用户驱动目录。
+        let mut legacy = full.clone();
+        legacy.as_object_mut().unwrap().remove("custom_drivers_staged");
+        std::fs::write(&p, serde_json::to_string(&legacy).unwrap()).unwrap();
+        let old = read_task(p.to_string_lossy().as_ref()).unwrap();
+        assert!(old.custom_drivers_staged);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn target_layout_checks_offset_size_and_number() {
+        let part = |offset: u64, size: u64, number: u32| crate::hw::PartInfo {
+            offset,
+            size,
+            number,
+            kind: crate::hw::PartKind::Data,
+            ..Default::default()
+        };
+        let disk = crate::hw::DiskInfo {
+            index: 1,
+            parts: vec![part(0, 100, 1), part(1024, 4096, 3)],
+            ..Default::default()
+        };
+        let mut t = valid_task_for_test();
+        assert!(validate_target_layout(&disk, &t).is_ok());
+        t.target_offset = 512;
+        assert!(validate_target_layout(&disk, &t).unwrap_err().contains("offset=512"));
+        let mut t2 = valid_task_for_test();
+        t2.target_part = 2;
+        assert!(validate_target_layout(&disk, &t2).unwrap_err().contains("序号"));
+    }
+
+    #[test]
+    fn target_disk_relocate_requires_single_signature_match() {
+        let mk = |i: u32| crate::hw::DiskInfo { index: i, ..Default::default() };
+        let disks = vec![mk(1), mk(2)];
+        let both = |i: u32| (i == 1 || i == 2).then_some(7);
+        assert_eq!(select_target_disk(&disks, 0, 7, &both), Err("发现 2 块磁盘具有相同签名 0x7，无法唯一确认目标，已中止".into()));
+        let only2 = |i: u32| (i == 2).then_some(7);
+        assert_eq!(select_target_disk(&disks, 0, 7, &only2), Ok(2));
+        let none = |_i: u32| None;
+        assert!(select_target_disk(&disks, 0, 7, &none).is_err());
+    }
+
+    #[test]
+    fn format_partition_rejects_control_chars_before_running_tools() {
+        let mut logs = 0;
+        let e = format_partition('Z', "Windows\nclean", &mut |_| logs += 1).unwrap_err();
+        assert!(e.contains("卷标无效"));
+        assert_eq!(logs, 0);
+    }
+
+
+    #[test]
+    fn find_guid_parses_bcd_output() {
+        let s = "已成功创建项 {2fc43d4c-cdd3-11f1-94c3-f02f74b07dad}。";
+        // 复用 peboot 的解析逻辑在那边有测试，这里只验证格式假设
+        assert!(s.contains('{'));
+        assert_eq!(s.matches('-').count(), 4);
+    }
+
+    #[test]
+    fn mbr_active_script_clears_other_actives_before_target() {
+        let s = mbr_active_script(2, 3, &[1, 3, 4]);
+        assert!(s.starts_with("select disk 2\r\n"));
+        // 目标 3 不能被 inactive；同盘其他 active 1/4 必须先清掉。
+        assert!(s.contains("select partition 1\r\ninactive\r\n"));
+        assert!(s.contains("select partition 4\r\ninactive\r\n"));
+        assert!(!s.contains("select partition 3\r\ninactive"));
+        assert!(s.ends_with("select partition 3\r\nactive\r\n"));
+    }
+
+    #[test]
+    fn failure_message_appends_real_log_path_once() {
+        let path = r"D:\Palingenesis\logs\pe-20261218-1200.log";
+        let msg = failure_with_log_path("应用映像失败：wimlib 返回非 0（退出码 1）", path);
+        assert_eq!(
+            msg,
+            format!("应用映像失败：wimlib 返回非 0（退出码 1）；详细日志见 {path}")
+        );
+        assert!(!msg.contains("详见日志"));
+        // 已有路径/无路径时不重复拼接。
+        let already = format!("应用映像失败；详细日志见 {path}");
+        assert_eq!(failure_with_log_path(&already, path), already);
+        assert_eq!(failure_with_log_path("格式化 C: 失败", ""), "格式化 C: 失败");
+        assert_eq!(
+            failure_with_log_path("", path),
+            format!("部署失败；详细日志见 {path}")
+        );
+    }
+
+    #[test]
+    fn reg_fallback_runtime_message_matches_brief() {
+        assert_eq!(
+            crate::options::REG_FALLBACK_RUNTIME_MSG,
+            "已自动回退到存储分区默认目录，正在写入离线注册表…"
+        );
+    }
+
+    /// P1-01：stderr 读取器必须把不带换行的最后一行也发出来，不能因为没遇到 \r/\n 就丢。
+    #[test]
+    fn pump_stderr_flushes_trailing_line_without_newline() {
+        use std::sync::mpsc;
+        let (tx, rx) = mpsc::channel::<String>();
+        let data = b"Extracting file data: 37% done\rsecond line\nwimlib: final error without newline".to_vec();
+        super::pump_stderr(std::io::Cursor::new(data), tx);
+        let lines: Vec<String> = rx.try_iter().collect();
+        assert_eq!(lines.len(), 3, "lines={lines:?}");
+        assert!(lines[0].contains("37%"), "{}", lines[0]);
+        assert_eq!(lines[1], "second line");
+        assert_eq!(lines[2], "wimlib: final error without newline");
+    }
+
+    /// P1-01：子进程退出后必须等 reader join 再收队列，最后一行 stderr（不带换行）要进日志。
+    #[test]
+    fn cli_apply_logs_trailing_stderr_line_after_child_exit() {
+        let dir = std::env::temp_dir().join(format!("pal-cli-stderr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("fake-wimlib.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\necho(wimlib: earlier diagnostic 1>&2\r\nset /p \"=wimlib: final error without newline\" <nul 1>&2\r\nexit /b 7\r\n",
+        )
+        .unwrap();
+        let shim_s = shim.to_string_lossy().to_string();
+        let dest_s = dir.join("dest").to_string_lossy().to_string();
+        let mut logs: Vec<String> = Vec::new();
+        let mut log = |line: &str| logs.push(line.to_string());
+        let mut prog = |_pct: f32, _msg: &str| {};
+        let r = super::run_wimlib_cli_apply(
+            &shim_s,
+            "fake-image.wim",
+            &[],
+            1,
+            &dest_s,
+            'Z',
+            0,
+            0,
+            &mut log,
+            &mut prog,
+        );
+        let e = r.unwrap_err();
+        assert!(e.contains("退出码 7"), "{e}");
+        let all = logs.join("\n");
+        assert!(all.contains("earlier diagnostic"), "logs={all}");
+        assert!(
+            all.contains("wimlib: final error without newline"),
+            "最后一行 stderr 被丢了：logs={all}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1-01：库解压成功/失败都以暂存目录隔离；合并要把暂存内容并入卷根并保留旧文件。
+    #[test]
+    fn promote_staged_tree_merges_into_root_and_removes_staging() {
+        let base = std::env::temp_dir().join(format!("pal-stage-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let staging = base.join("staging");
+        std::fs::create_dir_all(root.join("Windows")).unwrap();
+        std::fs::write(root.join("Windows").join("old.txt"), b"old").unwrap();
+        std::fs::write(root.join("bootmgr"), b"old bootmgr").unwrap();
+        std::fs::create_dir_all(staging.join("Windows").join("System32")).unwrap();
+        std::fs::write(staging.join("Windows").join("System32").join("new.dll"), b"new").unwrap();
+        std::fs::write(staging.join("Windows").join("new.txt"), b"new2").unwrap();
+        std::fs::create_dir_all(staging.join("Users").join("Public")).unwrap();
+        std::fs::write(staging.join("Users").join("Public").join("desktop.ini"), b"ini").unwrap();
+        std::fs::write(staging.join("bootmgr"), b"new bootmgr").unwrap();
+        super::promote_staged_tree(&staging, &root).unwrap();
+        assert!(!staging.exists(), "promote 后应删除空暂存目录");
+        assert_eq!(std::fs::read(root.join("Windows").join("old.txt")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(root.join("Windows").join("System32").join("new.dll")).unwrap(),
+            b"new"
+        );
+        assert_eq!(std::fs::read(root.join("Windows").join("new.txt")).unwrap(), b"new2");
+        assert_eq!(
+            std::fs::read(root.join("Users").join("Public").join("desktop.ini")).unwrap(),
+            b"ini"
+        );
+        assert_eq!(std::fs::read(root.join("bootmgr")).unwrap(), b"new bootmgr");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// P1-01：暂存目录守卫在 Drop 时清理半成品目录。
+    #[test]
+    fn staging_dir_guard_removes_partial_directory() {
+        let base = std::env::temp_dir().join(format!("pal-stage-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let path = base.join("staging");
+        std::fs::create_dir_all(path.join("Windows")).unwrap();
+        std::fs::write(path.join("Windows").join("partial"), b"x").unwrap();
+        {
+            let guard = super::StagingDir {
+                path: path.clone(),
+                cleanup: true,
+            };
+            assert!(guard.path().exists());
+        }
+        assert!(!path.exists(), "StagingDir Drop 必须清理失败的暂存目录");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// P1-16：free_letter 用真实盘符位图：空光驱占用的盘符不能再被选中。
+    #[test]
+    fn free_letter_uses_drive_bitmap_including_empty_optical_drive() {
+        let base = (1u32 << 0) | (1u32 << 1) | (1u32 << 2); // A/B/C 已用
+        assert_eq!(super::free_letter_from_mask(base), Some('Z'));
+        // Z 位被占用（可能是空光驱 / 脱机卷）→ 必须退到 Y。
+        assert_eq!(super::free_letter_from_mask(base | (1u32 << 25)), Some('Y'));
+        assert_eq!(
+            super::free_letter_from_mask(base | (1u32 << 25) | (1u32 << 24)),
+            Some('X')
+        );
+        // D..Z 全部占用：没有空闲盘符，不能返回被占用的盘符。
+        assert_eq!(super::free_letter_from_mask(u32::MAX), None);
+        assert_eq!(super::free_letter_from_mask(0), Some('Z'));
+    }
+
+    /// P1-15：deploy 不能把硬件枚举失败当成空硬件列表继续。
+    #[test]
+    fn driver_hardware_enumeration_error_is_not_treated_as_no_drivers() {
+        let e = super::resolve_driver_hardware_ids(true, || Err("SetupDi 失败".into())).unwrap_err();
+        assert!(e.contains("SetupDi 失败"), "{e}");
+        assert!(e.contains("已中止"), "{e}");
+        let ok = super::resolve_driver_hardware_ids(true, || {
+            Ok(vec!["PCI\\VEN_8086&DEV_9A0B".into()])
+        })
+        .unwrap();
+        assert_eq!(ok.len(), 1);
+        // 真的枚举成功且为空，才允许得到空列表。
+        let empty = super::resolve_driver_hardware_ids(true, || Ok(Vec::new())).unwrap();
+        assert!(empty.is_empty());
+        // 不需要按硬件匹配（手动强制）时不应调用枚举，也不必失败。
+        let called = std::cell::Cell::new(false);
+        let skipped = super::resolve_driver_hardware_ids(false, || {
+            called.set(true);
+            Err("不应调用".into())
+        })
+        .unwrap();
+        assert!(skipped.is_empty());
+        assert!(!called.get());
+    }
+}
