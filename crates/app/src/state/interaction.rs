@@ -231,6 +231,12 @@ impl AppState {
                         "settings",
                         &format!("日志级别 → {}", dd_options(DD_SET_LOG)[i.min(2)]),
                     );
+                } else if k == DD_SET_UPDATE {
+                    self.save_dl();
+                    palingenesis_core::log::info(
+                        "settings",
+                        &format!("更新通道 → {}", dd_options(DD_SET_UPDATE)[i.min(1)]),
+                    );
                 }
             }
             ElemKind::MoveBtn => self.move_menu = !self.move_menu,

@@ -45,9 +45,9 @@ use platform::*;
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 /// 当前界面显示的版本号：基础版本来自 Cargo.toml，后缀标明这是预览测试版。
-pub const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " Preview");
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 带 v 前缀的版本标签（设置页 / 更新提示 / 侧栏）。
-pub const APP_VERSION_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"), " Preview");
+pub const APP_VERSION_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 /// 硬件探测线程完成（lparam = Box<hw::Snapshot> 裸指针）。
 const WM_APP_HW: u32 = 0x8001;
 /// 增量扫描：每探完一个镜像（lparam = Box<ImageSource>，wparam = 扫描代号）

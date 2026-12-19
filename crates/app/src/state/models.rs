@@ -73,6 +73,7 @@ pub fn dd_options(k: u8) -> Vec<String> {
         DD_SET_LANG => vec!["简体中文".into(), "English".into()],
         DD_SET_LOG => vec!["标准".into(), "详细（调试）".into(), "仅错误".into()],
         DD_FS => vec!["exFAT".into(), "NTFS".into()],
+        DD_SET_UPDATE => vec!["正式版".into(), "测试版（Preview）".into()],
         _ => vec![],
     }
 }
@@ -878,7 +879,7 @@ pub struct AppState {
     pub footer_h: i32,
 
     pub dd_open: Option<u8>,
-    pub dd_sel: [usize; 8],
+    pub dd_sel: [usize; 9],
     pub move_menu: bool,
     pub move_pick: Option<usize>,
     pub img_move: Option<MoveProg>,

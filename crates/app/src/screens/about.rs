@@ -337,7 +337,7 @@ pub(super) unsafe fn about(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
     let row_gap = pxv(t, 8);
     about_row(app, c, t, &rc(0, y, w, row_h), 2, "问题反馈", "在 GitHub 提交 Issue", 2, true);
     y += row_h + row_gap;
-    about_row(app, c, t, &rc(0, y, w, row_h), 3, "参与讨论", "加入 GitHub Discussions", 4, true);
+    about_row(app, c, t, &rc(0, y, w, row_h), 3, "参与讨论", "在 GitHub Issues 参与讨论", 4, true);
     y += row_h + pxv(t, 12);
 
     // 更多信息

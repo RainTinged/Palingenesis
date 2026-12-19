@@ -959,6 +959,7 @@ impl AppState {
                 self.reg_backup_dir.clear();
                 self.dd_sel[DD_SET_LANG as usize] = 0;
                 self.dd_sel[DD_SET_LOG as usize] = 0;
+                self.dd_sel[DD_SET_UPDATE as usize] = 1;
                 palingenesis_core::log::set_verbosity(0);
                 self.cancel_scan();
                 self.save_dl();

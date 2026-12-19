@@ -92,7 +92,7 @@ impl AppState {
             sep_y: 0,
             footer_h: 0,
             dd_open: None,
-            dd_sel: [0; 8],
+            dd_sel: [0; 9],
             move_menu: false,
             move_pick: None,
             img_move: None,
@@ -199,6 +199,8 @@ impl AppState {
             bk_env_dir: String::new(),
             bk_env_at: None,
         };
+        // 当前构建是 Preview：首次启动默认走测试版通道；load_dl 有保存值时覆盖。
+        s.dd_sel[DD_SET_UPDATE as usize] = 1;
         s.load_dl();
         // 上次手动选过的本地 PE 镜像还在 → 启动时继续选中它
         if let Some(cp) = s.pe_custom_path.clone() {
@@ -282,6 +284,7 @@ impl AppState {
             "conn": self.dl_conn,
             "reg_backup_dir": self.reg_backup_dir,
             "log_level": self.dd_sel[DD_SET_LOG as usize],
+            "update_channel": self.dd_sel[DD_SET_UPDATE as usize].min(1),
             "bk_dir": self.bk_dir,
             "bk_last": self.bk_last.as_ref().map(|l| json!({
                 "size_gb": l.size_gb,
@@ -355,6 +358,9 @@ impl AppState {
             let lv = l.min(2) as u8;
             self.dd_sel[DD_SET_LOG as usize] = lv as usize;
             palingenesis_core::log::set_verbosity(lv);
+        }
+        if let Some(c) = v.get("update_channel").and_then(|x| x.as_u64()) {
+            self.dd_sel[DD_SET_UPDATE as usize] = c.min(1) as usize;
         }
         if let Some(d) = v.get("bk_dir").and_then(|x| x.as_str()) {
             if !d.trim().is_empty() {

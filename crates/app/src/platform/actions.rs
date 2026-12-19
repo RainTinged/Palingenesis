@@ -201,18 +201,19 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             }
         }
         Action::CheckUpdate => {
-            let msg = format!(
-                "当前版本 {}。\n在线更新尚未接入，暂时无法检查新版本。",
-                crate::APP_VERSION_TAG
+            let channel = super::update::UpdateChannel::from_dd_index(
+                app.dd_sel[state::DD_SET_UPDATE as usize],
             );
-            let msg_wide: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-            MessageBoxW(
-                hwnd,
-                windows::core::PCWSTR(msg_wide.as_ptr()),
-                w!("检查更新"),
-                MB_OK | MB_ICONINFORMATION,
-            );
+            if !super::update::request_update_check(hwnd, channel) {
+                MessageBoxW(
+                    hwnd,
+                    w!("正在检查更新，请稍候…"),
+                    w!("检查更新"),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
         }
+
         Action::OpenPeLog => {
             let path = app
                 .pe_prog_snapshot()
@@ -253,13 +254,13 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
         Action::OpenUrl(i) => {
             let url = match i {
                 0 => "https://www.gnu.org/licenses/gpl-3.0.html",
-                1 => "https://github.com/palingenesis/palingenesis",
-                2 => "https://github.com/palingenesis/palingenesis/issues",
-                3 => "https://github.com/palingenesis/palingenesis#readme",
-                4 => "https://github.com/palingenesis/palingenesis/discussions",
-                5 => "https://github.com/palingenesis/palingenesis/releases",
-                6 => "https://github.com/palingenesis/palingenesis/graphs/contributors",
-                _ => "https://github.com/palingenesis/palingenesis/issues",
+                1 => "https://github.com/RainTinged/Palingenesis",
+                2 => "https://github.com/RainTinged/Palingenesis/issues",
+                3 => "https://github.com/RainTinged/Palingenesis/blob/main/README.md",
+                4 => "https://github.com/RainTinged/Palingenesis/issues",
+                5 => "https://github.com/RainTinged/Palingenesis/releases",
+                6 => "https://github.com/RainTinged/Palingenesis/graphs/contributors",
+                _ => "https://github.com/RainTinged/Palingenesis/issues",
             };
             let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
             ShellExecuteW(hwnd, w!("open"), windows::core::PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);

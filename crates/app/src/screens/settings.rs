@@ -229,6 +229,22 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         y += row_h + gap;
     }
 
+    // 更新通道（只影响检查更新时的 Release 筛选）
+    {
+        let dw = dd_w(c, t, DD_SET_UPDATE).max(pxv(t, 176));
+        let sy = set_row(c, t, y, w, row_h, pad, "更新通道");
+        set_sub(
+            c,
+            t,
+            pad,
+            sy,
+            w - pad * 2 - dw - ctrl_gap,
+            "正式版只看稳定 Release；测试版同时接收 Preview",
+        );
+        dropdown_right(app, c, t, right, y + pv, DD_SET_UPDATE, pxv(t, 176));
+        y += row_h + gap;
+    }
+
     // 检查更新
     {
         let bw = btn_w(c, t, "检查更新", false);
@@ -260,7 +276,8 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             || app.scan_root != palingenesis_core::images::default_root()
             || rb_dirty
             || app.dd_sel[DD_SET_LANG as usize] != 0
-            || app.dd_sel[DD_SET_LOG as usize] != 0;
+            || app.dd_sel[DD_SET_LOG as usize] != 0
+            || app.dd_sel[DD_SET_UPDATE as usize] != 1;
         if dirty {
             let label = "恢复默认设置";
             let sz = c.measure(label, t.font_caption, W_STRONG);

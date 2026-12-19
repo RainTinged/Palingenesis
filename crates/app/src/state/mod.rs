@@ -57,6 +57,8 @@ pub const DD_SET_LANG: u8 = 4;
 pub const DD_SET_LOG: u8 = 6;
 /// 制作启动盘：数据分区格式（exFAT / NTFS）
 pub const DD_FS: u8 = 7;
+/// 更新通道：0 = 正式版，1 = 测试版（Preview）。
+pub const DD_SET_UPDATE: u8 = 8;
 
 // 注：原备份目标下拉 DD_BK_TO 已移除（改为系统文件夹选择器，索引 3 留空不再复用）。
 
