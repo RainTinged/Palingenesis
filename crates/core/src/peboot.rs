@@ -2438,11 +2438,13 @@ mod tests {
 
     #[test]
     fn hook_rejects_undecodable_bytes_without_guessing() {
-        // 0x81 在 CP1252 是未定义字节；在 GBK/ACP=936 里是 lead byte，但 0x20 不是合法 trail。
-        // UTF-8 也非法 → 必须报错，绝不能替换后当原文写回。
-        let bad = [0x81u8, 0x20, 0xFF];
-        assert!(decode_hook_bytes(&bad).is_err());
-        assert!(merge_hook_bytes(HookKind::Winpeshl, Some(&bad), PE_EXE).is_err());
+        // GBK/CP936 中 0x81 是 lead byte，但 0x20 不是合法 trail；该代码页必须拒绝。
+        // 注意：不要用 decode_hook_bytes 假设某个 Windows ACP 一定失败——英文 Windows 的
+        // CP1252 会把 0x81 等未定义字节映射成 C1 控制字符，Windows API 仍会返回成功。
+        assert!(decode_code_page_strict(&[0x81u8, 0x20, 0xFF], 936).is_none());
+        // UTF-16 BOM 但字节数为奇数 → 无论 ACP 是什么都必须报错，绝不替换后写回。
+        assert!(decode_hook_bytes(&[0xFF, 0xFE, 0x41]).is_err());
+        assert!(merge_hook_bytes(HookKind::Winpeshl, Some(&[0xFF, 0xFE, 0x41]), PE_EXE).is_err());
 
         // 带 UTF-8 BOM 但 payload 非法
         assert!(decode_hook_bytes(&[0xEF, 0xBB, 0xBF, 0xC3, 0x28]).is_err());
