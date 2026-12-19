@@ -299,6 +299,82 @@ pub(super) fn request_update_check(hwnd: HWND, channel: UpdateChannel) -> bool {
     true
 }
 
+/// QA：仅 debug 构建。生成“检查更新”弹窗的各种真实文案状态，供逐条截图验收。
+#[cfg(debug_assertions)]
+pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
+    let preview = UpdateChannel::Preview;
+    let stable = UpdateChannel::Stable;
+    let rel = |tag: &str, name: &str, body: &str| ReleaseInfo {
+        tag: tag.to_string(),
+        name: name.to_string(),
+        body: body.to_string(),
+    };
+    let ok = |channel: UpdateChannel, outcome: CheckOutcome| {
+        Some(UpdateNotice { channel, outcome: Ok(outcome) })
+    };
+    let err = |channel: UpdateChannel, e: String| Some(UpdateNotice { channel, outcome: Err(e) });
+    match scenario {
+        "uptodate-preview" | "uptodate" => ok(
+            preview,
+            CheckOutcome::UpToDate(rel(crate::APP_VERSION_TAG, "Palingenesis Preview 1", "")),
+        ),
+        "uptodate-stable" => ok(
+            stable,
+            CheckOutcome::UpToDate(rel("v0.0.9", "Palingenesis v0.0.9", "")),
+        ),
+        "newer-preview" | "newer" => ok(
+            preview,
+            CheckOutcome::Newer(rel(
+                "v0.1.0-preview.2",
+                "Palingenesis v0.1.0 Preview 2",
+                "- 更新结果改为软件同风格的自绘弹窗\n- 修复关于页的 GitHub 链接",
+            )),
+        ),
+        "newer-stable" => ok(
+            stable,
+            CheckOutcome::Newer(rel(
+                "v0.1.0",
+                "Palingenesis v0.1.0",
+                "- 正式版：更新检查与体验修复\n- 支持从测试版通道升级",
+            )),
+        ),
+        "none-preview" | "none" => ok(preview, CheckOutcome::NoRelease),
+        "none-stable" => ok(stable, CheckOutcome::NoRelease),
+        "err-dns" => err(preview, curl_error_text(Some(6))),
+        "err-connect" | "error" => err(preview, curl_error_text(Some(7))),
+        "err-timeout" => err(preview, curl_error_text(Some(28))),
+        "err-tls" => err(preview, curl_error_text(Some(35))),
+        "err-curl" => err(preview, curl_error_text(Some(99))),
+        "err-exitnone" => err(preview, curl_error_text(None)),
+        "err-nocurl" => err(preview, "当前系统没有 curl.exe，无法在线检查更新".to_string()),
+        "err-spawn" => err(preview, "无法启动更新检查：系统找不到指定的文件。 (os error 2)".to_string()),
+        "err-ratelimit" => err(preview, github_http_error(403, r#"{"message":"API rate limit exceeded"}"#)),
+        "err-429" => err(preview, github_http_error(429, "{}")),
+        "err-404" => err(preview, github_http_error(404, "{}")),
+        "err-502" => err(preview, github_http_error(502, "{}")),
+        "err-http-msg" => err(preview, github_http_error(400, r#"{"message":"Bad credentials"}"#)),
+        "err-http" => err(preview, github_http_error(400, "{}")),
+        "err-nostatus" => err(preview, split_http_response("{}").unwrap_err()),
+        "err-badstatus" => err(
+            preview,
+            split_http_response(&format!("{{}}{HTTP_STATUS_MARKER}abc")).unwrap_err(),
+        ),
+        "err-utf8" => err(preview, "GitHub 返回内容不是 UTF-8".to_string()),
+        "err-json" => err(preview, select_release("{not json", preview).unwrap_err()),
+        "err-nonarray" => err(preview, select_release("{}", preview).unwrap_err()),
+        "err-badversion" => err(preview, "当前程序的版本号不是可比较的 SemVer".to_string()),
+        "err-tags" => err(
+            preview,
+            select_release(
+                r#"[{"tag_name":"nightly","draft":false,"prerelease":false}]"#,
+                preview,
+            )
+            .unwrap_err(),
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
