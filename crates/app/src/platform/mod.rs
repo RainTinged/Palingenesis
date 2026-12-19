@@ -5,7 +5,7 @@ use super::*;
 mod launch;
 mod actions;
 mod window;
-mod update;
+pub(crate) mod update;
 pub(crate) use launch::*;
 pub(crate) use actions::*;
 pub(crate) use window::*;

@@ -949,6 +949,12 @@ impl AppState {
                     palingenesis_core::log::info("settings", &format!("下载连接数 → {nv}"));
                 }
             }
+            Action::UpdateDialogClose => {
+                self.update_dialog = None;
+                self.focus = None;
+                self.kbd = false;
+                self.hover = None;
+            }
             Action::ResetSettings => {
                 // 只重置「偏好」，不碰下载队列，也不删已下好的文件
                 self.dl_save_dir = format!("{}\\ISO\\", self.exe_dir.trim_end_matches('\\'));

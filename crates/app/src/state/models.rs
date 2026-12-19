@@ -129,6 +129,10 @@ pub enum Action {
     OpenImageDir(usize),
     OpenUrl(u8),
     CheckUpdate,
+    /// 更新检查弹窗：关闭
+    UpdateDialogClose,
+    /// 更新检查弹窗：打开 GitHub Release / Releases 页面（平台层 ShellExecute）
+    UpdateDialogOpen,
     /// 把设置页各项恢复为默认值（不动下载队列与已下好的文件）。
     ResetSettings,
     ConfirmMove,
@@ -272,6 +276,7 @@ impl Action {
                 | Action::OpenPeLog
                 | Action::OpenUrl(_)
                 | Action::CheckUpdate
+                | Action::UpdateDialogOpen
                 | Action::Browse
                 | Action::PickSaveDir
                 | Action::PickScanDir
@@ -1067,6 +1072,8 @@ pub struct AppState {
     pub rng: u32,
     /// 待绘弹层（内容画完后置顶绘制，保证视觉与命中都在最上层）。
     pub menu: Option<MenuDraw>,
+    /// 更新检查结果弹窗（自绘，不用系统 MessageBox）。
+    pub update_dialog: Option<crate::platform::update::UpdateNotice>,
 
     // ---- UI 线程派生缓存（按输入变化/定时刷新失效；不参与任务状态判断） ----
     /// PE 可选版本列表（pe_files / pe_custom_path / pe_root 变化才重建）

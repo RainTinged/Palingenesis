@@ -204,16 +204,27 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             let channel = super::update::UpdateChannel::from_dd_index(
                 app.dd_sel[state::DD_SET_UPDATE as usize],
             );
-            if !super::update::request_update_check(hwnd, channel) {
-                MessageBoxW(
-                    hwnd,
-                    w!("正在检查更新，请稍候…"),
-                    w!("检查更新"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            }
+            let _ = super::update::request_update_check(hwnd, channel);
         }
 
+        Action::UpdateDialogOpen => {
+            if let Some(notice) = app.update_dialog.take() {
+                let url = notice.open_url();
+                app.focus = None;
+                app.kbd = false;
+                app.hover = None;
+                let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+                ShellExecuteW(
+                    hwnd,
+                    w!("open"),
+                    windows::core::PCWSTR(wide.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
         Action::OpenPeLog => {
             let path = app
                 .pe_prog_snapshot()

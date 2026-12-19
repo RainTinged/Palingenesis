@@ -52,6 +52,21 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
             }
             LRESULT(HTCLIENT as isize)
         }
+        WM_APP_UPDATE_DONE => {
+            if let Some(app) = app_of(hwnd) {
+                let notice = *Box::from_raw(lparam.0 as *mut super::update::UpdateNotice);
+                app.update_dialog = Some(notice);
+                app.hover = None;
+                app.pressed = None;
+                app.focus = None;
+                app.kbd = false;
+                app.dd_open = None;
+                app.menu = None;
+                app.adv_text_focus = None;
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
         WM_APP_HW => {
             // 探测线程回传快照
             if let Some(app) = app_of(hwnd) {
@@ -623,6 +638,17 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         return LRESULT(0);
                     }
                 }
+                // 更新结果弹窗打开时，只允许点弹窗自己的按钮；不要命中后面的滚动条/硬件行。
+                if app.update_dialog.is_some() {
+                    if let Some(id) = app.hit(x, y) {
+                        app.pressed = Some(id);
+                        app.focus = Some(id);
+                        app.kbd = false;
+                        SetCapture(hwnd);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
                 // 可拖拽滚动条优先
                 if let Some((k, g)) = app.sbar_at(x, y) {
                     let grab = app.sbar_begin(k, g, y);
@@ -740,6 +766,9 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
         }
         WM_MOUSEWHEEL => {
             if let Some(app) = app_of(hwnd) {
+                if app.update_dialog.is_some() {
+                    return LRESULT(0);
+                }
                 let delta = (wparam.0 >> 16) as i16 as i32;
                 let t = theme::LIGHT.scaled(ui_dpi(hwnd));
                 // 命中列表内滚区时优先滚列表，否则滚整页。
@@ -789,6 +818,17 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
         WM_KEYDOWN => {
             if let Some(app) = app_of(hwnd) {
                 let key = VIRTUAL_KEY(wparam.0 as u16);
+                // 更新结果弹窗是模态的：只允许 Esc 关闭，其他按键不落到后方页面。
+                if app.update_dialog.is_some() {
+                    if key == VK_ESCAPE {
+                        app.update_dialog = None;
+                        app.focus = None;
+                        app.kbd = false;
+                        app.hover = None;
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
                 match key {
                     VK_TAB => {
                         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -1410,6 +1450,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     // ---- 重启提示弹窗（覆盖内容+底栏，标题栏保留可点）----
     let modal_area = RECT { left: 0, top: tb_h, right: w, bottom: h };
     screens::restart_modal(app, &c, &t, &modal_area);
+    // 更新检查结果弹窗：同样覆盖内容+底栏，标题栏保留可点。
+    screens::update_notice_modal(app, &c, &t, &modal_area);
 
     // ---- 自绘标题栏 ----
     let tb = RECT { left: 0, top: 0, right: w, bottom: tb_h };

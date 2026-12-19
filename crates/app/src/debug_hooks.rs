@@ -543,3 +543,34 @@ pub fn qa_hw_vm_fixture(snap: &mut palingenesis_core::hw::Snapshot) {
         m.kind = Some("Dram".into());
     }
 }
+
+/// QA：`PAL_UPDATE_DEMO=uptodate|newer|none|error` 直接给自绘更新结果弹窗注入示例，
+/// 只用于本地截图验收；仅 debug 构建编译，release 不生效。
+#[cfg(debug_assertions)]
+pub fn qa_update_demo(s: &mut AppState) {
+    let Ok(v) = std::env::var("PAL_UPDATE_DEMO") else { return };
+    use crate::platform::update::{CheckOutcome, ReleaseInfo, UpdateChannel, UpdateNotice};
+    let rel = |tag: &str, name: &str, body: &str| ReleaseInfo {
+        tag: tag.to_string(),
+        name: name.to_string(),
+        body: body.to_string(),
+    };
+    let outcome = match v.as_str() {
+        "newer" => Ok(CheckOutcome::Newer(rel(
+            "v0.1.0-preview.2",
+            "Palingenesis v0.1.0 Preview 2",
+            "- 更新结果改为软件同风格的自绘弹窗\n- 修复关于页的 GitHub 链接",
+        ))),
+        "none" => Ok(CheckOutcome::NoRelease),
+        "error" => Err("无法连接 GitHub Releases（可能是网络、TLS 或 API 限流问题）".to_string()),
+        _ => Ok(CheckOutcome::UpToDate(rel(
+            crate::APP_VERSION_TAG.trim_start_matches('v'),
+            "Palingenesis Preview 1",
+            "",
+        ))),
+    };
+    s.update_dialog = Some(UpdateNotice {
+        channel: UpdateChannel::Preview,
+        outcome,
+    });
+}

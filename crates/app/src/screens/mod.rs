@@ -43,6 +43,9 @@ mod adv;
 
 mod chrome;
 pub(crate) use chrome::*;
+
+mod update_modal;
+pub(crate) use update_modal::*;
 #[cfg(test)]
 mod tests {
     use super::*;

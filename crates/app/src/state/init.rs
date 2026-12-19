@@ -189,6 +189,7 @@ impl AppState {
             exe_drive: palingenesis_core::exe_drive(),
             rng: 0x2026_1129,
             menu: None,
+            update_dialog: None,
             pe_entries_cache: RefCell::new(None),
             img_rows_cache: RefCell::new(None),
             hash_cache: RefCell::new(None),
@@ -229,6 +230,8 @@ impl AppState {
         crate::debug_hooks::qa_restore(&mut s);
         #[cfg(debug_assertions)]
         crate::debug_hooks::qa_confirm_demo(&mut s);
+        #[cfg(debug_assertions)]
+        crate::debug_hooks::qa_update_demo(&mut s);
         s
     }
 

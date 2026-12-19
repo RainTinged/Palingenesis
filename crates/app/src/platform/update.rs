@@ -7,21 +7,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const REPO_PATH: &str = "RainTinged/Palingenesis";
 const RELEASES_API: &str = "https://api.github.com/repos/RainTinged/Palingenesis/releases?per_page=100";
 const RELEASES_PAGE: &str = "https://github.com/RainTinged/Palingenesis/releases";
-const RELEASES_PAGE_VIEW: &str = "https://github.com/RainTinged/Palingenesis/releases";
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum UpdateChannel {
+pub(crate) enum UpdateChannel {
     Stable,
     Preview,
 }
 
 impl UpdateChannel {
-    pub(super) fn from_dd_index(i: usize) -> Self {
+    pub(crate) fn from_dd_index(i: usize) -> Self {
         if i == 0 { Self::Stable } else { Self::Preview }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Stable => "正式版",
             Self::Preview => "测试版（Preview）",
@@ -65,17 +64,39 @@ impl Version {
 }
 
 #[derive(Clone, Debug)]
-struct ReleaseInfo {
-    tag: String,
-    name: String,
-    body: String,
+pub(crate) struct ReleaseInfo {
+    pub(crate) tag: String,
+    pub(crate) name: String,
+    pub(crate) body: String,
 }
 
 #[derive(Clone, Debug)]
-enum CheckOutcome {
+pub(crate) enum CheckOutcome {
     Newer(ReleaseInfo),
     UpToDate(ReleaseInfo),
     NoRelease,
+}
+
+/// 更新检查完成后的弹窗数据（线程 → 主线程，经 WM_APP_UPDATE_DONE 传递）。
+#[derive(Clone, Debug)]
+pub(crate) struct UpdateNotice {
+    pub(crate) channel: UpdateChannel,
+    pub(crate) outcome: Result<CheckOutcome, String>,
+}
+
+impl UpdateNotice {
+    pub(crate) fn open_url(&self) -> String {
+        match &self.outcome {
+            Ok(CheckOutcome::Newer(rel)) => release_url(rel),
+            _ => RELEASES_PAGE.to_string(),
+        }
+    }
+}
+
+impl ReleaseInfo {
+    pub(crate) fn notes_preview(&self) -> String {
+        release_notes_preview(&self.body)
+    }
 }
 
 fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, String> {
@@ -176,52 +197,7 @@ fn fetch_releases_json() -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|_| "GitHub 返回内容不是 UTF-8".to_string())
 }
 
-fn show_result(hwnd: HWND, channel: UpdateChannel, result: Result<CheckOutcome, String>) {
-    let head = format!("当前版本：{}\n更新通道：{}\n\n", crate::APP_VERSION_TAG, channel.label());
-    let (text, url) = match result {
-        Ok(CheckOutcome::Newer(rel)) => {
-            let notes = release_notes_preview(&rel.body);
-            let extra = if notes.is_empty() { String::new() } else { format!("\n\n{notes}") };
-            (format!("{head}发现新版本：{}\n{}{extra}\n\n是否打开 GitHub Release 页面？", rel.tag, rel.name), release_url(&rel))
-        }
-        Ok(CheckOutcome::UpToDate(rel)) => (
-            format!("{head}已是最新版本：{}\n\n是否打开 GitHub Releases 页面查看发布记录？", rel.tag),
-            RELEASES_PAGE_VIEW.to_string(),
-        ),
-        Ok(CheckOutcome::NoRelease) => (
-            format!("{head}这个通道目前还没有已发布的版本。\n\n是否打开 GitHub Releases 页面？"),
-            RELEASES_PAGE.to_string(),
-        ),
-        Err(err) => (
-            format!("{head}检查更新失败：{err}\n\n是否打开 GitHub Releases 页面手动查看？"),
-            RELEASES_PAGE.to_string(),
-        ),
-    };
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let answer = unsafe {
-        MessageBoxW(
-            hwnd,
-            windows::core::PCWSTR(wide.as_ptr()),
-            w!("检查更新"),
-            MB_YESNO | MB_ICONINFORMATION,
-        )
-    };
-    if answer == IDYES {
-        let urlwide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe {
-            ShellExecuteW(
-                hwnd,
-                w!("open"),
-                windows::core::PCWSTR(urlwide.as_ptr()),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            );
-        }
-    }
-}
-
-/// 点击「检查更新」时调用：在后台线程读 GitHub Releases，完成后用 MessageBox 显示结果。
+/// 点击「检查更新」时调用：后台线程读 GitHub Releases，结果经 WM_APP_UPDATE_DONE 回传主线程。
 /// 返回 false 表示上一次检查还在进行，本次没有重复发起。
 pub(super) fn request_update_check(hwnd: HWND, channel: UpdateChannel) -> bool {
     if CHECKING.swap(true, Ordering::SeqCst) {
@@ -236,12 +212,25 @@ pub(super) fn request_update_check(hwnd: HWND, channel: UpdateChannel) -> bool {
     }
     std::thread::spawn(move || {
         let _reset = ResetOnDrop;
-        let result = fetch_releases_json().and_then(|json| select_release(&json, channel));
-        if let Ok(outcome) = &result {
-            palingenesis_core::log::info("update", &format!("检查更新：{} → {:?}", channel.label(), outcome));
+        let outcome = fetch_releases_json().and_then(|json| select_release(&json, channel));
+        match &outcome {
+            Ok(out) => palingenesis_core::log::info(
+                "update",
+                &format!("检查更新：{} → {:?}", channel.label(), out),
+            ),
+            Err(e) => palingenesis_core::log::warn(
+                "update",
+                &format!("检查更新失败：{} → {e}", channel.label()),
+            ),
         }
+        let notice = UpdateNotice { channel, outcome };
+        let ptr = Box::into_raw(Box::new(notice));
         let hwnd = HWND(owner as *mut _);
-        show_result(hwnd, channel, result);
+        let posted = unsafe { PostMessageW(hwnd, WM_APP_UPDATE_DONE, WPARAM(0), LPARAM(ptr as isize)) };
+        if posted.is_err() {
+            // 窗口已关闭等情况下 PostMessageW 失败：释放交接给主线程的所有权。
+            unsafe { drop(Box::from_raw(ptr)); }
+        }
     });
     true
 }
