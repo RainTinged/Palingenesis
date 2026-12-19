@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const REPO_PATH: &str = "RainTinged/Palingenesis";
 const RELEASES_API: &str = "https://api.github.com/repos/RainTinged/Palingenesis/releases?per_page=100";
 const RELEASES_PAGE: &str = "https://github.com/RainTinged/Palingenesis/releases";
+const HTTP_STATUS_MARKER: &str = "\n__PALINGENESIS_HTTP__:";
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,16 +107,20 @@ fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, St
         serde_json::from_str(json).map_err(|e| format!("GitHub 返回内容无法解析：{e}"))?;
     let items = data.as_array().ok_or_else(|| "GitHub Releases 返回格式异常".to_string())?;
     let mut best: Option<(Version, ReleaseInfo)> = None;
+    let mut seen_release = 0usize;
+    let mut parsed_tags = 0usize;
     for item in items {
         if item.get("draft").and_then(serde_json::Value::as_bool).unwrap_or(false) {
             continue;
         }
+        seen_release += 1;
         let Some(tag) = item.get("tag_name").and_then(serde_json::Value::as_str) else {
             continue;
         };
         let Some(ver) = Version::parse(tag) else {
             continue;
         };
+        parsed_tags += 1;
         let flagged_pre = item
             .get("prerelease")
             .and_then(serde_json::Value::as_bool)
@@ -138,6 +143,9 @@ fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, St
                 .to_string();
             best = Some((ver, ReleaseInfo { tag: tag.to_string(), name, body }));
         }
+    }
+    if best.is_none() && seen_release > 0 && parsed_tags == 0 {
+        return Err("GitHub 上的 Release 版本号都无法识别，无法比较版本。".to_string());
     }
     match best {
         None => Ok(CheckOutcome::NoRelease),
@@ -162,6 +170,53 @@ fn release_notes_preview(body: &str) -> String {
     out.join("\n")
 }
 
+/// curl 失败时按退出码给出可执行的下一步提示（不改系统代理/证书，只解释原因）。
+fn curl_error_text(code: Option<i32>) -> String {
+    match code {
+        Some(6) => "无法解析 GitHub 域名（DNS 失败）。请检查网络连接后重试。".to_string(),
+        Some(7) => "无法连接 GitHub。请检查网络连接、代理或防火墙设置后重试。".to_string(),
+        Some(28) => "连接 GitHub 超时。请检查网络后重试。".to_string(),
+        Some(35 | 51 | 52 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 83 | 90 | 91) => {
+            "无法建立安全的 HTTPS 连接。请检查系统时间、证书或代理设置后重试。".to_string()
+        }
+        Some(code) => format!("无法连接 GitHub Releases（curl 退出码 {code}）。请检查网络后重试。"),
+        None => "更新检查进程异常退出。请稍后重试。".to_string(),
+    }
+}
+
+/// GitHub API 返回非 200 时的可读错误（限流、404、5xx 等）。
+fn github_http_error(status: u16, body: &str) -> String {
+    let api_message = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("message").and_then(serde_json::Value::as_str).map(str::to_string));
+    let lower = api_message.as_deref().unwrap_or("").to_ascii_lowercase();
+    if status == 429 || (status == 403 && lower.contains("rate limit")) {
+        return format!("GitHub API 请求次数已达上限（HTTP {status}），请稍后再试。");
+    }
+    if status == 404 {
+        return "找不到 GitHub Releases 信息（HTTP 404）。".to_string();
+    }
+    if (500..=599).contains(&status) {
+        return format!("GitHub 服务暂时不可用（HTTP {status}），请稍后再试。");
+    }
+    match api_message {
+        Some(m) if !m.trim().is_empty() => format!("GitHub Releases 请求失败（HTTP {status}）：{}", m.trim()),
+        _ => format!("GitHub Releases 请求失败（HTTP {status}）。"),
+    }
+}
+
+/// curl `--write-out` 在正文后追加的分隔标记。
+fn split_http_response(raw: &str) -> Result<(u16, &str), String> {
+    let Some((body, status_text)) = raw.rsplit_once(HTTP_STATUS_MARKER) else {
+        return Err("GitHub 返回中没有 HTTP 状态码，无法判断结果。".to_string());
+    };
+    let status = status_text
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| "GitHub 返回的 HTTP 状态码无效。".to_string())?;
+    Ok((status, body))
+}
+
 fn fetch_releases_json() -> Result<String, String> {
     let curl = palingenesis_core::system32("curl.exe");
     if !std::path::Path::new(&curl).is_file() {
@@ -169,6 +224,7 @@ fn fetch_releases_json() -> Result<String, String> {
     }
     let mut cmd = std::process::Command::new(&curl);
     palingenesis_core::hide_console(&mut cmd);
+    let status_fmt = format!("{HTTP_STATUS_MARKER}%{{http_code}}");
     let out = cmd
         .args([
             "--silent",
@@ -187,14 +243,22 @@ fn fetch_releases_json() -> Result<String, String> {
             "X-GitHub-Api-Version: 2022-11-28",
             "--user-agent",
             "Palingenesis-UpdateChecker",
-            RELEASES_API,
         ])
+        .arg("--write-out")
+        .arg(&status_fmt)
+        .arg(RELEASES_API)
         .output()
         .map_err(|e| format!("无法启动更新检查：{e}"))?;
+    let code = out.status.code();
     if !out.status.success() {
-        return Err("无法连接 GitHub Releases（可能是网络、TLS 或 API 限流问题）".to_string());
+        return Err(curl_error_text(code));
     }
-    String::from_utf8(out.stdout).map_err(|_| "GitHub 返回内容不是 UTF-8".to_string())
+    let raw = String::from_utf8(out.stdout).map_err(|_| "GitHub 返回内容不是 UTF-8".to_string())?;
+    let (status, body) = split_http_response(&raw)?;
+    if status != 200 {
+        return Err(github_http_error(status, body));
+    }
+    Ok(body.to_string())
 }
 
 /// 点击「检查更新」时调用：后台线程读 GitHub Releases，结果经 WM_APP_UPDATE_DONE 回传主线程。
@@ -290,6 +354,50 @@ mod tests {
         assert!(notes.contains('a'));
         assert!(notes.ends_with('…'));
     }
+    #[test]
+    fn malformed_and_non_array_json_are_reported_cleanly() {
+        let bad = select_release("{not json", UpdateChannel::Preview).unwrap_err();
+        assert!(bad.contains("无法解析"), "{bad}");
+        let shape = select_release("{}", UpdateChannel::Preview).unwrap_err();
+        assert!(shape.contains("格式异常"), "{shape}");
+    }
+
+    #[test]
+    fn empty_release_list_is_no_release_but_bad_tags_are_an_error() {
+        assert!(matches!(select_release("[]", UpdateChannel::Preview).unwrap(), CheckOutcome::NoRelease));
+        let bad = select_release(r#"[{"tag_name":"nightly","draft":false,"prerelease":false}]"#, UpdateChannel::Preview).unwrap_err();
+        assert!(bad.contains("版本号都无法识别"), "{bad}");
+    }
+
+    #[test]
+    fn curl_failures_map_to_specific_messages() {
+        assert!(curl_error_text(Some(6)).contains("DNS"));
+        assert!(curl_error_text(Some(7)).contains("无法连接 GitHub"));
+        assert!(curl_error_text(Some(28)).contains("超时"));
+        assert!(curl_error_text(Some(35)).contains("HTTPS"));
+        assert!(curl_error_text(Some(99)).contains("退出码 99"));
+        assert!(curl_error_text(None).contains("异常退出"));
+    }
+
+    #[test]
+    fn http_failures_map_to_readable_messages() {
+        assert!(github_http_error(403, r#"{"message":"API rate limit exceeded"}"#).contains("请求次数已达上限"));
+        assert!(github_http_error(429, "{}").contains("请求次数已达上限"));
+        assert!(github_http_error(404, "{}").contains("HTTP 404"));
+        assert!(github_http_error(502, "{}").contains("暂时不可用"));
+        let plain = github_http_error(400, r#"{"message":"bad request detail"}"#);
+        assert!(plain.contains("bad request detail"));
+    }
+
+    #[test]
+    fn curl_status_marker_is_parsed_without_losing_body() {
+        let raw = "{\"ok\":true}\n__PALINGENESIS_HTTP__:200";
+        let (status, body) = split_http_response(raw).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "{\"ok\":true}");
+        assert!(split_http_response("{}").unwrap_err().contains("没有 HTTP 状态码"));
+    }
+
     #[test]
     #[ignore = "需要网络访问 GitHub API"]
     fn live_github_releases_check_sees_current_release() {

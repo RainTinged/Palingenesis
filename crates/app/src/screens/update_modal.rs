@@ -146,7 +146,7 @@ pub(crate) unsafe fn update_notice_modal(
         }
         Err(err) => (
             "检查更新失败".to_string(),
-            format!("{err}\n\n请检查网络后重试，或打开 GitHub Releases 页面手动查看。"),
+            format!("{err}\n\n请稍后重试，或打开 GitHub Releases 页面手动查看。"),
             "打开 Releases 页面",
             NoticeIcon::Cross,
             t.danger_soft,
@@ -230,7 +230,7 @@ pub(crate) unsafe fn update_notice_modal(
     notice_icon(c, icon, ix, iy, icon_sz, ib_fg);
     let tx = ix + icon_sz + ib_gap;
     let ty = ib.top + border + ib_pad_y;
-    c.text(tx, ty, &heading, t.ink, title_size, W_TITLE);
+    c.text_ellipsis(&rc(tx, ty, text_w, title_h), &heading, t.ink, title_size, W_TITLE, false);
     let body_y = ty + title_h + px(5);
     if let Some((tag, rest)) = &rich {
         let base = c.baseline_of(body_y, body_size, W_BODY);
@@ -247,10 +247,10 @@ pub(crate) unsafe fn update_notice_modal(
 
     // ── 两列键值：当前版本 / 更新通道 ──
     let kv_y = ib.bottom + px(16);
-    let kv_x = card.left + pad_x + px(2);
-    let kv_pad = px(2);
+    // 标签与 InfoBar / 分隔线共用同一条左边界，避免肉眼可见的 2px 偏移。
+    let kv_x = card.left + pad_x;
     let kv_gap = px(28);
-    let col_w = (inner_w - kv_pad * 2 - kv_gap) / 2;
+    let col_w = (inner_w - kv_gap) / 2;
     let lx = kv_x;
     let rx = kv_x + col_w + kv_gap;
     let value_y = kv_y + kv_label_h + px(3);
