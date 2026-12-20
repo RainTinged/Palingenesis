@@ -199,13 +199,20 @@ impl WimImage {
     /// 是否是可安装的 Windows 映像（排除 Windows Setup Media / Windows PE / Windows Setup 等辅助映像）。
     /// 旧格式缺少 INSTALLATIONTYPE 时按名字保守排除，不误伤正常安装映像。
     pub fn is_install_image(&self) -> bool {
-        if let Some(t) = self.installation_type.as_deref() {
+        if let Some(t) = self.installation_type.as_deref().filter(|t| !t.trim().is_empty()) {
             return t.eq_ignore_ascii_case("Client") || t.eq_ignore_ascii_case("Server");
         }
         if self.edition.as_deref().is_some_and(|e| e.eq_ignore_ascii_case("WindowsPE")) {
             return false;
         }
-        let label = self.display_name.as_deref().or(self.name.as_deref()).unwrap_or("").to_ascii_lowercase();
+        // Win7/8/8.1 等旧镜像常缺 INSTALLATIONTYPE：NAME 和 DISPLAYNAME 都检查，
+        // 任一出现辅助映像特征就排除，其它按正常安装映像保留。
+        let label = format!(
+            "{} {}",
+            self.name.as_deref().unwrap_or(""),
+            self.display_name.as_deref().unwrap_or("")
+        )
+        .to_ascii_lowercase();
         !(label.contains("setup media") || label.contains("windows pe") || label.contains("windows setup"))
     }
 }

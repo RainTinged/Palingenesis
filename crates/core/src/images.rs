@@ -1151,6 +1151,48 @@ mod tests {
     }
 
     #[test]
+    fn install_list_filters_helper_images_for_win7_to_win11() {
+        use crate::wim::WimImage;
+        // 覆盖 Win7/8/8.1 旧格式（缺 INSTALLATIONTYPE）与 Win10/11 新格式；
+        // 各代都只留下安装映像，辅助 Setup/PE 映像不能出现在版本列表。
+        let cases = [
+            (7, Some("6.1.7601"), vec!["Windows 7 Ultimate", "Windows 7 Home Premium"], vec!["Windows Setup", "Microsoft Windows PE (x64)"]),
+            (6, Some("6.2.9200"), vec!["Windows 8 Pro", "Windows 8"], vec!["Windows Setup Media", "Windows PE"]),
+            (6, Some("6.3.9600"), vec!["Windows 8.1 Pro", "Windows 8.1"], vec!["Windows Setup", "Microsoft Windows PE (x64)"]),
+            (10, Some("10.0.19045.3803"), vec!["Windows 10 Pro", "Windows 10 Home"], vec!["Windows Setup Media", "Microsoft Windows PE (x64)", "Microsoft Windows Setup (x64)"]),
+            (11, Some("10.0.26300.9457"), vec!["Windows 11 Pro", "Windows 11 Home"], vec!["Windows Setup Media", "Microsoft Windows PE (x64)", "Microsoft Windows Setup (x64)"]),
+        ];
+        for (major, version, good, bad) in cases {
+            let mut images: Vec<WimImage> = good
+                .iter()
+                .enumerate()
+                .map(|(i, name)| WimImage {
+                    index: i as u32 + 10,
+                    name: Some((*name).into()),
+                    version: version.map(str::to_string),
+                    ..Default::default() // 刻意不填 INSTALLATIONTYPE，模拟旧格式
+                })
+                .collect();
+            for (i, name) in bad.iter().enumerate() {
+                let is_pe = name.to_ascii_lowercase().contains("pe");
+                images.push(WimImage {
+                    index: i as u32 + 1,
+                    name: Some((*name).into()),
+                    edition: is_pe.then(|| "WindowsPE".into()),
+                    installation_type: Some(if is_pe { "WindowsPE".into() } else { "".into() }),
+                    version: version.map(str::to_string),
+                    ..Default::default()
+                });
+            }
+            let mut src = super::ImageSource { path: format!("test-win{major}.wim"), file_name: format!("test-win{major}.wim"), images, ..Default::default() };
+            super::retain_installable_images(&mut src);
+            let kept: Vec<_> = src.images.iter().map(|i| i.index).collect();
+            assert_eq!(kept.len(), 2, "Win{major} 应该只保留 2 个安装映像：{kept:?}");
+            assert_eq!(src.images[0].name.as_deref(), Some(good[0]));
+        }
+    }
+
+    #[test]
     fn version_labels() {
         assert_eq!(super::release_label(11, 26200), "Win11 25H2 (26200)");
         assert_eq!(super::release_label(10, 19045), "Win10 22H2 (19045)");

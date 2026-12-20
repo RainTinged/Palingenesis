@@ -321,24 +321,39 @@ where
         let _ = reap_child(&mut child, pid_out);
     }
     if !cancel.canceled() {
-        if let Some(summary) = aria_error_line_summary(&aria_error_hint) {
-            if let Err(ref mut e) = outcome {
+        if let Err(ref mut e) = outcome {
+            if let Some(detail) = describe_aria2_error(&aria_error_hint) {
+                *e = detail;
+            } else if let Some(summary) = aria_error_line_summary(&aria_error_hint) {
                 if e.starts_with("aria2 退出码") {
-                    *e = format!("{e}：{summary}");
+                    e.push_str(&format!("：{summary}"));
                 }
             }
         }
-        // Windows 上 aria2 的 Schannel 对「吊销服务器离线」会直接握手失败（80092013）。
-        // curl.exe 的 --ssl-no-revoke 仍做证书链/主机名校验，只是不联网查吊销；仅在
-        // 明确是吊销离线时才回退，其它证书错误（例如 80090322）绝不绕过。
-        if outcome.is_err() && is_revocation_offline(&aria_error_hint) {
+        // 下载源证书错误：先 curl --ssl-no-revoke（仍校验证书链/主机名，只跳过在线吊销）；
+        // 如果仍然因证书失败，按用户要求忽略证书校验再试（curl --insecure）——能下就下。
+        if outcome.is_err() && is_certificate_error(&aria_error_hint) {
             if let Some(name) = job.name.as_deref().filter(|n| !n.is_empty()) {
-                match curl_fallback(job, name, cancel, pid_out, &mut on) {
+                match curl_fallback(job, name, cancel, pid_out, &mut on, false) {
                     Ok(()) => return Ok(()),
                     Err(e) if e == CANCELED => return Err(CANCELED.to_string()),
-                    Err(e) => {
+                    Err(first) => {
+                        let detail = if curl_error_is_certificate(&first) {
+                            match curl_fallback(job, name, cancel, pid_out, &mut on, true) {
+                                Ok(()) => return Ok(()),
+                                Err(e) if e == CANCELED => return Err(CANCELED.to_string()),
+                                Err(e) => format!(
+                                    "已忽略证书错误重试，仍失败：{}",
+                                    describe_curl_error(&e)
+                                ),
+                            }
+                        } else {
+                            format!("自动改用 curl 回退失败：{}", describe_curl_error(&first))
+                        };
                         if let Err(ref mut orig) = outcome {
-                            orig.push_str(&format!("；curl 回退失败：{e}"));
+                            // 忽略证书/curl 回退后仍失败：保留最 actionable 的最终原因为首句，
+                            // 避免长串旧证书错误在下载页一行摘要里把真正原因挤掉。
+                            *orig = detail;
                         }
                     }
                 }
@@ -385,6 +400,145 @@ fn is_revocation_offline(hint: &str) -> bool {
         || (low.contains("revocation") && low.contains("offline"))
 }
 
+/// 证书/主机名/TLS 握手类失败：先试 curl（--ssl-no-revoke），再按用户选择忽略证书校验。
+fn is_certificate_error(hint: &str) -> bool {
+    let low = hint.to_ascii_lowercase();
+    is_revocation_offline(hint)
+        || hint.contains("80090322")
+        || low.contains("ssl/tls handshake")
+        || low.contains("ssl connect error")
+        || low.contains("certificate")
+        || low.contains("schannel")
+        || low.contains("wrong principal")
+        || hint.contains("证书")
+}
+
+fn curl_error_is_certificate(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("(60)")
+        || low.contains("(58)")
+        || low.contains("(35)")
+        || low.contains("certificate")
+        || low.contains("schannel")
+        || low.contains("wrong principal")
+        || err.contains("证书")
+}
+
+/// 从 aria2/curl 文本里提取 HTTP 状态：`status=403`、`returned error: 502`、
+/// aria2 的 `Resource not found`（404）。
+fn extract_http_status(text: &str) -> Option<u16> {
+    let low = text.to_ascii_lowercase();
+    let mut start = 0usize;
+    while let Some(pos) = low[start..].find("status=") {
+        let after = &low[start + pos + 7..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(code) = digits.parse::<u16>() {
+            if (100..600).contains(&code) {
+                return Some(code);
+            }
+        }
+        start += pos + 7;
+    }
+    if let Some(pos) = low.find("returned error:") {
+        let after = &low[pos + "returned error:".len()..];
+        let digits: String = after.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(code) = digits.parse::<u16>() {
+            if (100..600).contains(&code) {
+                return Some(code);
+            }
+        }
+    }
+    if low.contains("resource not found") {
+        return Some(404);
+    }
+    None
+}
+
+fn http_reason(code: u16) -> &'static str {
+    match code {
+        400 => "请求无效",
+        401 => "需要身份验证",
+        403 => "服务器拒绝访问（链接可能已过期、需要授权或防盗链限制）",
+        404 => "资源不存在（下载地址可能已失效）",
+        405 => "服务器不允许该请求方法",
+        408 => "请求超时",
+        409 => "请求冲突",
+        410 => "资源已不再提供",
+        416 => "服务器不支持该续传范围",
+        429 => "请求过于频繁，请稍后再试",
+        500 => "服务器内部错误",
+        502 => "网关错误，下载源暂时不可用",
+        503 => "服务暂时不可用，请稍后再试",
+        504 => "网关超时",
+        _ if (400..500).contains(&code) => "请求被服务器拒绝",
+        _ => "服务器返回错误",
+    }
+}
+
+fn http_error_message(code: u16) -> String {
+    format!("下载失败（HTTP {code}）：{}", http_reason(code))
+}
+
+/// 把 aria2 原始错误翻成用户看得懂的一句话（HTTP 状态 / 证书 / 超时 / DNS / 连接 / 空间）。
+fn describe_aria2_error(hint: &str) -> Option<String> {
+    let hint = hint.trim();
+    if hint.is_empty() {
+        return None;
+    }
+    if let Some(code) = extract_http_status(hint) {
+        return Some(http_error_message(code));
+    }
+    let low = hint.to_ascii_lowercase();
+    if is_revocation_offline(hint) {
+        return Some("HTTPS 证书吊销检查失败（80092013）：吊销服务器离线".into());
+    }
+    if low.contains("wrong principal") || hint.contains("80090322") || low.contains("target principal") {
+        return Some("HTTPS 证书与下载域名不匹配（80090322）".into());
+    }
+    if is_certificate_error(hint) {
+        return Some("HTTPS 证书或 TLS 握手失败".into());
+    }
+    if low.contains("timeout") || hint.contains("超时") {
+        return Some("下载超时：服务器长时间没有响应".into());
+    }
+    if low.contains("could not resolve") || low.contains("name resolution") || low.contains("could not resolve proxy") {
+        return Some("无法解析下载服务器域名（DNS 失败）".into());
+    }
+    if low.contains("connection refused") || low.contains("failed to connect") || low.contains("could not connect") {
+        return Some("无法连接下载服务器（连接被拒绝或网络不可达）".into());
+    }
+    if low.contains("no space") || hint.contains("磁盘空间") {
+        return Some("下载失败：磁盘空间不足".into());
+    }
+    let short = hint.rsplit(" -> ").next().unwrap_or(hint).trim();
+    let mut out = short.chars().take(240).collect::<String>();
+    if short.chars().count() > 240 {
+        out.push('…');
+    }
+    Some(format!("下载失败：{out}"))
+}
+
+fn describe_curl_error(err: &str) -> String {
+    let err = err.trim();
+    if let Some(code) = extract_http_status(err) {
+        return http_error_message(code);
+    }
+    let low = err.to_ascii_lowercase();
+    if curl_error_is_certificate(err) {
+        return "HTTPS 证书校验失败".into();
+    }
+    if low.contains("(6)") || low.contains("could not resolve") {
+        return "无法解析下载服务器域名（DNS 失败）".into();
+    }
+    if low.contains("(7)") || low.contains("failed to connect") {
+        return "无法连接下载服务器".into();
+    }
+    if low.contains("(28)") {
+        return "下载超时：服务器长时间没有响应".into();
+    }
+    err.chars().take(240).collect()
+}
+
 /// 解析 HTTP `Content-Range: bytes 0-0/12345` 的总大小。
 fn parse_content_range_total(text: &str) -> Option<u64> {
     for line in text.lines() {
@@ -403,9 +557,12 @@ fn parse_content_range_total(text: &str) -> Option<u64> {
 }
 
 /// 用 curl 的 Range 请求读取总长度（只取 1 字节）；失败返回 None，不影响下载本身。
-fn curl_probe_total(curl: &str, url: &str) -> Option<u64> {
+fn curl_probe_total(curl: &str, url: &str, insecure: bool) -> Option<u64> {
     let mut cmd = Command::new(curl);
     crate::hide_console(&mut cmd);
+    if insecure {
+        cmd.arg("--insecure");
+    }
     let out = cmd
         .args([
             "--silent",
@@ -445,6 +602,7 @@ fn curl_fallback<F>(
     cancel: &Cancel,
     pid_out: Option<&std::sync::atomic::AtomicU32>,
     on: &mut F,
+    insecure: bool,
 ) -> Result<(), String>
 where
     F: FnMut(&Progress),
@@ -457,9 +615,12 @@ where
     let dest = dir.join(name);
     let tmp = dir.join(format!("{name}.curldl"));
     let _ = std::fs::remove_file(&tmp);
-    let total = curl_probe_total(&curl, &job.url).unwrap_or(0);
+    let total = curl_probe_total(&curl, &job.url, insecure).unwrap_or(0);
     let mut cmd = Command::new(&curl);
     crate::hide_console(&mut cmd);
+    if insecure {
+        cmd.arg("--insecure");
+    }
     cmd.args([
         "--silent",
         "--show-error",
@@ -531,6 +692,9 @@ where
                     return Err(format!("保存 curl 下载文件失败：{e}"));
                 }
                 let _ = std::fs::remove_file(format!("{}.aria2", dest.display()));
+                if insecure {
+                    crate::log::warn("dl", &format!("已忽略 HTTPS 证书错误并完成下载：{}", job.url));
+                }
                 on(&Progress {
                     percent: Some(100.0),
                     done_bytes: Some(got),
@@ -769,11 +933,27 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     #[test]
-    fn revocation_fallback_is_narrow_and_content_range_parses() {
+    fn download_errors_are_classified_and_content_range_parses() {
         let hint = "Exception: [AbstractCommand.cc:351] errorCode=1 URI=https://pan.sysvp.cn/...\n-> [SocketCore.cc:1019] errorCode=1 SSL/TLS handshake failure: Error: 由于吊销服务器已脱机，吊销功能无法检查吊销。 (80092013)";
         assert!(is_revocation_offline(hint));
+        assert!(is_certificate_error(hint));
         assert!(aria_error_line(hint).is_some());
-        assert!(!is_revocation_offline("errorCode=1 SSL/TLS handshake failure: Error: 目标主要名称不正确。 (80090322)"));
+        let wrong = "errorCode=1 SSL/TLS handshake failure: Error: 目标主要名称不正确。 (80090322)";
+        assert!(is_certificate_error(wrong));
+        assert!(describe_aria2_error(wrong).unwrap().contains("不匹配"));
+        // aria2 的真实 403/502/404 输出要能翻译成可读原因。
+        let h403 = "errorCode=22 The response status is not successful. status=403";
+        assert_eq!(extract_http_status(h403), Some(403));
+        assert!(describe_aria2_error(h403).unwrap().contains("HTTP 403"));
+        let h502 = "errorCode=29 The response status is not successful. status=502";
+        assert!(describe_aria2_error(h502).unwrap().contains("HTTP 502"));
+        let h404 = "errorCode=3 Resource not found";
+        assert_eq!(extract_http_status(h404), Some(404));
+        assert!(describe_aria2_error(h404).unwrap().contains("HTTP 404"));
+        assert!(describe_aria2_error("errorCode=2 Timeout.").unwrap().contains("超时"));
+        assert!(describe_aria2_error("errorCode=19 Name resolution failed").unwrap().contains("DNS"));
+        assert!(describe_curl_error("curl: (22) The requested URL returned error: 403").contains("HTTP 403"));
+        assert!(describe_curl_error("curl: (60) schannel: SEC_E_WRONG_PRINCIPAL").contains("证书"));
         assert_eq!(
             parse_content_range_total("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1197846528\r\n"),
             Some(1197846528)
@@ -794,7 +974,7 @@ mod tests {
         std::fs::write(dir.join("index.html.aria2"), b"fake-control").unwrap();
         let c = Cancel::new();
         let mut events = 0usize;
-        curl_fallback(&job, "index.html", &c, None, &mut |_| { events += 1; }).unwrap();
+        curl_fallback(&job, "index.html", &c, None, &mut |_| { events += 1; }, false).unwrap();
         let bytes = std::fs::read(&dest).unwrap();
         assert!(bytes.len() > 100);
         assert!(!dir.join("index.html.curldl").exists());
@@ -807,7 +987,7 @@ mod tests {
     #[ignore = "需要网络访问 FirPE 下载源"]
     fn live_curl_probe_reads_firpe_total_size() {
         let curl = crate::system32("curl.exe");
-        let total = curl_probe_total(&curl, "https://pan.sysvp.cn/f/3vDTW/FirPE-V1.9.3.iso");
+        let total = curl_probe_total(&curl, "https://pan.sysvp.cn/f/3vDTW/FirPE-V1.9.3.iso", false);
         assert_eq!(total, Some(1197846528));
     }
 
