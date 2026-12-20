@@ -8,6 +8,7 @@
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -135,21 +136,36 @@ pub struct Live {
 }
 
 /// 工作线程与 UI 之间的唯一通道（UI 只读快照）。
-pub struct Ctl(Mutex<Live>);
+pub struct Ctl {
+    live: Mutex<Live>,
+    cancelled: AtomicBool,
+}
 
 impl Ctl {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Live::default())))
+        Arc::new(Self {
+            live: Mutex::new(Live::default()),
+            cancelled: AtomicBool::new(false),
+        })
     }
 
     pub fn snapshot(&self) -> Live {
-        self.0.lock().map(|g| g.clone()).unwrap_or_default()
+        self.live.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     fn update(&self, f: impl FnOnce(&mut Live)) {
-        if let Ok(mut g) = self.0.lock() {
+        if let Ok(mut g) = self.live.lock() {
             f(&mut g);
         }
+    }
+
+    /// R-03：请求协作式取消；写入循环/阶段边界会看到它并返回取消错误。
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     /// 工作线程失败时回填原因（UI 轮询到 err 即进入中断态）。
@@ -723,6 +739,10 @@ impl DataFs {
     }
 }
 
+fn cancel_error() -> String {
+    "已取消操作：U 盘可能停在未完成状态，需要重新写入或还原。".to_string()
+}
+
 /// 方案 B：分区写入。FAT32 引导区放 ISO 内容，剩余空间做 NTFS/exFAT 数据区。
 ///
 /// 破坏性：会 `clean` 目标磁盘。调用方必须先让用户确认。
@@ -737,6 +757,7 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
     }
     // 0) 安全闸门：目标盘索引来自界面列表，可能已经过期；挂载 ISO / 清盘前先重新枚举复核。
     let target = ensure_usb_target(disk)?;
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     // ISO 可能就放在这只 U 盘上：先确认源文件所在卷的物理盘不是目标盘；确认不了（Err）也拒绝。
     let iso_disks =
         path_disk_numbers(iso).map_err(|e| format!("无法确认 ISO 所在物理盘，已拒绝写入：{e}"))?;
@@ -813,6 +834,7 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
     // 3) diskpart：清盘 → FAT32 引导区（激活）→ 数据区（NTFS/exFAT）
     //    清盘前再次走同一安全闸门：挂载 / 收集 ISO 文件期间目标盘可能被拔出、替换或变成系统盘，
     //    必须重新枚举复核，不能沿用任何缓存结果。
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     let target_now = ensure_usb_target(disk)?;
     if target_now.size != target.size || target_now.model.as_deref() != target.model.as_deref() {
         return Err("目标 U 盘在准备期间发生变化（容量或型号不同），已拒绝清盘".into());
@@ -831,6 +853,7 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
         fs.diskpart()
     );
     diskpart_run(&script)?;
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     // diskpart 自动分配盘符，按卷标 + 物理盘归属找回来
     let boot_letter = wait_for_label("PALPE", disk, 40)?;
     let _data_letter = wait_for_label("PALDATA", disk, 40)?;
@@ -862,6 +885,7 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
         let mut wf = std::fs::File::create(&dst)
             .map_err(|e| format!("创建 {} 失败：{e}", rel.display()))?;
         loop {
+            if ctl.is_cancelled() { return Err(cancel_error()); }
             let n = rf
                 .read(&mut buf)
                 .map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
@@ -895,6 +919,7 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
         );
     }
 
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     // 6) 引导区用完就把盘符收回，只让数据区出现在资源管理器里
     let _ = diskpart_run(&format!(
         "select volume {boot_letter}\r\nremove letter={boot_letter}\r\n"
@@ -1091,6 +1116,7 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
     // 1) 共享安全闸门：只碰存在、USB 总线、且不含当前系统卷的盘（exe / 系统盘复核也在同一处）。
     //    （界面选的索引来自同一次枚举，但真到动手前再核一遍，避免列表过期后误清系统盘。）
     let d = ensure_usb_target(disk)?;
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     crate::log::info(
         "usb",
         &format!(
@@ -1112,6 +1138,7 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
     //    和写启动盘用的是同一套 diskpart 顺序（那条路径已经在真机上验证过），
     //    拆成两次调用反而可能撞上「磁盘还在重新枚举」的瞬时错误。
     //    分区风格沿用磁盘原有：U 盘基本都是 MBR，不做转换（转 GPT 反而可能让老 BIOS 认不到）。
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     diskpart_run(&format!(
         "select disk {disk}\r\n\
          clean\r\n\
@@ -1120,6 +1147,7 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
          assign\r\n",
         fs.diskpart()
     ))?;
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     ctl.update(|l| {
         l.phase = Some(Phase::Formatting);
         l.pct = 92.0;
@@ -1127,6 +1155,7 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
 
     // 3) 卷真的挂上了才算完成：按卷标 + 物理盘归属找回盘符（diskpart 分配盘符要一两秒）
     let letter = wait_for_label(RESTORE_LABEL, disk, 40)?;
+    if ctl.is_cancelled() { return Err(cancel_error()); }
     ctl.update(|l| {
         l.phase = Some(Phase::Done);
         l.pct = 100.0;

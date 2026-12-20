@@ -337,6 +337,10 @@ pub fn system32(name: &str) -> String {
 /// 里这四个工具都是齐的，所以也没有复制的必要。
 pub const REQUIRED_TOOLS: [&str; 5] = ["bcdedit.exe", "bcdboot.exe", "bootsect.exe", "diskpart.exe", "format.com"];
 
+/// R-05：随包 wimlib 私有二进制的固定 SHA-256；加载/启动前必须匹配。
+pub(crate) const WIMLIB_DLL_SHA256: &str = "ba853ee1e3fc5f5798581f02e8e066ba07a0a2375f0bf444fe981431fd508495";
+pub(crate) const WIMLIB_EXE_SHA256: &str = "34c0c4165591ad1f592837ed99d08273c58d6ed3fe0ed6360cf34e7b0739b353";
+
 /// 逐个确认部署工具可用（只读）。返回 (名字, 路径, 是否找到)。
 /// 缺失的会记一条 WARN，界面上显示「缺失」，而不是等到部署时才悄悄失败。
 pub fn check_tools() -> Vec<(String, String, bool)> {

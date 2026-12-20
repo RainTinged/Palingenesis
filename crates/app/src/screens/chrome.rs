@@ -586,6 +586,18 @@ pub fn footer_model(app: &AppState) -> FooterModel {
         let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
         // 日志统一在卡片内「展开日志 / 收起日志」查看，底栏只保留单 primary（三态）。
         if !modal {
+            // 取消只在应用/格式化阶段开放：引导重建已接近完成，半写引导反而更危险。
+            let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
+            if running && p.as_ref().is_some_and(|g| g.phase <= 1) {
+                let cancel_requested = palingenesis_core::deploy::pe_cancel_requested();
+                let cancel_label = if cancel_requested { "正在取消…" } else { "取消部署" };
+                buttons.push((
+                    cancel_label.to_string(),
+                    BtnVariant::Ghost,
+                    !cancel_requested,
+                    Action::CancelPeTask,
+                ));
+            }
             // 失败也能重启（回到原系统）；倒计时在弹窗里，这里只放手动兜底。
             let (label, enabled) = if failed {
                 ("重启（不安装）".to_string(), true)

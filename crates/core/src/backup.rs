@@ -76,21 +76,38 @@ pub struct BackupResult {
 /// `wimlib-imagex.exe` 路径：只查 exe 目录 / `Tools\` 及基于它的开发目录绝对路径。
 /// 不再回退到当前目录相对路径或 PATH：提权进程不能去启动工作目录里的同名程序。
 pub fn wimlib_exe() -> Option<String> {
+    let mut cands: Vec<String> = Vec::new();
     if let Some(p) = crate::sibling_file("wimlib-imagex.exe") {
-        return Some(p.to_string_lossy().to_string());
+        cands.push(p.to_string_lossy().to_string());
     }
     let exe_dir = crate::exe_dir();
-    let cands = [
+    for p in [
         format!("{exe_dir}wimlib-imagex.exe"),
         format!("{exe_dir}Tools\\wimlib-imagex.exe"),
         format!("{exe_dir}tools\\wimlib-imagex.exe"),
         format!("{exe_dir}..\\..\\vendor\\wimlib\\wimlib-imagex.exe"),
         format!("{exe_dir}vendor\\wimlib\\wimlib-imagex.exe"),
-    ];
-    cands
-        .into_iter()
-        .filter(|p| Path::new(p).is_absolute())
-        .find(|p| Path::new(p).is_file())
+    ] {
+        if !cands.contains(&p) {
+            cands.push(p);
+        }
+    }
+    // R-05：只信任内容哈希匹配的随包 wimlib-imagex，不再只按文件名路径信任。
+    for p in cands {
+        if !Path::new(&p).is_absolute() {
+            continue;
+        }
+        let matches = crate::images::sha256_file(&p, None)
+            .map(|got| got.eq_ignore_ascii_case(crate::WIMLIB_EXE_SHA256))
+            .unwrap_or(false);
+        if matches {
+            return Some(p);
+        }
+        if Path::new(&p).is_file() {
+            crate::log::warn("wimlib", &format!("拒绝运行哈希不匹配的 wimlib-imagex.exe：{p}"));
+        }
+    }
+    None
 }
 
 /// 在后台线程调用。会一直更新 `live`，直到 Done / Failed；返回错误时也已写入 Failed。

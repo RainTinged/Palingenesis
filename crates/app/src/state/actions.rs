@@ -314,6 +314,16 @@ impl AppState {
                 }
             }
             Action::CancelPeSetup => self.cancel_pe_setup(),
+            Action::CancelPeTask => {
+                if self.pe_prog_view().is_some_and(|p| !p.done && p.err.is_none()) {
+                    palingenesis_core::deploy::request_pe_cancel();
+                    if let Some(p) = &self.pe_prog {
+                        if let Ok(mut g) = p.lock() {
+                            g.msg = "正在取消部署：当前步骤完成后停止…".into();
+                        }
+                    }
+                }
+            }
             Action::RetryPeSetup => {
                 if self.pe_cancel_pending {
                     return true;
@@ -645,6 +655,18 @@ impl AppState {
                 self.st_err = 0;
                 self.pe_ctl = None;
                 self.pe_wr_err = None;
+            }
+            Action::StCancelWriteRun => {
+                if let Some(ctl) = &self.pe_ctl {
+                    ctl.cancel();
+                    palingenesis_core::log::info("usb", "用户请求取消写入");
+                }
+            }
+            Action::StCancelRestoreRun => {
+                if let Some(ctl) = &self.st_r_ctl {
+                    ctl.cancel();
+                    palingenesis_core::log::info("usb", "用户请求取消还原空间");
+                }
             }
             Action::StRetryWrite => {
                 if self.qa_sim {

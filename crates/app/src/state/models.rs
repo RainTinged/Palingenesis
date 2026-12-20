@@ -70,7 +70,8 @@ pub struct PeGetState {
 
 pub fn dd_options(k: u8) -> Vec<String> {
     match k {
-        DD_SET_LANG => vec!["简体中文".into(), "English".into()],
+        // 当前没有英文界面资源；不展示一个选了也不会生效的假选项。
+        DD_SET_LANG => vec!["简体中文".into()],
         DD_SET_LOG => vec!["标准".into(), "详细（调试）".into(), "仅错误".into()],
         DD_FS => vec!["exFAT".into(), "NTFS".into()],
         DD_SET_UPDATE => vec!["正式版".into(), "测试版（Preview）".into()],
@@ -86,6 +87,8 @@ pub enum Action {
     StartDeploy,
     /// 撤销已注册的 PE 引导项并清掉负载（第 4 步「撤销」）
     CancelPeSetup,
+    /// PE 内部署进行中：请求在阶段边界取消。
+    CancelPeTask,
     /// 准备失败后重试（第 4 步「重新准备」）
     RetryPeSetup,
     RestartNow,
@@ -237,6 +240,10 @@ pub enum Action {
     /// 取消写入
     #[allow(dead_code)]
     StCancelWrite,
+    /// 写入进行中：请求取消当前 U 盘写入。
+    StCancelWriteRun,
+    /// 还原空间进行中：请求取消当前还原。
+    StCancelRestoreRun,
     /// PE 写入：选一块目标 U 盘
     StPickDisk(usize),
     /// PE 写入：选数据分区文件系统（0=NTFS / 1=exFAT）
@@ -1023,6 +1030,8 @@ pub struct AppState {
     pub st_r_fs: u8,
     /// PE 部署（/--pe-task）：后台线程写的真实进度
     pub pe_prog: Option<std::sync::Arc<std::sync::Mutex<palingenesis_core::deploy::PeProgress>>>,
+    /// PE 真实部署线程句柄：用于关窗确认/取消后 join。
+    pub pe_task_worker: Option<std::thread::JoinHandle<()>>,
     /// PE 部署卡内实时日志：默认收起，点「展开日志」才占满卡片剩余空间
     pub pe_log_open: bool,
     /// 桌面模式：PE 准备就绪后 60 秒自动重启的截止时刻
@@ -1339,6 +1348,7 @@ pub struct ActiveTasks {
     pub peget: bool,
     pub backup: bool,
     pub pe_setup: bool,
+    pub pe_task: bool,
     pub pe_write: bool,
     pub restore: bool,
 }
@@ -1350,6 +1360,7 @@ impl ActiveTasks {
             || self.peget
             || self.backup
             || self.pe_setup
+            || self.pe_task
             || self.pe_write
             || self.restore
     }
@@ -1361,6 +1372,9 @@ impl ActiveTasks {
         }
         if self.pe_setup {
             v.push("PE 准备");
+        }
+        if self.pe_task {
+            v.push("PE 部署");
         }
         if self.queue_downloads || self.pe_download || self.peget {
             v.push("下载");

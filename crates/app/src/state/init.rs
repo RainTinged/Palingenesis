@@ -8,6 +8,7 @@ impl AppState {
             ctx,
             qa_sim: false,
             pe_prog: None,
+            pe_task_worker: None,
             pe_log_open: false,
             prep_restart_at: None,
             prep_restart_due: false,

@@ -133,7 +133,7 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
     {
         let dw = dd_w(c, t, DD_SET_LANG).max(pxv(t, 176));
         let sy = set_row(c, t, y, w, row_h, pad, "界面语言");
-        set_sub(c, t, pad, sy, w - pad * 2 - dw - ctrl_gap, "手动指定界面语言");
+        set_sub(c, t, pad, sy, w - pad * 2 - dw - ctrl_gap, "当前版本仅支持简体中文");
         dropdown_right(app, c, t, right, y + pv, DD_SET_LANG, pxv(t, 176));
         y += row_h + gap;
     }

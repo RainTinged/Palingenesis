@@ -338,6 +338,7 @@ impl AppState {
 
     /// PE 部署（`--pe-task`）：起后台线程跑真实部署，界面按 `pe_prog` 显示。
     pub fn start_pe_task(&mut self) {
+        palingenesis_core::deploy::reset_pe_cancel();
         let prog = std::sync::Arc::new(std::sync::Mutex::new(
             palingenesis_core::deploy::PeProgress {
                 phase: 0,
@@ -360,13 +361,14 @@ impl AppState {
             }
             return;
         }
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             // 失败时窗口留着让用户看到原因（不重启）；成功由 shutdown 定时重启
             palingenesis_core::deploy::pe_main_ui(prog);
             // P2-02：无论成功/失败，回到 UI 线程后兜底清掉仍可能残留的密码暂存文件
             // （正常路径已在 apply 前消费；早于 apply 就失败时靠这里清理）。
             palingenesis_core::options::cleanup_password_secrets();
         });
+        self.pe_task_worker = Some(worker);
     }
 
     /// 当前是不是 PE 部署上下文。

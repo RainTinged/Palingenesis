@@ -851,8 +851,12 @@ pub fn seal_install_password(store: char, opt: &mut InstallOptions) -> Result<()
         return Ok(());
     }
     let path = secret_file_path(store);
-    seal_password_at(Path::new(&path), &opt.password)?;
+    let acl_ok = seal_password_at(Path::new(&path), &opt.password)?;
     opt.password.clear();
+    if !acl_ok {
+        cleanup_password_secret(store);
+        return Err("存储分区不支持 ACL，无法安全暂存自动登录密码；请关闭自动登录或改用 NTFS 分区".into());
+    }
     Ok(())
 }
 

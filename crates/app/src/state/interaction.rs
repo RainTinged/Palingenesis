@@ -739,6 +739,7 @@ impl AppState {
         let pe_download =
             self.st_dl_worker.load(Ordering::SeqCst) || self.st_dl_req.is_some();
         let peget = self.peget_busy.load(Ordering::SeqCst);
+        let pe_task = self.pe_task_worker.as_ref().is_some_and(|h| !h.is_finished());
         let backup = self.bk_job.is_some()
             || self.backup.as_ref().is_some_and(|b| b.busy());
         let pe_setup = self.pe_setup_worker.as_ref().is_some_and(|h| !h.is_finished())
@@ -760,6 +761,7 @@ impl AppState {
             peget,
             backup,
             pe_setup,
+            pe_task,
             pe_write,
             restore,
         }
@@ -860,6 +862,32 @@ impl AppState {
         }
         // 4) PE 准备：走既有撤销流程，等 worker 退出并完成 BCD/负载清理。
         self.stop_pe_setup_for_close();
+        // 4.4) U 盘写入/还原：请求 Ctl 取消，等 worker 看到取消并置 err（最多与保存队列相同等待）。
+        if let Some(c) = &self.pe_ctl {
+            c.cancel();
+        }
+        if let Some(c) = &self.st_r_ctl {
+            c.cancel();
+        }
+        if self.pe_ctl.is_some() || self.st_r_ctl.is_some() {
+            let _ = wait_until(
+                || {
+                    let ctl_busy = |c: &Option<std::sync::Arc<palingenesis_core::usb::Ctl>>| {
+                        c.as_ref().is_some_and(|x| {
+                            let l = x.snapshot();
+                            !l.done && l.err.is_none()
+                        })
+                    };
+                    !ctl_busy(&self.pe_ctl) && !ctl_busy(&self.st_r_ctl)
+                },
+                DL_WORKER_WAIT,
+            );
+        }
+        // 4.5) PE 真实部署：请求阶段边界取消并等待线程结束；部署是高风险打断点。
+        if let Some(h) = self.pe_task_worker.take() {
+            palingenesis_core::deploy::request_pe_cancel();
+            let _ = h.join();
+        }
         // 5) 已取消的退役半成品在这里补删（worker 都已退出，不会删到正在写的文件）。
         self.harvest_retiring();
         // 落盘由调用方在确认可以关窗后统一做（避免测试/取消取消路径误写用户设置）。

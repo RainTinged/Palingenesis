@@ -1175,6 +1175,15 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             c.text_right(lx + lw, y, &eta, t.ink3, t.font_mini, W_BODY, false);
             y += sc(16) + sc(22);
             widgets::badge(c, t, lx, y + sc(10), "期间不要拔出 U 盘", BadgeKind::Bad);
+            y += sc(22);
+            let cancelled = app.pe_ctl.as_ref().is_some_and(|c| c.is_cancelled());
+            let label = if cancelled { "正在取消写入…" } else { "取消写入" };
+            let lw2 = c.measure(label, t.font_mini, W_STRONG).cx + sc(6);
+            if cancelled {
+                c.text(lx + lw - lw2, y, label, t.ink3, t.font_mini, W_STRONG);
+            } else {
+                st_link(app, c, t, lx + lw - lw2, y, label, false, &sc, Action::StCancelWriteRun);
+            }
         }
         ST_DONE => {
             y += sc(18);
@@ -1511,9 +1520,18 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 lx,
                 y,
                 lw,
-                "还原过程中不能取消；完成后这块盘是一块普通的空盘（单分区 + 快速格式化，卷标 USB）。",
+                "取消会在当前磁盘操作完成后生效；U 盘可能停在未完成状态。完成后是一块普通的空盘。",
                 false,
             );
+            y += sc(26);
+            let cancelled = app.st_r_ctl.as_ref().is_some_and(|c| c.is_cancelled());
+            let label = if cancelled { "正在取消还原…" } else { "取消还原" };
+            let lw2 = c.measure(label, t.font_mini, W_STRONG).cx + sc(6);
+            if cancelled {
+                c.text(lx + lw - lw2, y, label, t.ink3, t.font_mini, W_STRONG);
+            } else {
+                st_link(app, c, t, lx + lw - lw2, y, label, false, &sc, Action::StCancelRestoreRun);
+            }
         }
         ST_RSPACE_DONE => {
             y += sc(18);

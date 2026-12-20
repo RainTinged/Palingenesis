@@ -150,6 +150,16 @@ fn load_library() -> Option<windows::Win32::Foundation::HMODULE> {
     let exe = crate::exe_dir();
     let sibling = crate::sibling_file("libwim-15.dll");
     for c in dll_candidates(std::path::Path::new(&exe), sibling) {
+        // R-05：候选路径即使来自程序目录/上级目录，内容也必须匹配固定哈希才允许加载。
+        let matches = crate::images::sha256_file(&c.to_string_lossy(), None)
+            .map(|got| got.eq_ignore_ascii_case(crate::WIMLIB_DLL_SHA256))
+            .unwrap_or(false);
+        if !matches {
+            if c.is_file() {
+                crate::log::warn("wim", &format!("拒绝加载哈希不匹配的 libwim-15.dll：{}", c.display()));
+            }
+            continue;
+        }
         let w = to_wide(&c.to_string_lossy());
         if let Ok(h) = unsafe {
             LoadLibraryExW(PCWSTR(w.as_ptr()), None, LOAD_WITH_ALTERED_SEARCH_PATH)

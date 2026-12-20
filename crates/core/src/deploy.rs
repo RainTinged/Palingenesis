@@ -11,6 +11,31 @@ use std::process::Command;
 
 use crate::run_tool as run;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// PE 部署协作式取消：阶段边界检查；只影响本次进程。
+static PE_CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub fn reset_pe_cancel() {
+    PE_CANCEL.store(false, Ordering::SeqCst);
+}
+
+pub fn request_pe_cancel() {
+    PE_CANCEL.store(true, Ordering::SeqCst);
+}
+
+pub fn pe_cancel_requested() -> bool {
+    PE_CANCEL.load(Ordering::SeqCst)
+}
+
+fn check_pe_cancel() -> Result<(), String> {
+    if pe_cancel_requested() {
+        Err("已取消部署：已停止后续步骤，目标盘可能停在未完成状态，请重启后重试。".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 use serde::{Deserialize, Serialize};
 
 /// 部署任务（落在 `<存储分区>\Palingenesis\task.json`）。
@@ -350,8 +375,8 @@ pub fn assign_partition(
     );
     diskpart(&script, log)?;
     // 分配后验证：盘符必须出现在 GetLogicalDrives 位图里，且其 disk extents 确实指向目标盘。
-    // 不只用 Path::exists（空光驱 / 脱机卷会误报）；读不到归属时继续等，超时后只在
-    // 盘符确实出现但归属读不到的情况下放行并留日志（free_letter 已保证选前未占用）。
+    // 不只用 Path::exists（空光驱 / 脱机卷会误报）；读不到归属时继续等。
+    // 超时仍读不到归属时必须中止，不能用「盘符出现过」代替目标盘身份确认。
     let mut seen = false;
     for _ in 0..20 {
         if letter_in_use(letter) {
@@ -369,10 +394,9 @@ pub fn assign_partition(
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     if seen {
-        log(&format!(
-            "[!] {letter}: 已出现在逻辑盘符中，但读不到其物理盘归属（无法复核是否目标盘 {disk}）"
+        return Err(format!(
+            "分区已分配 {letter}:，但读不到其物理盘归属，无法确认是否目标磁盘 {disk}；已中止后续操作。"
         ));
-        return Ok(());
     }
     Err(format!("分区已分配 {letter}: 但仍不可访问"))
 }
@@ -855,6 +879,12 @@ fn pe_run(prog: Option<std::sync::Arc<std::sync::Mutex<PeProgress>>>) -> i32 {
     match deploy_inner(store, &task, &mut log, prog.as_ref()) {
         Ok(()) => {
             log("== 部署完成 ==");
+            // P2-02：成功完成后删除任务文件，避免 task.json 在盘上长期留存。
+            match std::fs::remove_file(&task_path) {
+                Ok(()) => log("已删除本次 task.json"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => log(&format!("[!] 删除 task.json 失败：{e}")),
+            }
             let _ = std::fs::write(format!("{store}:\\Palingenesis\\pe-ok.txt"), "ok\n");
             let tail = if task.reboot_after {
                 format!("部署完成，{delay} 秒后自动重启")
@@ -1330,6 +1360,7 @@ fn apply_image_streaming(
                 let r = crate::wim::extract_image_parts(image, parts, index, &staging_text);
                 stop.store(true, Ordering::Relaxed);
                 let _ = mon.join();
+                check_pe_cancel()?;
                 match r {
                     Ok(()) => {
                         match staging.into_root(Path::new(&format!("{target}:\\"))) {
@@ -1515,6 +1546,7 @@ fn deploy_inner(
         }
     };
 
+    check_pe_cancel()?;
     // 0. 先把用户选中的 .reg / 钩子 / F5 用户驱动暂存到存储分区（必须在格式化目标盘前完成）。
     if let Err(e) = crate::options::stage_assets(store, &mut task, log) {
         return Err(format!("暂存高级选项文件失败：{e}"));
@@ -1574,6 +1606,7 @@ fn deploy_inner(
         _iso = Some(m);
     }
 
+    check_pe_cancel()?;
     // 2. 盘符 + 格式化
     set(0, 20.0, "给目标分区分配盘符…");
     let tletter = free_letter().ok_or_else(|| "没有空闲盘符".to_string())?;
@@ -1594,6 +1627,7 @@ fn deploy_inner(
     // 3. 镜像路径已在上方验证；ISO 已挂载，SWM 已确认全部分卷。
     log(&format!("镜像 = {wim_path}"));
 
+    check_pe_cancel()?;
     // 4. 应用（库解压 + IO 采样进度；库不可用时流式函数内部退回命令行）
     set(1, 0.0, "应用映像…");
     let shared = prog
@@ -1610,6 +1644,7 @@ fn deploy_inner(
         },
         &shared,
     )?;
+    check_pe_cancel()?;
     log("映像已应用");
     set(1, 100.0, "映像已应用");
 
@@ -1634,6 +1669,7 @@ fn deploy_inner(
         return Err(format!("应用高级安装选项失败：{e}"));
     }
 
+    check_pe_cancel()?;
     // 5. 引导
     if task.add_boot {
         set(2, 10.0, "准备 ESP…");
