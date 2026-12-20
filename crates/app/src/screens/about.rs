@@ -6,10 +6,11 @@ use super::*;
 // ============ 关于 ============
 
 /// 关于页「特别感谢」：外部项目名称、说明 + OpenUrl 编号。
-const ABOUT_THANKS: [(&str, &str, u8); 3] = [
+const ABOUT_THANKS: [(&str, &str, u8); 4] = [
     ("FirPE", "感谢 FirPE 的支持与帮助 · 访问官网", 7),
     ("WinNew", "感谢 WinNew 的支持与帮助 · 访问官网", 8),
     ("LetRecovery", "感谢 LetRecovery 的支持与帮助 · 访问官网", 9),
+    ("温鑫系统", "感谢温鑫系统的支持与帮助 · 访问官网", 10),
 ];
 
 const ABOUT_LIBS: [(&str, &str, &str, &str, bool, usize); 9] = [
@@ -364,7 +365,7 @@ pub(super) unsafe fn about(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
     );
     y += row_h + pxv(t, 18);
 
-    // 特别感谢：FirPE / WinNew / LetRecovery（整行可点，跳官网）
+    // 特别感谢：FirPE / WinNew / LetRecovery / 温鑫系统（整行可点，跳官网）
     y += widgets::section(c, t, 0, y, w, "特别感谢", true) + pxv(t, 8);
     for (i, (title, sub, url)) in ABOUT_THANKS.iter().enumerate() {
         about_row(

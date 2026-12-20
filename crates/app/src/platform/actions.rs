@@ -274,6 +274,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                 7 => "https://firpe.cn/page-247",
                 8 => "https://winnew.cn/",
                 9 => "https://letrecovery.net/",
+                10 => "https://ai.sysvp.cn/index.html",
                 _ => "https://github.com/RainTinged/Palingenesis/issues",
             };
             let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
