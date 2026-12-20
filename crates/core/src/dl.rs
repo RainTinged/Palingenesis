@@ -288,6 +288,7 @@ where
 
     let mut outcome: Result<(), String> = Ok(());
     let mut aria_error_hint = String::new();
+    let mut speed_meter = SpeedMeter::new();
     loop {
         if cancel.canceled() {
             outcome = Err(CANCELED.to_string());
@@ -301,7 +302,9 @@ where
                     }
                     aria_error_hint.push_str(&h);
                 }
-                on(&parse_progress(&line));
+                let mut progress = parse_progress(&line);
+                speed_meter.apply(&mut progress);
+                on(&progress);
             }
             Ok(Err(e)) => {
                 outcome = Err(e);
@@ -663,8 +666,8 @@ where
             let _ = tx.send(crate::decode_console(&all));
         });
     }
-    let mut last_len = 0u64;
-    let mut last_at = std::time::Instant::now();
+    let mut speed_meter = SpeedMeter::new();
+    let mut meter_tick = std::time::Instant::now();
     loop {
         if cancel.canceled() {
             let _ = child.kill();
@@ -700,6 +703,7 @@ where
                     done_bytes: Some(got),
                     total_bytes: (total > 0).then_some(total),
                     speed_bps: None,
+                    eta: Some("0s".into()),
                     ..Default::default()
                 });
                 return Ok(());
@@ -711,20 +715,17 @@ where
                 err.trim().chars().take(400).collect::<String>()
             });
         }
-        let now = std::time::Instant::now();
-        let dt = now.duration_since(last_at).as_secs_f32();
-        if dt >= 0.2 {
+        if std::time::Instant::now().duration_since(meter_tick).as_millis() >= 200 {
+            meter_tick = std::time::Instant::now();
             let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
-            let speed = ((len.saturating_sub(last_len) as f32) / dt) as u64;
-            last_len = len;
-            last_at = now;
-            on(&Progress {
+            let mut progress = Progress {
                 percent: (total > 0).then(|| (len as f64 / total as f64 * 100.0).min(100.0) as f32),
                 done_bytes: Some(len),
                 total_bytes: (total > 0).then_some(total),
-                speed_bps: Some(speed),
                 ..Default::default()
-            });
+            };
+            speed_meter.apply(&mut progress);
+            on(&progress);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -774,6 +775,60 @@ fn reap_child(child: &mut Child, pid_out: Option<&std::sync::atomic::AtomicU32>)
             true
         }
         Err(_) => false,
+    }
+}
+
+/// 平滑速度计：从首次看到字节数起算累计平均速度，避免 aria2/curl 短窗口读数忽高忽低；
+/// 同时按剩余字节 / 平均速度计算 ETA，不依赖服务器/aria2 是否给出 ETA。
+#[derive(Default)]
+struct SpeedMeter {
+    anchor: Option<(std::time::Instant, u64)>,
+}
+
+impl SpeedMeter {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn apply(&mut self, p: &mut Progress) {
+        let Some(done) = p.done_bytes else { return };
+        let now = std::time::Instant::now();
+        let Some((t0, b0)) = self.anchor else {
+            // 续传时第一笔 bytes 是已有半成品，不能当成刚刚下载的；从它开始算增量。
+            self.anchor = Some((now, done));
+            p.speed_bps = None;
+            p.eta = None;
+            return;
+        };
+        let elapsed = now.duration_since(t0).as_secs_f64();
+        if elapsed < 0.5 {
+            p.speed_bps = None;
+            p.eta = None;
+            return;
+        }
+        let speed = ((done.saturating_sub(b0) as f64) / elapsed).round() as u64;
+        p.speed_bps = Some(speed);
+        p.eta = Some(eta_from_speed(done, p.total_bytes.unwrap_or(0), speed));
+    }
+}
+
+fn eta_from_speed(done: u64, total: u64, speed: u64) -> String {
+    if total == 0 {
+        return "—".to_string();
+    }
+    if done >= total {
+        return "0s".to_string();
+    }
+    if speed == 0 {
+        return "—".to_string();
+    }
+    let secs = (total - done).div_ceil(speed);
+    if secs >= 3600 {
+        format!("{}h{}m{}s", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else if secs >= 60 {
+        format!("{}m{}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
     }
 }
 
@@ -931,6 +986,16 @@ pub fn remove_download_files(path: impl AsRef<Path>) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn eta_from_speed_formats_and_handles_unknown() {
+        assert_eq!(eta_from_speed(0, 1000, 100), "10s");
+        assert_eq!(eta_from_speed(0, 1000, 0), "—");
+        assert_eq!(eta_from_speed(1000, 1000, 100), "0s");
+        assert_eq!(eta_from_speed(0, 0, 100), "—");
+        assert_eq!(eta_from_speed(0, 1000, 6), "2m47s");
+        assert_eq!(eta_from_speed(0, 100_000, 10), "2h46m40s");
+    }
 
     #[test]
     fn download_errors_are_classified_and_content_range_parses() {

@@ -446,7 +446,7 @@ impl AppState {
             palingenesis_core::hw::disk_signature(p.disk_index).ok_or("读不到目标磁盘签名")?;
         // 存储分区：非目标、≥4 GB、优先另一块盘、剩余空间最大
         let store = pick_store_part(&self.parts, p)
-            .ok_or("没有可用空间 ≥ 4 GB 的非目标存储分区来存放 PE")?;
+            .ok_or("没有可用的 PE 存储分区：需要非目标、≥4 GB、未加密的 NTFS/exFAT 普通分区")?;
         let store_c = store.letter.ok_or("存储分区没有盘符")?;
         // 日志镜像目录：部署相关日志同时写到存储分区，PE 里也能翻
         palingenesis_core::log::set_mirror_dir(Some(pe_log_mirror_dir(store_c)));

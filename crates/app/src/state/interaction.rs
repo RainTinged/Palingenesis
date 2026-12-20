@@ -268,6 +268,21 @@ impl AppState {
         if self.dl_queue[i].live.is_some() {
             return;
         }
+        // 暂停后马上点继续：旧 worker 可能还在 kill aria2 / 写旧 live。
+        // 必须等它真正退出再用同目录同文件启动，否则两个 aria2 会抢同一个 .aria2；
+        // 旧 worker 的 WorkerGuard 也要能证明自己已经退出。
+        if let Some(w) = self.dl_queue[i].worker.clone() {
+            if w.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = wait_until(
+                    || !w.load(std::sync::atomic::Ordering::SeqCst),
+                    DL_WORKER_WAIT,
+                );
+            }
+            if w.load(std::sync::atomic::Ordering::SeqCst) {
+                palingenesis_core::log::warn("dl", "上一轮下载 worker 尚未退出，暂不能继续");
+                return;
+            }
+        }
         let (sys, pick) = (self.dl_queue[i].sys, self.dl_queue[i].pick);
         let Some(v) = mock::DL_SYSTEMS.get(sys).and_then(|s| s.versions.get(pick)) else {
             return;
@@ -314,6 +329,10 @@ impl AppState {
         })));
         t.cancel = Some(palingenesis_core::dl::Cancel::new());
         t.pid = Some(std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)));
+        // 关键：此前 DlTask.worker 一直是 None，window.rs 的 WorkerGuard 没有可清的标志，
+        // 导致关窗/重下/退回时无法等完整 worker（含下载后哈希）退出。现在在这里创建，
+        // paint 派发线程时置 true，WorkerGuard 退出时置 false。
+        t.worker = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let (from_pct, url, fname) = (pct, req.url.clone(), req.name.clone());
         t.req = Some(req);
         palingenesis_core::log::info(

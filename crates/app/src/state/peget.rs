@@ -169,7 +169,7 @@ impl AppState {
         }
         palingenesis_core::hw::disk_signature(p.disk_index).ok_or("读不到目标磁盘签名")?;
         let store = pick_store_part(&self.parts, p)
-            .ok_or("没有可用空间 ≥ 4 GB 的非目标存储分区来存放 PE")?;
+            .ok_or("没有可用的 PE 存储分区：需要非目标、≥4 GB、未加密的 NTFS/exFAT 普通分区")?;
         let store_c = store.letter.ok_or("存储分区没有盘符")?;
         if let Some(img) = self.selected_source() {
             let prefix = format!("{}:", store_c.to_ascii_lowercase());
@@ -195,8 +195,12 @@ impl AppState {
         self.peget.scan_pending = false;
     }
 
-    /// 进入第 3 步：清空状态 → 只读环境检查 → 通过后开始 FirPE 1.9.3 下载。
+    /// 进入第 3 步：清空状态 → 只读环境检查 → 复用已下载 FirPE，否则开始下载。
     pub fn peget_begin(&mut self) {
+        self.peget_begin_inner(false);
+    }
+
+    fn peget_begin_inner(&mut self, skip_existing_reuse: bool) {
         self.peget_cancel_bg();
         self.peget_dir_sig = 0;
         self.peget_watch_sig = 0;
@@ -214,11 +218,52 @@ impl AppState {
             return;
         }
         self.peget.logs.push("安装环境检查通过".into());
+        if !skip_existing_reuse {
+            if let Some(path) = self.peget_existing_firpe() {
+                self.peget.logs.push(format!("检测到已下载的 FirPE，复用：{path}"));
+                self.peget_check_candidate(Some(path), PeSource::Folder);
+                return;
+            }
+        }
         self.peget_start_download();
+    }
+
+    /// 第 3 步进入时查“已有 FirPE”：当前 exe 的 PE 目录优先，其次镜像下载页的完成记录
+    /// （旧解压副本的完成记录也复用，避免为了换目录再下一份 1.1 GB）。只返回完整文件；
+    /// `.aria2` 还在的半成品不碰，留给下载流程真正续传。
+    pub(super) fn peget_existing_firpe(&self) -> Option<String> {
+        let (file, _) = peget_firpe()?;
+        let current = format!("{}{}", palingenesis_core::images::pe_root(), file);
+        let complete = |p: &std::path::Path| {
+            p.is_file() && !std::path::PathBuf::from(format!("{}.aria2", p.display())).exists()
+        };
+        let cur = std::path::Path::new(&current);
+        if complete(cur) {
+            return Some(current);
+        }
+        for t in self.dl_queue.iter().rev() {
+            if !t.done {
+                continue;
+            }
+            let Some(v) = mock::DL_SYSTEMS.get(t.sys).and_then(|s| s.versions.get(t.pick)) else {
+                continue;
+            };
+            if v.file != file {
+                continue;
+            }
+            let p = std::path::Path::new(&t.dir).join(v.file);
+            if complete(&p) {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+        None
     }
 
     /// 重试 / 重新下载：Verify 失败先删坏文件（其它保留半成品续传），再重走检查 → 下载。
     pub(super) fn peget_retry(&mut self) {
+        // 自动复用的已下载 FirPE 若校验失败，点「重新下载」后不能再复用同一个坏文件。
+        let skip_existing_reuse = self.peget.phase == PeGetPhase::LocalBad
+            && self.peget.source == PeSource::Folder;
         self.peget_cancel_bg();
         if self.peget.phase == PeGetPhase::Fail && self.peget.err_kind == PeGetErr::Verify {
             if let Some(f) = peget_firpe() {
@@ -227,7 +272,7 @@ impl AppState {
                 let _ = std::fs::remove_file(format!("{root}{}.aria2", f.0));
             }
         }
-        self.peget_begin();
+        self.peget_begin_inner(skip_existing_reuse);
     }
 
     pub(super) fn peget_start_download(&mut self) {
@@ -327,6 +372,11 @@ impl AppState {
 
     /// 手选本地 PE 镜像结果（None / 空 = 用户取消，不改状态）。
     pub fn peget_accept_local_pick(&mut self, path: Option<String>) {
+        self.peget_check_candidate(path, PeSource::Local);
+    }
+
+    /// 后台校验一个候选 PE。source 决定成功后的来源标签：手选 = Local，复用已下载 = Folder。
+    fn peget_check_candidate(&mut self, path: Option<String>, source: PeSource) {
         let Some(path) = path
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -339,7 +389,11 @@ impl AppState {
             bad_path: path.clone(),
             ..Default::default()
         };
-        self.peget.logs.push("用户选择本地 PE 镜像".into());
+        if source == PeSource::Folder {
+            self.peget.logs.push("校验已下载的 FirPE（复用，不重新下载）".into());
+        } else {
+            self.peget.logs.push("用户选择本地 PE 镜像".into());
+        }
         self.peget.logs.push(format!("校验：{path}"));
         let shared = std::sync::Arc::new(std::sync::Mutex::new(self.peget.clone()));
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -357,7 +411,7 @@ impl AppState {
                         g.error.clear();
                         g.reason.clear();
                         g.chosen = Some(c);
-                        g.source = PeSource::Local;
+                        g.source = source;
                         g.pct = 100.0;
                         g.done_bytes = g.chosen.as_ref().map(|c| c.size).unwrap_or(0);
                         g.total_bytes = g.done_bytes;
@@ -387,7 +441,7 @@ impl AppState {
                             g.reason = reason;
                         }
                         g.chosen = None;
-                        g.source = PeSource::None;
+                        g.source = source;
                         g.auto_at = None;
                     }
                 }

@@ -958,6 +958,9 @@ pub fn install_entry(
         Err(e) => log(&format!("[!] BCD 备份失败（继续）：{e}")),
     }
     log(&format!("BCD 备份目标：{backup}"));
+    // preview.2 曾在 UEFI 写错 {fwbootmgr} displayorder；旧条目不会随新版本安装自动消失。
+    // 若不先清理，固件仍可能先尝试旧坏条目，导致新 bootsequence 根本没被 Windows Boot Manager 使用。
+    sweep_legacy_boot_entries(log);
 
     // ramdisk 选项对象只用自建 GUID 的 `/device` 私有对象：
     //   - 共享的 `{ramdiskoptions}` 归整机其它 WIM/WinRE 引导项所有，本工具不创建、不复用、不覆盖、不删除；
@@ -969,6 +972,8 @@ pub fn install_entry(
         match try_install(kind, vol, uefi, log) {
             Ok(e) => {
                 log(&format!("[ok] 采用方案：{} → {}", kind.name(), e.rd));
+                // 成功也把实际 BCD 回读进日志，便于下次「仍失败」时直接看到 bootsequence/设备值。
+                dump_bcd(log);
                 return Ok(e);
             }
             Err(e) => {
@@ -1289,6 +1294,190 @@ pub fn uninstall_entry(guid: &str, rd: &str, uefi: bool, log: &mut dyn FnMut(&st
         &["/set", "{fwbootmgr}", "displayorder", guid, "/remove"],
     )
     .map(|o| log(&o));
+}
+
+/// 一个 bcdedit /enum ... /v 对象块（identifier + 字段；字段值可跨行）。
+#[derive(Debug, Default)]
+struct BcdEntry {
+    id: String,
+    fields: Vec<(String, String)>,
+}
+
+impl BcdEntry {
+    fn field(&self, key: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+    fn is_palingenesis_loader(&self) -> bool {
+        let desc = self.field("description").unwrap_or("").trim();
+        let has_wim = ["device", "osdevice"].iter().any(|k| {
+            self.field(k)
+                .is_some_and(|v| v.to_ascii_lowercase().contains(r"\palingenesis\boot\pe.wim"))
+        });
+        desc.eq_ignore_ascii_case("Palingenesis PE") && has_wim
+    }
+    fn is_palingenesis_ramdisk(&self) -> bool {
+        let desc = self.field("description").unwrap_or("").trim();
+        desc.eq_ignore_ascii_case("Palingenesis PE ramdisk")
+            && self
+                .field("ramdisksdipath")
+                .is_some_and(|v| v.to_ascii_lowercase().contains(r"\palingenesis\boot\boot.sdi"))
+    }
+}
+
+fn parse_bcd_entries(text: &str) -> Vec<BcdEntry> {
+    let mut out: Vec<BcdEntry> = Vec::new();
+    let mut cur: Option<BcdEntry> = None;
+    for raw in text.lines() {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let trimmed = raw.trim();
+        // 中文 bcdedit 用「标识符」，英文用 identifier。只把任何 identifier 当新对象起点。
+        let id_rest = trimmed
+            .strip_prefix("标识符")
+            .or_else(|| trimmed.strip_prefix("identifier"))
+            .filter(|r| r.chars().next().is_some_and(|c| c.is_whitespace()));
+        if let Some(rest) = id_rest {
+            if let Some(e) = cur.take() {
+                out.push(e);
+            }
+            let id = rest.split_whitespace().next().unwrap_or("").to_string();
+            cur = Some(BcdEntry { id, fields: Vec::new() });
+            continue;
+        }
+        let Some(e) = cur.as_mut() else { continue };
+        // 多行列表的续行（如 displayorder / bootsequence）以空白开头，拼到上一个字段值。
+        if raw.starts_with(' ') || raw.starts_with('\t') {
+            if let Some((_, value)) = e.fields.last_mut() {
+                if !value.is_empty() {
+                    value.push(' ');
+                }
+                value.push_str(trimmed);
+            }
+            continue;
+        }
+        if let Some(i) = raw.find(char::is_whitespace) {
+            let key = raw[..i].to_ascii_lowercase();
+            let val = raw[i..].trim().to_string();
+            e.fields.push((key, val));
+        }
+    }
+    if let Some(e) = cur {
+        out.push(e);
+    }
+    out
+}
+
+fn bcd_has_list_value(blocks: &[BcdEntry], id: &str, field: &str, target: &str) -> bool {
+    blocks
+        .iter()
+        .find(|b| b.id.eq_ignore_ascii_case(id))
+        .and_then(|b| b.field(field))
+        .is_some_and(|v| v.split_whitespace().any(|t| t.eq_ignore_ascii_case(target)))
+}
+
+/// 清掉旧版 Palingenesis 的 BCD 残留（只认 description + 私有 pe.wim/boot.sdi 路径，不碰其它启动项）：
+/// - 从 {fwbootmgr} / {bootmgr} displayorder 移除旧 osloader（含 preview.2 的固件顺序污染）；
+/// - 若 {bootmgr}/{fwbootmgr} 的 bootsequence 正指向旧 osloader，删除该一次性顺序；
+/// - 删除旧 osloader 与其私有 ramdisk 对象；
+/// - 若清理前 {fwbootmgr} displayorder 已经没有 {bootmgr}，把 {bootmgr} /addfirst 恢复。
+///
+/// 这一步在安装新条目前做（install_entry 的 BCD 备份导出之后），失败只记日志不阻断新条目。
+fn sweep_legacy_boot_entries(log: &mut dyn FnMut(&str)) {
+    let all_out = match run("bcdedit.exe", &["/enum", "all", "/v"]) {
+        Ok(o) => o,
+        Err(e) => {
+            log(&format!("[!] 清理旧引导残留：读取 BCD 失败：{e}"));
+            return;
+        }
+    };
+    let all_blocks = parse_bcd_entries(&all_out);
+    let fw_blocks = run("bcdedit.exe", &["/enum", "firmware", "/v"])
+        .map(|o| parse_bcd_entries(&o))
+        .unwrap_or_default();
+    let mut old_os: Vec<String> = Vec::new();
+    let mut old_rd: Vec<String> = Vec::new();
+    for b in all_blocks.iter().chain(fw_blocks.iter()) {
+        if !b.id.starts_with('{') {
+            continue;
+        }
+        if b.is_palingenesis_loader() && !old_os.iter().any(|g| g.eq_ignore_ascii_case(&b.id)) {
+            old_os.push(b.id.clone());
+        }
+        if b.is_palingenesis_ramdisk() && !old_rd.iter().any(|g| g.eq_ignore_ascii_case(&b.id)) {
+            old_rd.push(b.id.clone());
+        }
+    }
+    if old_os.is_empty() && old_rd.is_empty() {
+        return;
+    }
+    log("—— 清理旧版 Palingenesis 引导残留 ——");
+    let fw_has_bootmgr = all_blocks
+        .iter()
+        .chain(fw_blocks.iter())
+        .find(|b| b.id.eq_ignore_ascii_case("{fwbootmgr}"))
+        .and_then(|b| b.field("displayorder"))
+        .map(|v| v.split_whitespace().any(|t| t.eq_ignore_ascii_case("{bootmgr}")))
+        .unwrap_or(true);
+    let mut changed_display = false;
+    for g in &old_os {
+        log(&format!("发现旧版 Palingenesis PE 引导项：{g}"));
+        for fw in ["{bootmgr}", "{fwbootmgr}"] {
+            if bcd_has_list_value(&all_blocks, fw, "displayorder", g)
+                || bcd_has_list_value(&fw_blocks, fw, "displayorder", g)
+            {
+                match run("bcdedit.exe", &["/set", fw, "displayorder", g, "/remove"]) {
+                    Ok(o) => {
+                        changed_display = true;
+                        log(&format!("已从 {fw} displayorder 移除旧项 {g}：{}", o.trim()));
+                    }
+                    Err(e) => log(&format!("[!] 从 {fw} displayorder 移除 {g} 失败：{e}")),
+                }
+            }
+        }
+    }
+    // bootsequence 只有在确实指向旧 osloader 时才清，避免误删用户其它 BootNext。
+    for fw in ["{bootmgr}", "{fwbootmgr}"] {
+        let refers_old = old_os.iter().any(|g| {
+            bcd_has_list_value(&all_blocks, fw, "bootsequence", g)
+                || bcd_has_list_value(&fw_blocks, fw, "bootsequence", g)
+        });
+        if refers_old {
+            match run("bcdedit.exe", &["/deletevalue", fw, "bootsequence"]) {
+                Ok(o) => {
+                    changed_display = true;
+                    log(&format!("已清除 {fw} 指向旧 PE 的 bootsequence：{}", o.trim()));
+                }
+                Err(e) => log(&format!("[!] 清除 {fw} bootsequence 失败：{e}")),
+            }
+        }
+    }
+    for g in &old_os {
+        match run("bcdedit.exe", &["/delete", g, "/f"]) {
+            Ok(o) => log(&format!("已删除旧版 Palingenesis PE 对象 {g}：{}", o.trim())),
+            Err(e) => log(&format!("[!] 删除旧版对象 {g} 失败：{e}")),
+        }
+    }
+    for g in &old_rd {
+        match run("bcdedit.exe", &["/delete", g, "/f"]) {
+            Ok(o) => log(&format!("已删除旧版 Palingenesis ramdisk 对象 {g}：{}", o.trim())),
+            Err(e) => log(&format!("[!] 删除旧版 ramdisk 对象 {g} 失败：{e}")),
+        }
+    }
+    if !fw_has_bootmgr && changed_display {
+        // 旧版把 osloader 塞进固件 displayorder 时可能把 {bootmgr} 挤掉；清理后把 Windows Boot Manager 放回首位。
+        match run(
+            "bcdedit.exe",
+            &["/set", "{fwbootmgr}", "displayorder", "{bootmgr}", "/addfirst"],
+        ) {
+            Ok(o) => log(&format!("已把 {{bootmgr}} 恢复到 {{fwbootmgr}} displayorder 首位：{}", o.trim())),
+            Err(e) => log(&format!("[!] 恢复 {{bootmgr}} 固件启动顺序失败：{e}")),
+        }
+    }
+    log("旧版引导残留清理结束");
 }
 
 /// 生成诊断用 task.json（B 段用：mode=diagnostic，只记录，不写盘）。
@@ -2950,6 +3139,56 @@ mod tests {
         );
         let last = calls.into_inner().pop().unwrap();
         assert_eq!(last.first().map(String::as_str), Some("/delete"));
+    }
+
+    #[test]
+    fn bcd_enum_parser_finds_legacy_palingenesis_entries() {
+        let text = r#"Windows 启动加载器
+-------------------
+标识符                  {98d37be2-f849-11f1-b3ab-000c2905a72f}
+device                  ramdisk=[D:]\Palingenesis\boot\pe.wim,{0e32c988-2c2b-4edc-a702-fbbce71c4a44}
+osdevice                ramdisk=[D:]\Palingenesis\boot\pe.wim,{0e32c988-2c2b-4edc-a702-fbbce71c4a44}
+path                    \Windows\System32\boot\winload.efi
+description             Palingenesis PE
+
+Windows 启动加载器
+-------------------
+标识符                  {current}
+device                  partition=C:
+path                    \Windows\system32\winload.efi
+description             Windows 10
+
+Windows 启动管理器
+-------------------
+标识符                  {fwbootmgr}
+displayorder            {bootmgr}
+                        {98d37be2-f849-11f1-b3ab-000c2905a72f}
+bootsequence            {98d37be2-f849-11f1-b3ab-000c2905a72f}
+
+设备选项
+--------------
+标识符                  {0e32c988-2c2b-4edc-a702-fbbce71c4a44}
+description             Palingenesis PE ramdisk
+ramdisksdidevice        partition=D:
+ramdisksdipath          \Palingenesis\boot\boot.sdi
+"#;
+        let blocks = parse_bcd_entries(text);
+        let loader = blocks
+            .iter()
+            .find(|b| b.id == "{98d37be2-f849-11f1-b3ab-000c2905a72f}")
+            .unwrap();
+        assert!(loader.is_palingenesis_loader());
+        let rd = blocks
+            .iter()
+            .find(|b| b.id == "{0e32c988-2c2b-4edc-a702-fbbce71c4a44}")
+            .unwrap();
+        assert!(rd.is_palingenesis_ramdisk());
+        let fw = blocks.iter().find(|b| b.id == "{fwbootmgr}").unwrap();
+        assert!(fw.field("displayorder").unwrap().contains("{bootmgr}"));
+        assert!(bcd_has_list_value(&blocks, "{fwbootmgr}", "displayorder", "{98d37be2-f849-11f1-b3ab-000c2905a72f}"));
+        assert!(bcd_has_list_value(&blocks, "{fwbootmgr}", "bootsequence", "{98d37be2-f849-11f1-b3ab-000c2905a72f}"));
+        let current = blocks.iter().find(|b| b.id == "{current}").unwrap();
+        assert!(!current.is_palingenesis_loader(), "普通 Windows 启动项不能被当成旧 PE 清理");
     }
 
     #[test]

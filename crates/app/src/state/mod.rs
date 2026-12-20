@@ -589,7 +589,20 @@ fn store_free_bytes(p: &palingenesis_core::target::Part) -> u64 {
 }
 
 fn store_has_min_space(p: &palingenesis_core::target::Part) -> bool {
-    p.letter.is_some() && store_free_bytes(p) >= STORE_MIN_FREE_BYTES
+    if p.letter.is_none()
+        || store_free_bytes(p) < STORE_MIN_FREE_BYTES
+        || p.encrypted
+        || p.locked
+        || p.dynamic
+    {
+        return false;
+    }
+    // bootmgr / WinPE 预启动阶段只能读普通文件系统；ReFS、Storage Spaces、
+    // 已解锁但未解密给 bootmgr 的 BitLocker 卷会在当前 Windows 里写入成功、重启后 0xc000000e。
+    // 只选未加密的 NTFS/exFAT 普通分区（exFAT 解决 >4GB 镜像；FAT32 单个 WIM 可能放不下）。
+    p.fs.as_deref().is_some_and(|f| {
+        f.eq_ignore_ascii_case("NTFS") || f.eq_ignore_ascii_case("exFAT")
+    })
 }
 
 /// 存储分区的唯一选择规则：非目标分区、有盘符且≥4 GiB；优先另一块盘，再选剩余空间最大的。
@@ -1278,6 +1291,101 @@ mod tests {
     }
 
     #[test]
+    fn peget_reuses_completed_firpe_download_and_ignores_partial() {
+        let Some(sys) = mock::DL_SYSTEMS.iter().position(|s| s.pe) else { return };
+        let Some(pick) = mock::DL_SYSTEMS[sys].versions.iter().position(|v| !v.url.is_empty()) else { return };
+        let file = mock::DL_SYSTEMS[sys].versions[pick].file.to_string();
+        let dir = test_dir("firpe-reuse");
+        let path = dir.join(&file);
+        std::fs::write(&path, b"fake iso").unwrap();
+        let mut s = AppState::new(Ctx::Desktop);
+        s.dl_queue.clear();
+        s.dl_queue.push(dl_task(sys, pick, &dir.to_string_lossy()));
+        s.dl_queue[0].done = true;
+        assert_eq!(s.peget_existing_firpe().as_deref(), Some(path.to_string_lossy().as_ref()), "已完成下载的 FirPE 应该被复用，而不是重新下载");
+        std::fs::write(format!("{}.aria2", path.display()), b"ctl").unwrap();
+        assert!(s.peget_existing_firpe().is_none(), "带 .aria2 的半成品不能当完整 PE 复用");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_version_download_queue_moves_unfinished_dirs_to_current_iso() {
+        use serde_json::json;
+        let base = test_dir("dl-dir-migrate");
+        let old_app = base.join("Palingenesis-win64-v0.1.0-preview.2");
+        let old_iso = old_app.join("ISO");
+        std::fs::create_dir_all(&old_iso).unwrap();
+        std::fs::write(old_app.join("palingenesis.exe"), b"old").unwrap();
+        let new_app = base.join("Palingenesis-win64-v0.1.0-preview.5");
+        let new_iso = new_app.join("ISO");
+        std::fs::create_dir_all(&new_iso).unwrap();
+        let old_s = format!("{}\\", old_iso.display());
+        let new_s = format!("{}\\", new_iso.display());
+        let state_path = base.join("downloads.json");
+        let data = json!({
+            "v": 2,
+            "save_dir": old_s,
+            "save_dir_custom": true,
+            "queue": [
+                {"sys": 0, "pick": 0, "dir": old_s, "paused": true, "done": false, "failed": false, "pct": 15.0, "bytes": 100},
+                {"sys": 1, "pick": 0, "dir": old_s, "paused": false, "done": true, "failed": false, "pct": 100.0, "bytes": 200}
+            ]
+        });
+        std::fs::write(&state_path, data.to_string()).unwrap();
+        let mut s = AppState::new(Ctx::Desktop);
+        s.dl_queue.clear();
+        s.exe_dir = format!("{}\\", new_app.display());
+        s.dl_save_dir = new_s.clone();
+        s.dl_save_custom = false;
+        s.load_dl_from(&state_path.to_string_lossy());
+        assert!(!s.dl_save_custom, "旧版默认 ISO 不应被当成用户自定义目录");
+        assert_eq!(s.dl_save_dir, new_s, "默认下载目录必须指向当前 exe 的 ISO");
+        assert_eq!(s.dl_queue[0].dir, new_s, "旧版暂停任务继续时应落到当前版本的 ISO");
+        assert_eq!(s.dl_queue[0].pct, 15.0);
+        assert_eq!(s.dl_queue[0].bytes, 100);
+        assert_eq!(s.dl_queue[1].dir, old_s, "已完成记录保留原路径作为历史");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resume_preserves_partial_progress_and_tracks_worker() {
+        use std::sync::atomic::Ordering;
+        let mut s = AppState::new(Ctx::Desktop);
+        s.dl_queue.clear();
+        let dir = test_dir("resume-state");
+        let mut t = dl_task(0, 0, &dir.to_string_lossy());
+        t.paused = true;
+        t.pct = 42.0;
+        t.bytes = 12345;
+        s.dl_queue.push(t);
+
+        s.start_task_at(0);
+        let t = &s.dl_queue[0];
+        assert!(!t.paused);
+        assert_eq!(t.bytes, 12345, "暂停后继续不能把已下载字节清零");
+        assert_eq!(t.pct, 42.0, "暂停后继续不能把百分比清零");
+        assert!(t.req.is_some(), "继续后应重新派发 worker");
+        let worker = t.worker.clone().expect("DlTask.worker 必须创建，否则关窗/重下无法等待 worker");
+
+        // 模拟旧 worker 还没退出：继续必须等它结束后才允许启动另一个 aria2。
+        s.pause_task(0);
+        assert!(s.dl_queue[0].paused);
+        worker.store(true, Ordering::SeqCst);
+        let w2 = worker.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            w2.store(false, Ordering::SeqCst);
+        });
+        let t0 = std::time::Instant::now();
+        s.start_task_at(0);
+        assert!(t0.elapsed() >= std::time::Duration::from_millis(30), "应等待旧 worker 退出");
+        assert!(s.dl_queue[0].req.is_some());
+        assert_eq!(s.dl_queue[0].bytes, 12345);
+        assert_eq!(s.dl_queue[0].pct, 42.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn retirement_cleanup_waits_for_whole_worker_not_just_pid() {
         use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         let dir = test_dir("retire");
@@ -1627,7 +1735,7 @@ mod tests {
             free_gb: 3,
             free_bytes: Some(4 * GIB + 123),
             label: String::new(),
-            fs: None,
+            fs: Some("NTFS".into()),
             gpt: true,
             disk_has_esp: false,
             encrypted: false,
@@ -1653,6 +1761,12 @@ mod tests {
         };
         assert!(store_has_min_space(&fallback), "旧快照没有 free_bytes 时退回 free_gb");
         assert_eq!(store_free_bytes(&fallback), 4 * GIB);
+        let encrypted = palingenesis_core::target::Part { encrypted: true, ..fallback.clone() };
+        assert!(!store_has_min_space(&encrypted), "已解锁的 BitLocker 卷 bootmgr 预启动也读不了，不能当 PE 存储卷");
+        let refs = palingenesis_core::target::Part { fs: Some("ReFS".into()), ..fallback.clone() };
+        assert!(!store_has_min_space(&refs), "ReFS 不能当预启动 PE 存储卷");
+        let dynamic = palingenesis_core::target::Part { dynamic: true, ..fallback };
+        assert!(!store_has_min_space(&dynamic), "动态磁盘/存储池不能当 PE 存储卷");
     }
 
     #[test]
@@ -1662,7 +1776,7 @@ mod tests {
             vol: "C:".into(), letter: Some('C'), disk_name: String::new(), disk_index: 0,
             offset: 0, number: 1, primary: true, active: false, dynamic: false,
             size: String::new(), size_bytes: 0, free: String::new(), free_gb: 0,
-            free_bytes: Some(100 * GIB), label: String::new(), fs: None, gpt: true,
+            free_bytes: Some(100 * GIB), label: String::new(), fs: Some("NTFS".into()), gpt: true,
             disk_has_esp: false, encrypted: false, locked: false, status: String::new(),
             current: false, old_system: false, removable: false,
         };

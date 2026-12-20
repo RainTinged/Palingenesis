@@ -712,7 +712,9 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             "队列".to_string()
         };
         let cm = c.measure(&chip_label, t.font_body, W_STRONG);
-        let chip_w = cm.cx + pxv(t, 28);
+        // 文字 + 左右内边距 + 与文字之间的间隔 + 下拉三角的宽度。
+        // 之前只有 +28px，三角贴到最后一个数字上，看起来像「队列 2→」。
+        let chip_w = cm.cx + pxv(t, 40);
         let r = rc(w - chip_w, cols_top, chip_w, tab_h);
         let id = app.elems.len();
         let hovered = app.hover == Some(id);
@@ -725,12 +727,24 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         };
         c.round_rect(&r, bg, bd, pxv(t, 8));
         c.text(r.left + pxv(t, 14), r.top + (tab_h - cm.cy) / 2, &chip_label, fg, t.font_body, W_STRONG);
-        let cx = r.right - pxv(t, 11);
+        let cx = r.right - pxv(t, 13);
         let cy = r.top + tab_h / 2;
+        // polyline 不会自动闭合；原来三点的三角形少画了一条边，像个右箭头。
+        // 补回首点形成完整向下/向上三角，明确表示可以展开/收起队列。
         let tri = if !app.queue_open {
-            [(cx - pxv(t, 4), cy + pxv(t, 2)), (cx + pxv(t, 4), cy + pxv(t, 2)), (cx, cy - pxv(t, 3))]
+            [
+                (cx - pxv(t, 4), cy + pxv(t, 2)),
+                (cx + pxv(t, 4), cy + pxv(t, 2)),
+                (cx, cy - pxv(t, 3)),
+                (cx - pxv(t, 4), cy + pxv(t, 2)),
+            ]
         } else {
-            [(cx - pxv(t, 4), cy - pxv(t, 2)), (cx + pxv(t, 4), cy - pxv(t, 2)), (cx, cy + pxv(t, 3))]
+            [
+                (cx - pxv(t, 4), cy - pxv(t, 2)),
+                (cx + pxv(t, 4), cy - pxv(t, 2)),
+                (cx, cy + pxv(t, 3)),
+                (cx - pxv(t, 4), cy - pxv(t, 2)),
+            ]
         };
         c.polyline(&tri, fg, t.px(1).max(1));
         app.push(ElemKind::Act(Action::DlQueueToggle), r, true, true);

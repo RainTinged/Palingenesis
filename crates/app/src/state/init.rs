@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// 目录是否像“另一个 Palingenesis 解压副本的 ISO 文件夹”。
+/// 只在加载没有 app_dir 的旧 downloads.json 时用来识别旧版默认目录，不碰用户选的普通目录。
+fn is_other_package_iso_dir(dir: &str, exe_dir: &str) -> bool {
+    let d = norm_dir(dir);
+    let cur = norm_dir(exe_dir);
+    if d.is_empty() || d.eq_ignore_ascii_case(&cur) {
+        return false;
+    }
+    let p = std::path::Path::new(&d);
+    let is_iso = p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("ISO"));
+    if !is_iso {
+        return false;
+    }
+    let Some(parent) = p.parent() else { return false };
+    let parent_s = norm_dir(&parent.to_string_lossy());
+    !parent_s.eq_ignore_ascii_case(&cur) && parent.join("palingenesis.exe").is_file()
+}
+
 impl AppState {
     pub fn new(ctx: Ctx) -> Self {
         let mut s = Self {
@@ -283,6 +301,7 @@ impl AppState {
             .collect();
         let v = json!({
             "v": 2,
+            "app_dir": self.exe_dir,
             "save_dir": self.dl_save_dir,
             "save_dir_custom": self.dl_save_custom,
             "scan_root": self.scan_root,
@@ -315,7 +334,11 @@ impl AppState {
 
     /// 启动时恢复下载列表（只恢复列表，不自动开始任何下载）。
     pub(super) fn load_dl(&mut self) {
-        let Ok(s) = std::fs::read_to_string(Self::dl_state_path()) else {
+        self.load_dl_from(&Self::dl_state_path());
+    }
+
+    pub(super) fn load_dl_from(&mut self, path: &str) {
+        let Ok(s) = std::fs::read_to_string(path) else {
             return;
         };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else {
@@ -330,6 +353,16 @@ impl AppState {
                     self.dl_save_dir = d.to_string();
                 }
             }
+        }
+        // 旧版 downloads.json 没有 app_dir。若“自定义”目录其实正好是另一个解压副本的 ISO
+        // 文件夹（如 preview2 的 ISO 被 preview5 沿用），把它视为旧默认而不是用户自选：
+        // 恢复为当前 exe 的 ISO 目录，避免把新版本下载写回旧版本文件夹。
+        let legacy_no_app_dir = v.get("app_dir").and_then(|x| x.as_str()).is_none();
+        if legacy_no_app_dir && self.dl_save_custom
+            && is_other_package_iso_dir(&self.dl_save_dir, &self.exe_dir)
+        {
+            self.dl_save_custom = false;
+            self.dl_save_dir = format!("{}\\ISO\\", self.exe_dir.trim_end_matches('\\'));
         }
         if let Some(c) = v.get("scan_root_custom").and_then(|x| x.as_bool()) {
             self.scan_root_custom = c;
@@ -426,6 +459,26 @@ impl AppState {
                     req: None,
                     worker: None,
                 });
+            }
+        }
+        // 换了一个解压目录（如 preview.2 → preview.5）时，旧版 downloads.json 的队列项仍带着
+        // 旧 exe 的绝对路径。未完成的下载（含暂停）要改用当前 exe 的目录，否则点「继续」
+        // 就会把新版本下载又写回旧版本文件夹。已完成记录保留旧路径，作为历史使用。
+        let saved_app_dir = v.get("app_dir").and_then(|x| x.as_str()).map(norm_dir);
+        let app_moved = saved_app_dir.as_deref() != Some(norm_dir(&self.exe_dir).as_str());
+        for t in &mut queue {
+            if t.done {
+                continue;
+            }
+            let is_pe = mock::DL_SYSTEMS
+                .get(t.sys)
+                .map(|s| s.pe)
+                .unwrap_or(false);
+            if is_pe {
+                // PE 永远放在当前 exe 的 PE 目录。
+                t.dir = self.job_dir(t.sys);
+            } else if app_moved && !self.dl_save_custom {
+                t.dir = self.dl_save_dir.clone();
             }
         }
         // 完成记录保留（Edge 下载历史）；镜像文件被外部删掉的标记出来
