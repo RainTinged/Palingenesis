@@ -256,8 +256,8 @@ pub fn scan_stream(
 // 修改时间（纳秒）或大小没变就直接复用，跳过最贵的 ISO 挂载 / WIM 解析。
 
 /// 缓存格式版本；改 `ImageSource` 结构或缓存键语义就 +1，旧缓存自动作废。
-/// v2：mtime 从秒级升级为纳秒级（P2-13），旧的秒级条目整份作废。
-const CACHE_V: u32 = 2;
+/// v3：Windows 10 19041 共享基线按文件名校正 22H2/19045 标签，旧缓存里的 os_label 作废。
+const CACHE_V: u32 = 3;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct CacheFile {
@@ -613,10 +613,50 @@ fn derive_os(s: &mut ImageSource) {
         }
     }
     if let Some((fam, build)) = best {
+        // Windows 10 2004~22H2 共用 19041 基线，WIM 的 VERSION/BUILD 和 ntoskrnl 文件版本
+        // 都是 19041.xxxx；真正的 19045/22H2 由启用包/离线注册表决定。官方 ESD 文件名
+        // 明确带 19045.3803 与 22h2，先在文件名里找功能更新线索，避免统一误显示为 2004。
+        let build = if fam == 10 {
+            windows10_effective_build(build, &s.path)
+        } else {
+            build
+        };
         s.os_family = Some(fam);
         s.build = Some(build);
         s.os_label = Some(release_label(fam, build));
     }
+}
+
+/// Windows 10 2004~22H2 的 WIM 元数据都是 19041 基线；官方镜像文件名带 `22h2` /
+/// `19045.` 等线索时用它还原用户实际会看到的系统版本。普通命名找不到就保持 19041。
+fn windows10_effective_build(base_build: u32, path: &str) -> u32 {
+    if base_build != 19041 {
+        return base_build;
+    }
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    for (needle, build) in [
+        ("22h2", 19045u32),
+        ("21h2", 19044),
+        ("21h1", 19043),
+        ("20h2", 19042),
+    ] {
+        if name.contains(needle) {
+            return build;
+        }
+    }
+    for build in [19045u32, 19044, 19043, 19042] {
+        let dotted = format!("{build}.");
+        if name.starts_with(&dotted)
+            || name.contains(&format!("-{dotted}"))
+            || name.contains(&format!("_{dotted}"))
+        {
+            return build;
+        }
+    }
+    base_build
 }
 
 /// `MAJOR.MINOR.BUILD[.SPBUILD]` → (系统家族, build)。
@@ -1081,6 +1121,20 @@ mod tests {
         assert_eq!(super::parse_version("10.0.26200.9457"), Some((11, 26200)));
         assert_eq!(super::parse_version("6.1.7601"), Some((7, 7601)));
         assert_eq!(super::parse_version("nope"), None);
+        assert_eq!(
+            super::windows10_effective_build(
+                19041,
+                r"C:\ISO\19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_zh-cn.esd"
+            ),
+            19045
+        );
+        assert_eq!(
+            super::windows10_effective_build(19041, "Win10_22H2_Chinese_Simplified_x64.iso"),
+            19045
+        );
+        assert_eq!(super::windows10_effective_build(19041, "Win10_21H1_x64.iso"), 19043);
+        assert_eq!(super::windows10_effective_build(19041, "plain.iso"), 19041);
+        assert_eq!(super::windows10_effective_build(22000, "whatever.iso"), 22000);
     }
 
     #[test]
