@@ -5,6 +5,13 @@ use super::*;
 
 // ============ 关于 ============
 
+/// 关于页「特别感谢」：外部项目名称、说明 + OpenUrl 编号。
+const ABOUT_THANKS: [(&str, &str, u8); 3] = [
+    ("FirPE", "感谢 FirPE 的支持与帮助 · 访问官网", 7),
+    ("WinNew", "感谢 WinNew 的支持与帮助 · 访问官网", 8),
+    ("LetRecovery", "感谢 LetRecovery 的支持与帮助 · 访问官网", 9),
+];
+
 const ABOUT_LIBS: [(&str, &str, &str, &str, bool, usize); 9] = [
     ("aria2", "1.37.0", "内置工具 · 下载引擎", "GPL-2.0+", true, 7),
     ("wimlib", "1.14.5", "内置工具 · WIM 映像", "LGPL-2.1+", true, 8),
@@ -356,6 +363,23 @@ pub(super) unsafe fn about(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
         true,
     );
     y += row_h + pxv(t, 18);
+
+    // 特别感谢：FirPE / WinNew / LetRecovery（整行可点，跳官网）
+    y += widgets::section(c, t, 0, y, w, "特别感谢", true) + pxv(t, 8);
+    for (i, (title, sub, url)) in ABOUT_THANKS.iter().enumerate() {
+        about_row(
+            app,
+            c,
+            t,
+            &rc(0, y, w, row_h),
+            0,
+            title,
+            sub,
+            *url,
+            true,
+        );
+        y += row_h + if i + 1 < ABOUT_THANKS.len() { row_gap } else { pxv(t, 18) };
+    }
 
     // 开源致谢：直接铺 9 条卡片
     y += about_libhead(c, t, w, y) + pxv(t, 10);
