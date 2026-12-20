@@ -1040,6 +1040,7 @@ mod tests {
             name: Some(name.to_string()),
             display_name: Some(name.to_string()),
             edition: Some(edition.to_string()),
+            installation_type: None,
             arch: Some(9),
             version: Some("10.0.26300.9457".into()),
             created: None,

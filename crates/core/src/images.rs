@@ -256,8 +256,8 @@ pub fn scan_stream(
 // 修改时间（纳秒）或大小没变就直接复用，跳过最贵的 ISO 挂载 / WIM 解析。
 
 /// 缓存格式版本；改 `ImageSource` 结构或缓存键语义就 +1，旧缓存自动作废。
-/// v3：Windows 10 19041 共享基线按文件名校正 22H2/19045 标签，旧缓存里的 os_label 作废。
-const CACHE_V: u32 = 3;
+/// v4：增加 installation_type 并过滤 Setup/PE 辅助映像；旧缓存里的完整 7 项列表作废。
+const CACHE_V: u32 = 4;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct CacheFile {
@@ -624,6 +624,23 @@ fn derive_os(s: &mut ImageSource) {
         s.os_family = Some(fam);
         s.build = Some(build);
         s.os_label = Some(release_label(fam, build));
+    }
+}
+
+/// 从安装源列表移除 Windows Setup Media / Windows PE / Windows Setup 等辅助映像，
+/// 只留下真正可安装的 Windows 版本，并重新推导系统标签。
+pub fn retain_installable_images(s: &mut ImageSource) {
+    if s.error.is_some() {
+        return;
+    }
+    s.images.retain(crate::wim::WimImage::is_install_image);
+    s.os_family = None;
+    s.build = None;
+    s.os_label = None;
+    if s.images.is_empty() {
+        s.error = Some("其中没有可安装的 Windows 版本（只有 Setup / PE 映像）".into());
+    } else {
+        derive_os(s);
     }
 }
 
@@ -1110,6 +1127,27 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn install_list_filters_setup_and_pe_images() {
+        use crate::wim::WimImage;
+        let mut src = super::ImageSource {
+            path: r"D:\ISO\19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_zh-cn.esd".into(),
+            file_name: "19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_zh-cn.esd".into(),
+            images: vec![
+                WimImage { index: 1, name: Some("Windows Setup Media".into()), ..Default::default() },
+                WimImage { index: 2, name: Some("Microsoft Windows PE (x64)".into()), edition: Some("WindowsPE".into()), installation_type: Some("WindowsPE".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
+                WimImage { index: 3, name: Some("Microsoft Windows Setup (x64)".into()), edition: Some("WindowsPE".into()), installation_type: Some("WindowsPE".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
+                WimImage { index: 4, name: Some("Windows 10 Home".into()), edition: Some("Core".into()), installation_type: Some("Client".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
+                WimImage { index: 7, name: Some("Windows 10 Pro".into()), edition: Some("Professional".into()), installation_type: Some("Client".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        super::retain_installable_images(&mut src);
+        assert_eq!(src.images.iter().map(|i| i.index).collect::<Vec<_>>(), vec![4, 7]);
+        assert_eq!(src.os_label.as_deref(), Some("Win10 22H2 (19045)"));
+        assert_eq!(src.build, Some(19045));
     }
 
     #[test]

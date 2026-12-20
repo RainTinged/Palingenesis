@@ -239,6 +239,9 @@ impl AppState {
         };
         let mut flagged: Vec<ImageSource> = items.to_vec();
         for it in &mut flagged {
+            if !pe {
+                palingenesis_core::images::retain_installable_images(it);
+            }
             it.manual = !path_under(&it.path, &root);
         }
         {
