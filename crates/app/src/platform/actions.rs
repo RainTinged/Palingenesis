@@ -209,19 +209,57 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
 
         Action::UpdateDialogOpen => {
             if let Some(notice) = app.update_dialog.take() {
-                let url = notice.open_url();
                 app.focus = None;
                 app.kbd = false;
                 app.hover = None;
-                let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-                ShellExecuteW(
-                    hwnd,
-                    w!("open"),
-                    windows::core::PCWSTR(wide.as_ptr()),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                );
+                if let Ok(super::update::CheckOutcome::DownloadReady { zip_path, .. }) = &notice.outcome {
+                    let params = format!("/select,\"{zip_path}\"");
+                    let wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+                    ShellExecuteW(
+                        hwnd,
+                        w!("open"),
+                        w!("explorer.exe"),
+                        windows::core::PCWSTR(wide.as_ptr()),
+                        None,
+                        SW_SHOWNORMAL,
+                    );
+                } else {
+                    let url = notice.open_url();
+                    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+                    ShellExecuteW(
+                        hwnd,
+                        w!("open"),
+                        windows::core::PCWSTR(wide.as_ptr()),
+                        None,
+                        None,
+                        SW_SHOWNORMAL,
+                    );
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        Action::UpdateDialogDownload => {
+            if let Some(notice) = app.update_dialog.take() {
+                let channel = notice.channel;
+                match notice.outcome {
+                    Ok(super::update::CheckOutcome::Newer(rel))
+                        if rel.asset_url.is_some() && rel.asset_digest.is_some() =>
+                    {
+                        app.update_dialog = Some(super::update::UpdateNotice {
+                            channel,
+                            outcome: Ok(super::update::CheckOutcome::Downloading(rel.clone())),
+                        });
+                        if !super::update::start_update_download(hwnd, channel, rel) {
+                            app.update_dialog = Some(super::update::UpdateNotice {
+                                channel,
+                                outcome: Err("已有更新包正在下载，请稍候。".to_string()),
+                            });
+                        }
+                    }
+                    other => {
+                        app.update_dialog = Some(super::update::UpdateNotice { channel, outcome: other });
+                    }
+                }
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }

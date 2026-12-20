@@ -136,6 +136,8 @@ pub enum Action {
     UpdateDialogClose,
     /// 更新检查弹窗：打开 GitHub Release / Releases 页面（平台层 ShellExecute）
     UpdateDialogOpen,
+    /// 更新检查弹窗：下载并校验更新包。
+    UpdateDialogDownload,
     /// 把设置页各项恢复为默认值（不动下载队列与已下好的文件）。
     ResetSettings,
     ConfirmMove,
@@ -284,6 +286,7 @@ impl Action {
                 | Action::OpenUrl(_)
                 | Action::CheckUpdate
                 | Action::UpdateDialogOpen
+                | Action::UpdateDialogDownload
                 | Action::Browse
                 | Action::PickSaveDir
                 | Action::PickScanDir

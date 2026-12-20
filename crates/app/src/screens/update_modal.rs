@@ -149,6 +149,30 @@ pub(crate) unsafe fn update_notice_modal(
                 t.warn,
             )
         }
+        Ok(CheckOutcome::Downloading(rel)) => (
+            format!("正在下载更新 {}", rel.tag),
+            "正在下载更新包，完成后会自动校验 SHA-256。\n\n校验通过后会提示打开所在文件夹。".to_string(),
+            "正在下载…",
+            NoticeIcon::Info,
+            t.accent_soft,
+            t.accent_line,
+            t.accent,
+        ),
+        Ok(CheckOutcome::DownloadReady { release, zip_path }) => {
+            let file = std::path::Path::new(zip_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Palingenesis-update.zip");
+            (
+                "更新包已下载并校验通过".to_string(),
+                format!("版本：{}\n文件：{file}\nSHA-256 校验通过，尚未替换当前程序。", release.tag),
+                "打开所在文件夹",
+                NoticeIcon::Check,
+                t.ok_soft,
+                OK_LINE,
+                t.ok,
+            )
+        }
         Err(err) => (
             "检查更新失败".to_string(),
             format!("{err}\n\n请稍后重试，或打开 GitHub Releases 页面手动查看。"),
@@ -158,6 +182,18 @@ pub(crate) unsafe fn update_notice_modal(
             t.danger_line,
             t.danger,
         ),
+    };
+
+    let busy = matches!(&notice.outcome, Ok(CheckOutcome::Downloading(_)));
+    let accept = match &notice.outcome {
+        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => "下载并校验更新",
+        Ok(CheckOutcome::Downloading(_)) => "正在下载…",
+        Ok(CheckOutcome::DownloadReady { .. }) => "打开所在文件夹",
+        _ => accept,
+    };
+    let primary_action = match &notice.outcome {
+        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => Action::UpdateDialogDownload,
+        _ => Action::UpdateDialogOpen,
     };
 
     // ── InfoBar 文案与尺寸 ──
@@ -337,7 +373,9 @@ pub(crate) unsafe fn update_notice_modal(
     let id2 = app.elems.len();
     let hovered = app.hover == Some(id2);
     let pressed = app.pressed == Some(id2);
-    let fill = if pressed {
+    let fill = if busy {
+        t.line_strong
+    } else if pressed {
         brighten(t.accent, 0.94)
     } else if hovered {
         brighten(t.accent, 1.08)
@@ -349,11 +387,13 @@ pub(crate) unsafe fn update_notice_modal(
     let content_w = label_sz.cx + icon_gap + arrow_sz;
     let content_x = open.left + ((open_w - content_w) / 2).max(0);
     let label_y = open.top + (btn_h - label_sz.cy) / 2;
-    c.text(content_x, label_y, accept, t.accent_ink, btn_size, W_STRONG);
+    c.text(content_x, label_y, accept, if busy { t.ink3 } else { t.accent_ink }, btn_size, W_STRONG);
     let arrow_x = content_x + label_sz.cx + icon_gap;
     let arrow_y = open.top + (btn_h - arrow_sz) / 2;
-    external_arrow(c, arrow_x, arrow_y, arrow_sz, t.accent_ink);
-    app.push(ElemKind::Act(Action::UpdateDialogOpen), open, true, false);
+    if !busy {
+        external_arrow(c, arrow_x, arrow_y, arrow_sz, t.accent_ink);
+    }
+    app.push(ElemKind::Act(primary_action), open, !busy, false);
 }
 
 #[cfg(test)]

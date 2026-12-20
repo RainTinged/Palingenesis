@@ -9,6 +9,8 @@ const RELEASES_API: &str = "https://api.github.com/repos/RainTinged/Palingenesis
 const RELEASES_PAGE: &str = "https://github.com/RainTinged/Palingenesis/releases";
 const HTTP_STATUS_MARKER: &str = "\n__PALINGENESIS_HTTP__:";
 static CHECKING: AtomicBool = AtomicBool::new(false);
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateChannel {
@@ -64,11 +66,15 @@ impl Version {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ReleaseInfo {
     pub(crate) tag: String,
     pub(crate) name: String,
     pub(crate) body: String,
+    pub(crate) asset_name: Option<String>,
+    pub(crate) asset_url: Option<String>,
+    pub(crate) asset_digest: Option<String>,
+    pub(crate) asset_size: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +82,8 @@ pub(crate) enum CheckOutcome {
     Newer(ReleaseInfo),
     UpToDate(ReleaseInfo),
     NoRelease,
+    Downloading(ReleaseInfo),
+    DownloadReady { release: ReleaseInfo, zip_path: String },
 }
 
 /// 更新检查完成后的弹窗数据（线程 → 主线程，经 WM_APP_UPDATE_DONE 传递）。
@@ -135,7 +143,36 @@ fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, St
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            best = Some((ver, ReleaseInfo { tag: tag.to_string(), name, body }));
+            let asset = item
+                .get("assets")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|a| {
+                        a.get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|n| {
+                                n.starts_with("Palingenesis-win64-") && n.ends_with(".zip")
+                            })
+                    })
+                });
+            let asset_name = asset
+                .and_then(|a| a.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let asset_url = asset
+                .and_then(|a| a.get("browser_download_url"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let asset_digest = asset
+                .and_then(|a| a.get("digest"))
+                .and_then(serde_json::Value::as_str)
+                .map(|d| d.strip_prefix("sha256:").unwrap_or(d).to_ascii_lowercase());
+            let asset_size = asset
+                .and_then(|a| a.get("size"))
+                .and_then(serde_json::Value::as_u64);
+            best = Some((ver, ReleaseInfo {
+                tag: tag.to_string(), name, body, asset_name, asset_url, asset_digest, asset_size,
+            }));
         }
     }
     if best.is_none() && seen_release > 0 && parsed_tags == 0 {
@@ -296,6 +333,7 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
         tag: tag.to_string(),
         name: name.to_string(),
         body: body.to_string(),
+        ..Default::default()
     };
     let ok = |channel: UpdateChannel, outcome: CheckOutcome| {
         Some(UpdateNotice { channel, outcome: Ok(outcome) })
@@ -371,6 +409,121 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
     }
 }
 
+
+/// 第 2 步：下载更新 zip，并校验 GitHub API 提供的 SHA-256。
+fn download_and_verify(rel: &ReleaseInfo) -> Result<String, String> {
+    let url = rel
+        .asset_url
+        .as_deref()
+        .ok_or_else(|| "该 Release 没有找到适合当前版本的 zip 更新包。".to_string())?;
+    if !url.starts_with("https://github.com/RainTinged/Palingenesis/releases/download/") {
+        return Err("更新包下载地址不在本仓库的 GitHub Release 下，已拒绝下载。".to_string());
+    }
+    let expected = rel
+        .asset_digest
+        .as_deref()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            "该 Release 没有可用的 SHA-256 摘要，无法自动下载校验；请打开 GitHub Release 手动下载。".to_string()
+        })?;
+    let curl = palingenesis_core::system32("curl.exe");
+    if !std::path::Path::new(&curl).is_file() {
+        return Err("当前系统没有 curl.exe，无法下载更新包。".to_string());
+    }
+    let raw_name = rel.asset_name.as_deref().unwrap_or("Palingenesis-update.zip");
+    let name = std::path::Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| n.ends_with(".zip") && !n.contains(char::is_whitespace))
+        .unwrap_or("Palingenesis-update.zip");
+    let tag = rel
+        .tag
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect::<String>();
+    let dir = std::env::temp_dir().join("Palingenesis").join("update").join(tag);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建更新下载目录失败：{e}"))?;
+    let dest = dir.join(name);
+    let part = dir.join(format!("{name}.part"));
+    let _ = std::fs::remove_file(&part);
+    let mut cmd = std::process::Command::new(&curl);
+    palingenesis_core::hide_console(&mut cmd);
+    let out = cmd
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--ssl-no-revoke",
+            "--max-time",
+            "600",
+            "--connect-timeout",
+            "8",
+            "--user-agent",
+            "Palingenesis-Updater",
+            "--output",
+        ])
+        .arg(&part)
+        .arg("--write-out")
+        .arg("%{http_code}")
+        .arg(url)
+        .output()
+        .map_err(|e| format!("无法启动更新包下载：{e}"))?;
+    let status = String::from_utf8_lossy(&out.stdout).trim().parse::<u16>().unwrap_or(0);
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err(curl_error_text(out.status.code()));
+    }
+    if status != 200 {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("下载更新包失败（HTTP {status}）。"));
+    }
+    if let Some(want) = rel.asset_size {
+        let got = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if got != want {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("更新包大小不匹配：期望 {want} 字节，实际 {got} 字节。"));
+        }
+    }
+    let got = palingenesis_core::images::sha256_file(&part.to_string_lossy(), None)
+        .map_err(|e| format!("无法校验更新包 SHA-256：{e}"))?;
+    if !got.eq_ignore_ascii_case(expected) {
+        let _ = std::fs::remove_file(&part);
+        return Err("更新包 SHA-256 校验失败，已删除下载文件。".to_string());
+    }
+    let _ = std::fs::remove_file(&dest);
+    std::fs::rename(&part, &dest).map_err(|e| format!("保存更新包失败：{e}"))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// 第 2 步入口：在后台线程下载并校验；结果经 WM_APP_UPDATE_DONE 回到 UI。
+pub(super) fn start_update_download(hwnd: HWND, channel: UpdateChannel, rel: ReleaseInfo) -> bool {
+    if DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let owner = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let result = download_and_verify(&rel);
+        let outcome = match result {
+            Ok(path) => ok_download_ready(rel, path),
+            Err(e) => Err(e),
+        };
+        DOWNLOADING.store(false, Ordering::SeqCst);
+        let notice = UpdateNotice { channel, outcome };
+        let ptr = Box::into_raw(Box::new(notice));
+        let hwnd = HWND(owner as *mut _);
+        let posted = unsafe { PostMessageW(hwnd, WM_APP_UPDATE_DONE, WPARAM(0), LPARAM(ptr as isize)) };
+        if posted.is_err() {
+            unsafe { drop(Box::from_raw(ptr)); }
+        }
+    });
+    true
+}
+
+fn ok_download_ready(release: ReleaseInfo, zip_path: String) -> Result<CheckOutcome, String> {
+    Ok(CheckOutcome::DownloadReady { release, zip_path })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +617,29 @@ mod tests {
         assert!(split_http_response("{}").unwrap_err().contains("没有 HTTP 状态码"));
     }
 
+    #[test]
+    fn release_asset_is_selected_from_assets_array() {
+        let json = r#"[{"tag_name":"v0.1.0-preview.2","name":"Preview 2","body":"notes","prerelease":true,"draft":false,"assets":[{"name":"readme.txt","browser_download_url":"https://example.invalid/readme.txt","digest":"sha256:abc","size":3},{"name":"Palingenesis-win64-v0.1.0-preview.2.zip","browser_download_url":"https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.2/Palingenesis-win64-v0.1.0-preview.2.zip","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":1234}]}]"#;
+        let outcome = select_release(json, UpdateChannel::Preview).unwrap();
+        let CheckOutcome::Newer(rel) = outcome else { panic!("expected Newer") };
+        assert_eq!(rel.asset_name.as_deref(), Some("Palingenesis-win64-v0.1.0-preview.2.zip"));
+        assert_eq!(rel.asset_size, Some(1234));
+        assert_eq!(rel.asset_digest.as_deref().map(|s| s.len()), Some(64));
+        assert!(rel.asset_url.as_deref().unwrap().starts_with("https://github.com/RainTinged/Palingenesis/releases/download/"));
+    }
+
+    #[test]
+    #[ignore = "需要网络下载 30MB 的正式发布资产"]
+    fn live_download_published_zip_verifies_sha256() {
+        let json = fetch_releases_json().expect("GitHub API 可访问");
+        let out = select_release(&json, UpdateChannel::Preview).expect("解析 Release");
+        let rel = match out { CheckOutcome::UpToDate(r) | CheckOutcome::Newer(r) => r, _ => panic!("no Release") };
+        assert!(rel.asset_url.is_some() && rel.asset_digest.is_some());
+        let path = download_and_verify(&rel).expect("下载并校验成功");
+        let meta = std::fs::metadata(&path).expect("下载的文件存在");
+        assert_eq!(Some(meta.len()), rel.asset_size);
+        std::fs::remove_file(&path).ok();
+    }
     #[test]
     #[ignore = "需要网络访问 GitHub API"]
     fn live_github_releases_check_sees_current_release() {
