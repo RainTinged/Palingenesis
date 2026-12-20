@@ -8,8 +8,13 @@ use super::*;
 /// 设置行底板：卡片 + 标题；返回说明文字的顶边 y。
 fn set_row(c: &Canvas, t: &Theme, y: i32, w: i32, row_h: i32, pad: i32, title: &str) -> i32 {
     c.sprite(SpriteId::Card, &rc(0, y, w, row_h));
-    c.text(pad, y + pxv(t, 10), title, t.ink, t.font_body, W_STRONG);
-    y + pxv(t, 10) + c.measure(title, t.font_body, W_STRONG).cy + pxv(t, 2)
+    // 以「标题 + 副标题行盒」整块垂直居中，避免顶部留白明显大于底部。
+    let title_h = c.measure(title, t.font_body, W_STRONG).cy;
+    let title_gap = pxv(t, 2);
+    let sub_h = pxv(t, 20);
+    let top = ((row_h - title_h - title_gap - sub_h) / 2).max(0);
+    c.text(pad, y + top, title, t.ink, t.font_body, W_STRONG);
+    y + top + title_h + title_gap
 }
 
 /// 设置行说明：单行省略；给右侧控件留位后剩余过窄则不画。
