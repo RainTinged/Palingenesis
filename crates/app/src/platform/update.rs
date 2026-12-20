@@ -1,5 +1,5 @@
-//! 更新检查（步骤 1）：只读 GitHub Releases，按通道比较版本并提示结果；
-//! 不下载、不安装。
+//! 软件更新：GitHub Releases 检查 → 按通道选版 → 下载 zip + SHA-256 校验 →
+//! staging 解压 → `--apply-update` 助手等旧进程退出后替换并保留用户文件，失败回滚。
 
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,12 @@ const RELEASES_PAGE: &str = "https://github.com/RainTinged/Palingenesis/releases
 const HTTP_STATUS_MARKER: &str = "\n__PALINGENESIS_HTTP__:";
 static CHECKING: AtomicBool = AtomicBool::new(false);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// 下载中「取消下载」按钮调用。
+pub(crate) fn cancel_update_download() {
+    DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
+}
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +88,7 @@ pub(crate) enum CheckOutcome {
     Newer(ReleaseInfo),
     UpToDate(ReleaseInfo),
     NoRelease,
-    Downloading(ReleaseInfo),
+    Downloading { release: ReleaseInfo, downloaded: u64, total: u64, speed: u64 },
     DownloadReady { release: ReleaseInfo, zip_path: String },
 }
 
@@ -411,7 +417,10 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
 
 
 /// 第 2 步：下载更新 zip，并校验 GitHub API 提供的 SHA-256。
-fn download_and_verify(rel: &ReleaseInfo) -> Result<String, String> {
+fn download_and_verify(
+    rel: &ReleaseInfo,
+    mut progress: impl FnMut(u64, u64, u64),
+) -> Result<String, String> {
     let url = rel
         .asset_url
         .as_deref()
@@ -448,7 +457,7 @@ fn download_and_verify(rel: &ReleaseInfo) -> Result<String, String> {
     let _ = std::fs::remove_file(&part);
     let mut cmd = std::process::Command::new(&curl);
     palingenesis_core::hide_console(&mut cmd);
-    let out = cmd
+    let mut child = cmd
         .args([
             "--silent",
             "--show-error",
@@ -468,16 +477,43 @@ fn download_and_verify(rel: &ReleaseInfo) -> Result<String, String> {
         .arg("--write-out")
         .arg("%{http_code}")
         .arg(url)
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("无法启动更新包下载：{e}"))?;
-    let status = String::from_utf8_lossy(&out.stdout).trim().parse::<u16>().unwrap_or(0);
-    if !out.status.success() {
-        let _ = std::fs::remove_file(&part);
-        return Err(curl_error_text(out.status.code()));
-    }
-    if status != 200 {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("下载更新包失败（HTTP {status}）。"));
+    let total = rel.asset_size.unwrap_or(0);
+    let started = std::time::Instant::now();
+    let mut last_at = started;
+    let mut last_bytes = 0u64;
+    loop {
+        if DOWNLOAD_CANCEL.swap(false, Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&part);
+            return Err("已取消下载更新包，当前版本未改动。".to_string());
+        }
+        let now = std::time::Instant::now();
+        let bytes = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        let dt = now.duration_since(last_at).as_secs_f32();
+        if dt >= 0.15 {
+            let speed = ((bytes.saturating_sub(last_bytes) as f32) / dt) as u64;
+            last_at = now;
+            last_bytes = bytes;
+            progress(bytes, total, speed);
+        }
+        if let Some(status) = child.try_wait().map_err(|e| format!("等待更新下载失败：{e}"))? {
+            let output = child.wait_with_output().map_err(|e| format!("读取更新下载结果失败：{e}"))?;
+            let http = String::from_utf8_lossy(&output.stdout).trim().parse::<u16>().unwrap_or(0);
+            if !status.success() {
+                let _ = std::fs::remove_file(&part);
+                return Err(curl_error_text(status.code()));
+            }
+            if http != 200 {
+                let _ = std::fs::remove_file(&part);
+                return Err(format!("下载更新包失败（HTTP {http}）。"));
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     if let Some(want) = rel.asset_size {
         let got = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
@@ -486,6 +522,7 @@ fn download_and_verify(rel: &ReleaseInfo) -> Result<String, String> {
             return Err(format!("更新包大小不匹配：期望 {want} 字节，实际 {got} 字节。"));
         }
     }
+    progress(total, total, 0);
     let got = palingenesis_core::images::sha256_file(&part.to_string_lossy(), None)
         .map_err(|e| format!("无法校验更新包 SHA-256：{e}"))?;
     if !got.eq_ignore_ascii_case(expected) {
@@ -502,11 +539,29 @@ pub(super) fn start_update_download(hwnd: HWND, channel: UpdateChannel, rel: Rel
     if DOWNLOADING.swap(true, Ordering::SeqCst) {
         return false;
     }
+    DOWNLOAD_CANCEL.store(false, Ordering::SeqCst);
     let owner = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let result = download_and_verify(&rel);
+        let reporter = |downloaded: u64, total: u64, speed: u64| {
+            let notice = UpdateNotice {
+                channel,
+                outcome: Ok(CheckOutcome::Downloading {
+                    release: rel.clone(),
+                    downloaded,
+                    total,
+                    speed,
+                }),
+            };
+            let ptr = Box::into_raw(Box::new(notice));
+            let hwnd = HWND(owner as *mut _);
+            let posted = unsafe { PostMessageW(hwnd, WM_APP_UPDATE_DONE, WPARAM(0), LPARAM(ptr as isize)) };
+            if posted.is_err() {
+                unsafe { drop(Box::from_raw(ptr)); }
+            }
+        };
+        let result = download_and_verify(&rel, reporter);
         let outcome = match result {
-            Ok(path) => ok_download_ready(rel, path),
+            Ok(path) => Ok(CheckOutcome::DownloadReady { release: rel, zip_path: path }),
             Err(e) => Err(e),
         };
         DOWNLOADING.store(false, Ordering::SeqCst);
@@ -521,9 +576,206 @@ pub(super) fn start_update_download(hwnd: HWND, channel: UpdateChannel, rel: Rel
     true
 }
 
-fn ok_download_ready(release: ReleaseInfo, zip_path: String) -> Result<CheckOutcome, String> {
-    Ok(CheckOutcome::DownloadReady { release, zip_path })
+// ---------------------------------------------------------------- 第 3 步：安装助手
+
+fn install_dir() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("找不到当前程序路径：{e}"))?;
+    exe.parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "当前程序没有安装目录".to_string())
 }
+
+fn extract_update_zip(zip: &std::path::Path, stage: &std::path::Path) -> Result<(), String> {
+    let ps = palingenesis_core::system32("WindowsPowerShell\\v1.0\\powershell.exe");
+    if !std::path::Path::new(&ps).is_file() {
+        return Err("找不到 Windows PowerShell，无法解压更新包。".to_string());
+    }
+    let mut c = std::process::Command::new(&ps);
+    palingenesis_core::hide_console(&mut c);
+    let out = c
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "Expand-Archive -LiteralPath $env:PAL_UPDATE_ZIP -DestinationPath $env:PAL_UPDATE_STAGE -Force",
+        ])
+        .env("PAL_UPDATE_ZIP", zip)
+        .env("PAL_UPDATE_STAGE", stage)
+        .output()
+        .map_err(|e| format!("无法启动解压程序：{e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("解压更新包失败：{}", err.trim()));
+    }
+    Ok(())
+}
+
+/// 用户点「立即更新」：解压到 staging，并启动 staging 中的新 exe 作为更新助手。
+/// 调用方确认后只需 PostMessage(WM_CLOSE) 让当前进程退出。
+pub(super) fn prepare_install_update(notice: &UpdateNotice) -> Result<(), String> {
+    let (release, zip_path) = match &notice.outcome {
+        Ok(CheckOutcome::DownloadReady { release, zip_path }) => (release, zip_path),
+        _ => return Err("当前没有已下载并通过校验的更新包。".to_string()),
+    };
+    let zip = std::path::Path::new(zip_path);
+    if !zip.is_file() {
+        return Err("更新包已被删除或移动，请重新检查更新并下载。".to_string());
+    }
+    let dest = install_dir()?;
+    let tag = release
+        .tag
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect::<String>();
+    let stage = std::env::temp_dir()
+        .join("Palingenesis")
+        .join("update")
+        .join(tag)
+        .join(format!("install-{}", std::process::id()));
+    if stage.exists() {
+        std::fs::remove_dir_all(&stage).map_err(|e| format!("清理旧更新暂存目录失败：{e}"))?;
+    }
+    std::fs::create_dir_all(&stage).map_err(|e| format!("创建更新暂存目录失败：{e}"))?;
+    extract_update_zip(zip, &stage)?;
+    let dirs: Vec<_> = std::fs::read_dir(&stage)
+        .map_err(|e| format!("读取更新暂存目录失败：{e}"))?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .collect();
+    if dirs.len() != 1 {
+        return Err("更新包目录结构不符合预期（应只有一个顶层文件夹）。".to_string());
+    }
+    let pkg_root = dirs[0].path();
+    let new_exe = pkg_root.join("palingenesis.exe");
+    if !new_exe.is_file() {
+        return Err("更新包里找不到 palingenesis.exe。".to_string());
+    }
+    let mut cmd = std::process::Command::new(&new_exe);
+    cmd.arg("--apply-update")
+        .arg(std::process::id().to_string())
+        .arg(&dest)
+        .arg(&pkg_root)
+        .current_dir(&pkg_root);
+    cmd.spawn().map_err(|e| format!("启动更新助手失败：{e}"))?;
+    Ok(())
+}
+
+fn update_log_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("Palingenesis").join("update-apply.log")
+}
+
+fn update_log(line: &str) {
+    use std::io::Write;
+    let p = update_log_path();
+    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn wait_old_exit(exe: &std::path::Path) -> bool {
+    for _ in 0..300 {
+        if std::fs::OpenOptions::new().write(true).open(exe).is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    false
+}
+
+fn restore_overlay(backup: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    if backup.is_dir() {
+        copy_overlay(backup, dest, std::path::Path::new(""))?;
+    }
+    Ok(())
+}
+
+fn backup_overlay(src: &std::path::Path, dst: &std::path::Path, backup: &std::path::Path, rel: &std::path::Path) -> Result<(), String> {
+    for e in std::fs::read_dir(src).map_err(|e| format!("读更新包目录失败：{e}"))? {
+        let e = e.map_err(|e| format!("读更新包目录项失败：{e}"))?;
+        let r = rel.join(e.file_name());
+        if r == std::path::Path::new("Drivers").join("User") { continue; }
+        let p = e.path();
+        if p.is_dir() {
+            backup_overlay(&p, dst, backup, &r)?;
+        } else {
+            let target = dst.join(&r);
+            if target.is_file() {
+                let b = backup.join(&r);
+                if let Some(d) = b.parent() { let _ = std::fs::create_dir_all(d); }
+                std::fs::copy(&target, &b).map_err(|e| format!("备份旧文件 {} 失败：{e}", target.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_overlay(src: &std::path::Path, dst: &std::path::Path, rel: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("创建目录 {} 失败：{e}", dst.display()))?;
+    for e in std::fs::read_dir(src).map_err(|e| format!("读目录 {} 失败：{e}", src.display()))? {
+        let e = e.map_err(|e| format!("读目录项失败：{e}"))?;
+        let r = rel.join(e.file_name());
+        if r == std::path::Path::new("Drivers").join("User") { continue; }
+        let p = e.path();
+        let to = dst.join(e.file_name());
+        if p.is_dir() {
+            copy_overlay(&p, &to, &r)?;
+        } else {
+            std::fs::copy(&p, &to).map_err(|e| format!("复制 {} 失败：{e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_update_files(pid: u32, dest: &std::path::Path, pkg: &std::path::Path) -> Result<(), String> {
+    let exe = dest.join("palingenesis.exe");
+    if !exe.is_file() { return Err("安装目录里找不到旧版 palingenesis.exe".to_string()); }
+    if !wait_old_exit(&exe) { return Err("等待旧版程序退出超时，已放弃更新。".to_string()); }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let backup = std::env::temp_dir().join("Palingenesis").join("update").join(format!("backup-{pid}"));
+    if backup.exists() { let _ = std::fs::remove_dir_all(&backup); }
+    let result: Result<(), String> = (|| {
+        backup_overlay(pkg, dest, &backup, std::path::Path::new(""))?;
+        update_log("backup ok; copying new files...");
+        copy_overlay(pkg, dest, std::path::Path::new(""))?;
+        update_log("copy ok");
+        let mut c = std::process::Command::new(&exe);
+        c.current_dir(dest);
+        c.spawn().map_err(|e| format!("启动新版程序失败：{e}"))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => { let _ = std::fs::remove_dir_all(&backup); update_log("update success"); Ok(()) }
+        Err(e) => {
+            update_log(&format!("update failed: {e}"));
+            let _ = restore_overlay(&backup, dest);
+            let _ = std::process::Command::new(&exe).current_dir(dest).spawn();
+            Err(e)
+        }
+    }
+}
+
+/// `palingenesis.exe --apply-update <old-pid> <install-dir> <package-root>`
+/// 由旧进程启动的新版 exe 执行：等旧进程退出 → 备份 → 覆盖程序文件 → 启动新版。
+pub(crate) fn apply_update_from_args() -> i32 {
+    let args: Vec<String> = std::env::args().collect();
+    let (Some(pid), Some(dest), Some(pkg)) = (
+        args.get(2).and_then(|s| s.parse::<u32>().ok()),
+        args.get(3).map(std::path::PathBuf::from),
+        args.get(4).map(std::path::PathBuf::from),
+    ) else {
+        update_log("bad apply-update arguments");
+        return 2;
+    };
+    update_log(&format!("apply-update start pid={pid} dest={} pkg={}", dest.display(), pkg.display()));
+    match apply_update_files(pid, &dest, &pkg) {
+        Ok(()) => 0,
+        Err(e) => { update_log(&format!("apply-update error: {e}")); 1 }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,11 +870,59 @@ mod tests {
     }
 
     #[test]
+    fn overlay_copy_replaces_program_files_but_keeps_user_drivers_and_can_rollback() {
+        let base = std::env::temp_dir().join(format!("pal-update-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pkg = base.join("pkg");
+        let dest = base.join("dest");
+        let backup = base.join("backup");
+        std::fs::create_dir_all(pkg.join("Tools")).unwrap();
+        std::fs::create_dir_all(pkg.join("Drivers").join("User")).unwrap();
+        std::fs::create_dir_all(dest.join("Tools")).unwrap();
+        std::fs::create_dir_all(dest.join("Drivers").join("User")).unwrap();
+        std::fs::write(pkg.join("palingenesis.exe"), b"new").unwrap();
+        std::fs::write(pkg.join("Tools").join("t.txt"), b"new-tool").unwrap();
+        std::fs::write(pkg.join("Drivers").join("User").join("mine.inf"), b"new-user").unwrap();
+        std::fs::write(dest.join("palingenesis.exe"), b"old").unwrap();
+        std::fs::write(dest.join("Tools").join("t.txt"), b"old-tool").unwrap();
+        std::fs::write(dest.join("Drivers").join("User").join("mine.inf"), b"my-own").unwrap();
+        backup_overlay(&pkg, &dest, &backup, std::path::Path::new("")).unwrap();
+        copy_overlay(&pkg, &dest, std::path::Path::new("")).unwrap();
+        assert_eq!(std::fs::read(dest.join("palingenesis.exe")).unwrap(), b"new");
+        assert_eq!(std::fs::read(dest.join("Tools").join("t.txt")).unwrap(), b"new-tool");
+        assert_eq!(std::fs::read(dest.join("Drivers").join("User").join("mine.inf")).unwrap(), b"my-own");
+        assert_eq!(std::fs::read(backup.join("palingenesis.exe")).unwrap(), b"old");
+        restore_overlay(&backup, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("palingenesis.exe")).unwrap(), b"old");
+        assert_eq!(std::fs::read(dest.join("Tools").join("t.txt")).unwrap(), b"old-tool");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_update_files_rolls_back_when_new_exe_cannot_start() {
+        let base = std::env::temp_dir().join(format!("pal-update-rollback-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pkg = base.join("pkg");
+        let dest = base.join("dest");
+        std::fs::create_dir_all(pkg.join("Tools")).unwrap();
+        std::fs::create_dir_all(dest.join("Tools")).unwrap();
+        std::fs::write(pkg.join("palingenesis.exe"), b"not-a-pe").unwrap();
+        std::fs::write(dest.join("palingenesis.exe"), b"old-not-a-pe").unwrap();
+        std::fs::write(pkg.join("Tools").join("t.txt"), b"new-tool").unwrap();
+        std::fs::write(dest.join("Tools").join("t.txt"), b"old-tool").unwrap();
+        let r = apply_update_files(999_999, &dest, &pkg);
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(dest.join("palingenesis.exe")).unwrap(), b"old-not-a-pe");
+        assert_eq!(std::fs::read(dest.join("Tools").join("t.txt")).unwrap(), b"old-tool");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn release_asset_is_selected_from_assets_array() {
-        let json = r#"[{"tag_name":"v0.1.0-preview.2","name":"Preview 2","body":"notes","prerelease":true,"draft":false,"assets":[{"name":"readme.txt","browser_download_url":"https://example.invalid/readme.txt","digest":"sha256:abc","size":3},{"name":"Palingenesis-win64-v0.1.0-preview.2.zip","browser_download_url":"https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.2/Palingenesis-win64-v0.1.0-preview.2.zip","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":1234}]}]"#;
+        let json = r#"[{"tag_name":"v0.1.0-preview.99","name":"Preview 2","body":"notes","prerelease":true,"draft":false,"assets":[{"name":"readme.txt","browser_download_url":"https://example.invalid/readme.txt","digest":"sha256:abc","size":3},{"name":"Palingenesis-win64-v0.1.0-preview.99.zip","browser_download_url":"https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":1234}]}]"#;
         let outcome = select_release(json, UpdateChannel::Preview).unwrap();
         let CheckOutcome::Newer(rel) = outcome else { panic!("expected Newer") };
-        assert_eq!(rel.asset_name.as_deref(), Some("Palingenesis-win64-v0.1.0-preview.2.zip"));
+        assert_eq!(rel.asset_name.as_deref(), Some("Palingenesis-win64-v0.1.0-preview.99.zip"));
         assert_eq!(rel.asset_size, Some(1234));
         assert_eq!(rel.asset_digest.as_deref().map(|s| s.len()), Some(64));
         assert!(rel.asset_url.as_deref().unwrap().starts_with("https://github.com/RainTinged/Palingenesis/releases/download/"));
@@ -635,7 +935,7 @@ mod tests {
         let out = select_release(&json, UpdateChannel::Preview).expect("解析 Release");
         let rel = match out { CheckOutcome::UpToDate(r) | CheckOutcome::Newer(r) => r, _ => panic!("no Release") };
         assert!(rel.asset_url.is_some() && rel.asset_digest.is_some());
-        let path = download_and_verify(&rel).expect("下载并校验成功");
+        let path = download_and_verify(&rel, |_, _, _| {}).expect("下载并校验成功");
         let meta = std::fs::metadata(&path).expect("下载的文件存在");
         assert_eq!(Some(meta.len()), rel.asset_size);
         std::fs::remove_file(&path).ok();

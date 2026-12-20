@@ -138,6 +138,10 @@ pub enum Action {
     UpdateDialogOpen,
     /// 更新检查弹窗：下载并校验更新包。
     UpdateDialogDownload,
+    /// 下载校验通过后：解压、退出旧版并由助手替换安装。
+    UpdateDialogInstall,
+    /// 下载更新包中：取消下载。
+    UpdateDialogCancelDownload,
     /// 把设置页各项恢复为默认值（不动下载队列与已下好的文件）。
     ResetSettings,
     ConfirmMove,
@@ -287,6 +291,8 @@ impl Action {
                 | Action::CheckUpdate
                 | Action::UpdateDialogOpen
                 | Action::UpdateDialogDownload
+                | Action::UpdateDialogInstall
+                | Action::UpdateDialogCancelDownload
                 | Action::Browse
                 | Action::PickSaveDir
                 | Action::PickScanDir

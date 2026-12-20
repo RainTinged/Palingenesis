@@ -149,15 +149,31 @@ pub(crate) unsafe fn update_notice_modal(
                 t.warn,
             )
         }
-        Ok(CheckOutcome::Downloading(rel)) => (
-            format!("正在下载更新 {}", rel.tag),
-            "正在下载更新包，完成后会自动校验 SHA-256。\n\n校验通过后会提示打开所在文件夹。".to_string(),
-            "正在下载…",
-            NoticeIcon::Info,
-            t.accent_soft,
-            t.accent_line,
-            t.accent,
-        ),
+        Ok(CheckOutcome::Downloading { release, downloaded, total, speed }) => {
+            let body = if *total > 0 {
+                let pct = (*downloaded as f64 / *total as f64 * 100.0).clamp(0.0, 100.0);
+                format!(
+                    "已下载 {} / {} · {pct:.0}%\n当前速度：{}/s",
+                    crate::format::bytes_text(*downloaded),
+                    crate::format::bytes_text(*total),
+                    crate::format::bytes_text(*speed),
+                )
+            } else {
+                format!(
+                    "已下载 {}\n正在下载更新包，完成后会自动校验 SHA-256。",
+                    crate::format::bytes_text(*downloaded),
+                )
+            };
+            (
+                format!("正在下载更新 {}", release.tag),
+                body,
+                "正在下载…",
+                NoticeIcon::Info,
+                t.accent_soft,
+                t.accent_line,
+                t.accent,
+            )
+        }
         Ok(CheckOutcome::DownloadReady { release, zip_path }) => {
             let file = std::path::Path::new(zip_path)
                 .file_name()
@@ -165,8 +181,8 @@ pub(crate) unsafe fn update_notice_modal(
                 .unwrap_or("Palingenesis-update.zip");
             (
                 "更新包已下载并校验通过".to_string(),
-                format!("版本：{}\n文件：{file}\nSHA-256 校验通过，尚未替换当前程序。", release.tag),
-                "打开所在文件夹",
+                format!("版本：{}\n文件：{file}\nSHA-256 校验通过。\n点击「立即更新」后将关闭程序并替换当前安装目录。", release.tag),
+                "立即更新",
                 NoticeIcon::Check,
                 t.ok_soft,
                 OK_LINE,
@@ -174,7 +190,10 @@ pub(crate) unsafe fn update_notice_modal(
             )
         }
         Err(err) => (
-            "检查更新失败".to_string(),
+            {
+                let op = ["更新包", "下载", "解压", "更新助手", "新版程序", "SHA-256"].iter().any(|k| err.contains(k));
+                if op { "更新未完成".to_string() } else { "检查更新失败".to_string() }
+            },
             format!("{err}\n\n请稍后重试，或打开 GitHub Releases 页面手动查看。"),
             "打开 Releases 页面",
             NoticeIcon::Cross,
@@ -184,15 +203,16 @@ pub(crate) unsafe fn update_notice_modal(
         ),
     };
 
-    let busy = matches!(&notice.outcome, Ok(CheckOutcome::Downloading(_)));
+    let busy = matches!(&notice.outcome, Ok(CheckOutcome::Downloading { .. }));
     let accept = match &notice.outcome {
         Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => "下载并校验更新",
-        Ok(CheckOutcome::Downloading(_)) => "正在下载…",
-        Ok(CheckOutcome::DownloadReady { .. }) => "打开所在文件夹",
+        Ok(CheckOutcome::Downloading { .. }) => "正在下载…",
+        Ok(CheckOutcome::DownloadReady { .. }) => "立即更新",
         _ => accept,
     };
     let primary_action = match &notice.outcome {
         Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => Action::UpdateDialogDownload,
+        Ok(CheckOutcome::DownloadReady { .. }) => Action::UpdateDialogInstall,
         _ => Action::UpdateDialogOpen,
     };
 
@@ -348,7 +368,11 @@ pub(crate) unsafe fn update_notice_modal(
     let primary_pad = px(18);
     let icon_gap = px(7);
     let arrow_sz = px(14);
-    let close_label = "关闭";
+    let (close_label, close_action) = if busy {
+        ("取消下载", Action::UpdateDialogCancelDownload)
+    } else {
+        ("关闭", Action::UpdateDialogClose)
+    };
     let close_w = c.measure(close_label, btn_size, W_STRONG).cx + ghost_pad * 2;
     let open_label_w = c.measure(accept, btn_size, W_STRONG).cx;
     let open_w = open_label_w + icon_gap + arrow_sz + primary_pad * 2;
@@ -368,7 +392,7 @@ pub(crate) unsafe fn update_notice_modal(
             enabled: true,
         },
     );
-    app.push(ElemKind::Act(Action::UpdateDialogClose), close, true, false);
+    app.push(ElemKind::Act(close_action), close, true, false);
 
     let id2 = app.elems.len();
     let hovered = app.hover == Some(id2);

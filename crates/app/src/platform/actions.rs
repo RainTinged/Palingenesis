@@ -247,7 +247,12 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                     {
                         app.update_dialog = Some(super::update::UpdateNotice {
                             channel,
-                            outcome: Ok(super::update::CheckOutcome::Downloading(rel.clone())),
+                            outcome: Ok(super::update::CheckOutcome::Downloading {
+                                release: rel.clone(),
+                                downloaded: 0,
+                                total: rel.asset_size.unwrap_or(0),
+                                speed: 0,
+                            }),
                         });
                         if !super::update::start_update_download(hwnd, channel, rel) {
                             app.update_dialog = Some(super::update::UpdateNotice {
@@ -258,6 +263,49 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                     }
                     other => {
                         app.update_dialog = Some(super::update::UpdateNotice { channel, outcome: other });
+                    }
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        Action::UpdateDialogCancelDownload => {
+            super::update::cancel_update_download();
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+        Action::UpdateDialogInstall => {
+            if let Some(notice) = app.update_dialog.take() {
+                if app.active_tasks().any() {
+                    MessageBoxW(
+                        hwnd,
+                        w!("当前有任务正在进行，请先等待任务完成后再更新。"),
+                        w!("Palingenesis"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    app.update_dialog = Some(notice);
+                    return;
+                }
+                let msg = "即将关闭程序并替换当前安装目录中的程序文件。\n\n用户数据（Drivers\\User、镜像、备份等）不会删除。\n更新失败会自动尝试回滚。\n\n确定继续吗？";
+                let wide: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+                let answer = MessageBoxW(
+                    hwnd,
+                    windows::core::PCWSTR(wide.as_ptr()),
+                    w!("Palingenesis"),
+                    MB_YESNO | MB_ICONWARNING,
+                );
+                if answer != IDYES {
+                    app.update_dialog = Some(notice);
+                    return;
+                }
+                match super::update::prepare_install_update(&notice) {
+                    Ok(()) => {
+                        app.update_dialog = None;
+                        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                    Err(e) => {
+                        app.update_dialog = Some(super::update::UpdateNotice {
+                            channel: notice.channel,
+                            outcome: Err(e),
+                        });
                     }
                 }
                 let _ = InvalidateRect(hwnd, None, false);

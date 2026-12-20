@@ -821,10 +821,18 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 // 更新结果弹窗是模态的：只允许 Esc 关闭，其他按键不落到后方页面。
                 if app.update_dialog.is_some() {
                     if key == VK_ESCAPE {
-                        app.update_dialog = None;
-                        app.focus = None;
-                        app.kbd = false;
-                        app.hover = None;
+                        let downloading = matches!(
+                            app.update_dialog.as_ref().map(|n| &n.outcome),
+                            Some(Ok(super::update::CheckOutcome::Downloading { .. }))
+                        );
+                        if downloading {
+                            super::update::cancel_update_download();
+                        } else {
+                            app.update_dialog = None;
+                            app.focus = None;
+                            app.kbd = false;
+                            app.hover = None;
+                        }
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                     return LRESULT(0);

@@ -91,6 +91,10 @@ fn main() {
     let dpi_aware_set = unsafe { set_dpi_awareness() };
 
     let args: Vec<String> = std::env::args().collect();
+    // 更新助手模式：新版 exe 在 staging 中启动，等待旧进程退出后完成替换。
+    if args.get(1).map(String::as_str) == Some("--apply-update") {
+        std::process::exit(platform::update::apply_update_from_args());
+    }
     // 真实环境由 MiniNT 检测决定；--pe / --pe-task 不再是绕过门禁的演示开关。
     let winpe = palingenesis_core::env::is_winpe();
     #[cfg(debug_assertions)]
