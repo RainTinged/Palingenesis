@@ -235,7 +235,9 @@ impl AppState {
         let (file, _) = peget_firpe()?;
         let current = format!("{}{}", palingenesis_core::images::pe_root(), file);
         let complete = |p: &std::path::Path| {
-            p.is_file() && !std::path::PathBuf::from(format!("{}.aria2", p.display())).exists()
+            p.is_file()
+                && !std::path::PathBuf::from(format!("{}.aria2", p.display())).exists()
+                && !std::path::PathBuf::from(format!("{}.curldl", p.display())).exists()
         };
         let cur = std::path::Path::new(&current);
         if complete(cur) {
@@ -270,6 +272,7 @@ impl AppState {
                 let root = palingenesis_core::images::pe_root();
                 let _ = std::fs::remove_file(format!("{root}{}", f.0));
                 let _ = std::fs::remove_file(format!("{root}{}.aria2", f.0));
+                let _ = std::fs::remove_file(format!("{root}{}.curldl", f.0));
             }
         }
         self.peget_begin_inner(skip_existing_reuse);

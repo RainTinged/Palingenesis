@@ -617,7 +617,8 @@ where
     let dir = Path::new(&job.dir);
     let dest = dir.join(name);
     let tmp = dir.join(format!("{name}.curldl"));
-    let _ = std::fs::remove_file(&tmp);
+    // 暂停/取消/网络中断后必须保留这个 curl 半成品；下一次回退用 --continue-at - 接着下。
+    // 只有「重新下载」或明确清理时才删。
     let total = curl_probe_total(&curl, &job.url, insecure).unwrap_or(0);
     let mut cmd = Command::new(&curl);
     crate::hide_console(&mut cmd);
@@ -638,6 +639,8 @@ where
         "2",
         "--retry-delay",
         "2",
+        "--continue-at",
+        "-",
     ])
     .arg("--output")
     .arg(&tmp)
@@ -675,7 +678,7 @@ where
             if let Some(p) = pid_out {
                 p.store(0, Ordering::SeqCst);
             }
-            let _ = std::fs::remove_file(&tmp);
+            // 保留 .curldl：点「继续」后用 --continue-at - 续传，不能重新下 1.1 GB。
             return Err(CANCELED.to_string());
         }
         if let Ok(Some(status)) = child.try_wait() {
@@ -683,8 +686,10 @@ where
                 p.store(0, Ordering::SeqCst);
             }
             let err = rx.recv_timeout(Duration::from_millis(300)).unwrap_or_default();
-            if status.success() && tmp.is_file() {
-                let got = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+            let got0 = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+            let already_full = total > 0 && got0 == total;
+            if (status.success() || already_full) && tmp.is_file() {
+                let got = got0;
                 if total > 0 && got != total {
                     let _ = std::fs::remove_file(&tmp);
                     return Err(format!("curl 下载大小不匹配：期望 {total}，实际 {got}"));
@@ -708,7 +713,11 @@ where
                 });
                 return Ok(());
             }
-            let _ = std::fs::remove_file(&tmp);
+            // 保留半成品（网络中断 / 用户取消可续传）。只有服务端不支持 Range 时删掉，
+            // 否则每次都从同一个不支持续传的半成品重试会永远失败。
+            if err.contains("(33)") || err.contains("doesn't support byte ranges") {
+                let _ = std::fs::remove_file(&tmp);
+            }
             return Err(if err.trim().is_empty() {
                 format!("curl 退出码 {}", status.code().unwrap_or(-1))
             } else {
@@ -890,12 +899,12 @@ pub fn control_path(dir: &str, name: &str) -> PathBuf {
     Path::new(dir).join(format!("{name}.aria2"))
 }
 
-/// 是否存在未完成的下载（`.aria2` 控制文件在）。
+/// 是否存在未完成的下载：aria2 的 `.aria2` 控制文件，或 curl 回退的 `.curldl` 半成品。
 ///
-/// 为真时，用同一个 URL + 同样的文件名再调 [`download`]，aria2 会从中断处续传，
+/// 为真时，用同一个 URL + 同样的文件名再调 [`download`]，aria2 或 curl 回退会从中断处续传，
 /// 不会从头下载。UI 可据此提示「继续上次下载 / 重新下载」。
 pub fn resumable(dir: &str, name: &str) -> bool {
-    control_path(dir, name).is_file()
+    control_path(dir, name).is_file() || Path::new(dir).join(format!("{name}.curldl")).is_file()
 }
 
 /// 目录所在卷的剩余空间（字节），拿不到为 `None`。下载前用它做空间检查。
@@ -963,7 +972,8 @@ pub fn dir_state(dir: impl AsRef<Path>) -> DirState {
 pub fn remove_download_files(path: impl AsRef<Path>) -> Result<(), String> {
     let target = path.as_ref();
     let control = PathBuf::from(format!("{}.aria2", target.display()));
-    for p in [target.to_path_buf(), control] {
+    let curl_part = PathBuf::from(format!("{}.curldl", target.display()));
+    for p in [target.to_path_buf(), control, curl_part] {
         match std::fs::remove_file(&p) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1110,15 +1120,30 @@ mod tests {
     }
 
     #[test]
+    fn curldl_partial_counts_as_resumable() {
+        let base = temp_case("curldl-resume");
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.to_string_lossy().to_string();
+        assert!(!resumable(&dir, "FirPE-V1.9.3.iso"));
+        let part = base.join("FirPE-V1.9.3.iso.curldl");
+        std::fs::write(&part, b"partial").unwrap();
+        assert!(resumable(&dir, "FirPE-V1.9.3.iso"), "curl 回退暂停留下的 .curldl 必须被视为可续传");
+        std::fs::remove_file(&part).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn remove_download_files_removes_target_and_control() {
         let base = temp_case("remove");
         std::fs::create_dir_all(&base).unwrap();
         let iso = base.join("win.iso");
         let ctl = base.join("win.iso.aria2");
+        let curl_part = base.join("win.iso.curldl");
         std::fs::write(&iso, b"partial").unwrap();
         std::fs::write(&ctl, b"control").unwrap();
+        std::fs::write(&curl_part, b"curl partial").unwrap();
         remove_download_files(&iso).unwrap();
-        assert!(!iso.exists() && !ctl.exists());
+        assert!(!iso.exists() && !ctl.exists() && !curl_part.exists());
         // 已经不存在时重复调用也视为成功。
         remove_download_files(&iso).unwrap();
         let _ = std::fs::remove_dir_all(&base);

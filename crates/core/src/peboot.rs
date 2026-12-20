@@ -83,7 +83,7 @@ pub fn probe(wim: &str) -> Result<Probe, String> {
 // 规则（与 UI 预演和 state.rs 对齐）：
 // - WIM：能打开，且 Boot Index > 0 指向的镜像必须是 x64；
 // - ISO：能挂载，内部至少有一个 x64、Boot Index > 0 的 WIM；
-// - 跳过：存在同名 `.aria2` 控制文件（未下载完）、损坏/打不开、03PE、x86；
+// - 跳过：存在同名 `.aria2` 控制文件或 `.curldl` 半成品（未下载完）、损坏/打不开、03PE、x86；
 // - 多候选全部逐项校验，由调用方决定「仅 1 个直接就绪 / 多个进入选择页」。
 
 /// 可用的 PE 候选类型。

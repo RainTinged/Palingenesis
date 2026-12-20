@@ -707,6 +707,7 @@ impl AppState {
             let p = std::path::Path::new(&r.dir).join(&r.name);
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(format!("{}.aria2", p.display()));
+            let _ = std::fs::remove_file(format!("{}.curldl", p.display()));
         }
     }
 
@@ -923,6 +924,7 @@ impl AppState {
             let p = std::path::Path::new(dir).join(v.file);
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(format!("{}.aria2", p.display()));
+            let _ = std::fs::remove_file(format!("{}.curldl", p.display()));
         }
     }
 

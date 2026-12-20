@@ -459,9 +459,12 @@ fn walk_stream(
             "swm" => SourceKind::Swm,
             _ => continue,
         };
-        // aria2 还在写（含暂停/中断）的文件：旁边有同名 `.aria2` 控制文件，不是可用镜像
-        let control = format!("{}.aria2", p.to_string_lossy());
-        if std::path::Path::new(&control).exists() {
+        // 下载还在写（含暂停/中断）的文件：旁边有同名 `.aria2` 控制文件或
+        // curl 回退的 `.curldl` 半成品，不是可用镜像。
+        let s = p.to_string_lossy();
+        if std::path::Path::new(&format!("{s}.aria2")).exists()
+            || std::path::Path::new(&format!("{s}.curldl")).exists()
+        {
             continue;
         }
         files.push((p.to_string_lossy().to_string(), kind));
