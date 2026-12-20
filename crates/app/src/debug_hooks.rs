@@ -182,7 +182,6 @@ pub fn qa_confirm_demo(s: &mut AppState) {
         name: Some(format!("Windows 11 {}", edition)),
         display_name: Some(disp.to_string()),
         edition: Some(edition.to_string()),
-        installation_type: None,
         arch: Some(9),
         version: Some("10.0.26300.9457".to_string()),
         created: Some("2026/09/14 02:47".to_string()),

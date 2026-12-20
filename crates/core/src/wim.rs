@@ -183,8 +183,6 @@ pub struct WimImage {
     pub display_name: Option<String>,
     /// XML `WINDOWS/EDITIONID`（如 Professional）
     pub edition: Option<String>,
-    /// XML `WINDOWS/INSTALLATIONTYPE`（Client / Server / WindowsPE …）
-    pub installation_type: Option<String>,
     /// XML `WINDOWS/ARCH`（0=x86 5=arm 9=x64 12=arm64 …），缺失为 None
     pub arch: Option<u32>,
     /// `MAJOR.MINOR.BUILD`（含 SPBUILD 时为四段，如 10.0.26300.9457）
@@ -193,28 +191,6 @@ pub struct WimImage {
     pub created: Option<String>,
     /// 该镜像未压缩总大小（XML `TOTALBYTES`）
     pub bytes: Option<u64>,
-}
-
-impl WimImage {
-    /// 是否是可安装的 Windows 映像（排除 Windows Setup Media / Windows PE / Windows Setup 等辅助映像）。
-    /// 旧格式缺少 INSTALLATIONTYPE 时按名字保守排除，不误伤正常安装映像。
-    pub fn is_install_image(&self) -> bool {
-        if let Some(t) = self.installation_type.as_deref().filter(|t| !t.trim().is_empty()) {
-            return t.eq_ignore_ascii_case("Client") || t.eq_ignore_ascii_case("Server");
-        }
-        if self.edition.as_deref().is_some_and(|e| e.eq_ignore_ascii_case("WindowsPE")) {
-            return false;
-        }
-        // Win7/8/8.1 等旧镜像常缺 INSTALLATIONTYPE：NAME 和 DISPLAYNAME 都检查，
-        // 任一出现辅助映像特征就排除，其它按正常安装映像保留。
-        let label = format!(
-            "{} {}",
-            self.name.as_deref().unwrap_or(""),
-            self.display_name.as_deref().unwrap_or("")
-        )
-        .to_ascii_lowercase();
-        !(label.contains("setup media") || label.contains("windows pe") || label.contains("windows setup"))
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -529,7 +505,6 @@ fn read_image(a: &Api, wim: WimStruct, index: i32) -> WimImage {
     im.name = get("NAME");
     im.display_name = get("DISPLAYNAME").or_else(|| im.name.clone());
     im.edition = get("WINDOWS/EDITIONID");
-    im.installation_type = get("WINDOWS/INSTALLATIONTYPE");
     im.arch = get("WINDOWS/ARCH").and_then(|s| s.parse().ok());
     im.bytes = get("TOTALBYTES").and_then(|s| s.parse().ok());
     im.created = creation_text(&get);

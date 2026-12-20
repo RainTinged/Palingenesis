@@ -139,10 +139,6 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                     .as_ref()
                     .map(|a| a.as_ref().clone())
                     .unwrap_or_default();
-                // 安装源列表不展示 Windows Setup Media / PE / Setup 等辅助映像。
-                for src in &mut incoming {
-                    palingenesis_core::images::retain_installable_images(src);
-                }
                 // 下载中 / 失败的半成品不算镜像（`.aria2` 已在扫描层过滤，这里兜底）
                 let mut pending: Vec<String> = Vec::new();
                 for t in app.dl_queue.iter().filter(|t| !t.done) {

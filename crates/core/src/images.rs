@@ -256,8 +256,8 @@ pub fn scan_stream(
 // 修改时间（纳秒）或大小没变就直接复用，跳过最贵的 ISO 挂载 / WIM 解析。
 
 /// 缓存格式版本；改 `ImageSource` 结构或缓存键语义就 +1，旧缓存自动作废。
-/// v4：增加 installation_type 并过滤 Setup/PE 辅助映像；旧缓存里的完整 7 项列表作废。
-const CACHE_V: u32 = 4;
+/// v5：取消 Setup/PE 辅助映像过滤，恢复按镜像原始 WIM 列表显示；旧筛选缓存作废。
+const CACHE_V: u32 = 5;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct CacheFile {
@@ -627,23 +627,6 @@ fn derive_os(s: &mut ImageSource) {
         s.os_family = Some(fam);
         s.build = Some(build);
         s.os_label = Some(release_label(fam, build));
-    }
-}
-
-/// 从安装源列表移除 Windows Setup Media / Windows PE / Windows Setup 等辅助映像，
-/// 只留下真正可安装的 Windows 版本，并重新推导系统标签。
-pub fn retain_installable_images(s: &mut ImageSource) {
-    if s.error.is_some() {
-        return;
-    }
-    s.images.retain(crate::wim::WimImage::is_install_image);
-    s.os_family = None;
-    s.build = None;
-    s.os_label = None;
-    if s.images.is_empty() {
-        s.error = Some("其中没有可安装的 Windows 版本（只有 Setup / PE 映像）".into());
-    } else {
-        derive_os(s);
     }
 }
 
@@ -1130,69 +1113,6 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         let _ = std::fs::remove_file(p);
-    }
-
-    #[test]
-    fn install_list_filters_setup_and_pe_images() {
-        use crate::wim::WimImage;
-        let mut src = super::ImageSource {
-            path: r"D:\ISO\19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_zh-cn.esd".into(),
-            file_name: "19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_zh-cn.esd".into(),
-            images: vec![
-                WimImage { index: 1, name: Some("Windows Setup Media".into()), ..Default::default() },
-                WimImage { index: 2, name: Some("Microsoft Windows PE (x64)".into()), edition: Some("WindowsPE".into()), installation_type: Some("WindowsPE".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
-                WimImage { index: 3, name: Some("Microsoft Windows Setup (x64)".into()), edition: Some("WindowsPE".into()), installation_type: Some("WindowsPE".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
-                WimImage { index: 4, name: Some("Windows 10 Home".into()), edition: Some("Core".into()), installation_type: Some("Client".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
-                WimImage { index: 7, name: Some("Windows 10 Pro".into()), edition: Some("Professional".into()), installation_type: Some("Client".into()), version: Some("10.0.19041.3803".into()), ..Default::default() },
-            ],
-            ..Default::default()
-        };
-        super::retain_installable_images(&mut src);
-        assert_eq!(src.images.iter().map(|i| i.index).collect::<Vec<_>>(), vec![4, 7]);
-        assert_eq!(src.os_label.as_deref(), Some("Win10 22H2 (19045)"));
-        assert_eq!(src.build, Some(19045));
-    }
-
-    #[test]
-    fn install_list_filters_helper_images_for_win7_to_win11() {
-        use crate::wim::WimImage;
-        // 覆盖 Win7/8/8.1 旧格式（缺 INSTALLATIONTYPE）与 Win10/11 新格式；
-        // 各代都只留下安装映像，辅助 Setup/PE 映像不能出现在版本列表。
-        let cases = [
-            (7, Some("6.1.7601"), vec!["Windows 7 Ultimate", "Windows 7 Home Premium"], vec!["Windows Setup", "Microsoft Windows PE (x64)"]),
-            (6, Some("6.2.9200"), vec!["Windows 8 Pro", "Windows 8"], vec!["Windows Setup Media", "Windows PE"]),
-            (6, Some("6.3.9600"), vec!["Windows 8.1 Pro", "Windows 8.1"], vec!["Windows Setup", "Microsoft Windows PE (x64)"]),
-            (10, Some("10.0.19045.3803"), vec!["Windows 10 Pro", "Windows 10 Home"], vec!["Windows Setup Media", "Microsoft Windows PE (x64)", "Microsoft Windows Setup (x64)"]),
-            (11, Some("10.0.26300.9457"), vec!["Windows 11 Pro", "Windows 11 Home"], vec!["Windows Setup Media", "Microsoft Windows PE (x64)", "Microsoft Windows Setup (x64)"]),
-        ];
-        for (major, version, good, bad) in cases {
-            let mut images: Vec<WimImage> = good
-                .iter()
-                .enumerate()
-                .map(|(i, name)| WimImage {
-                    index: i as u32 + 10,
-                    name: Some((*name).into()),
-                    version: version.map(str::to_string),
-                    ..Default::default() // 刻意不填 INSTALLATIONTYPE，模拟旧格式
-                })
-                .collect();
-            for (i, name) in bad.iter().enumerate() {
-                let is_pe = name.to_ascii_lowercase().contains("pe");
-                images.push(WimImage {
-                    index: i as u32 + 1,
-                    name: Some((*name).into()),
-                    edition: is_pe.then(|| "WindowsPE".into()),
-                    installation_type: Some(if is_pe { "WindowsPE".into() } else { "".into() }),
-                    version: version.map(str::to_string),
-                    ..Default::default()
-                });
-            }
-            let mut src = super::ImageSource { path: format!("test-win{major}.wim"), file_name: format!("test-win{major}.wim"), images, ..Default::default() };
-            super::retain_installable_images(&mut src);
-            let kept: Vec<_> = src.images.iter().map(|i| i.index).collect();
-            assert_eq!(kept.len(), 2, "Win{major} 应该只保留 2 个安装映像：{kept:?}");
-            assert_eq!(src.images[0].name.as_deref(), Some(good[0]));
-        }
     }
 
     #[test]
