@@ -261,11 +261,10 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             t.font_mini,
             W_BODY,
         );
-        y += row_h;
+        y += row_h + gap;
     }
 
-    // 恢复默认：只重置偏好，不动下载队列；和默认值一致时改为显示状态文字
-    y += t.sp4;
+    // 恢复默认设置：同样做成设置行卡片；只重置偏好，不动下载队列和已下载文件。
     {
         let def_dir = format!("{}\\ISO\\", app.exe_dir.trim_end_matches('\\'));
         let rb = app.reg_backup_dir.trim();
@@ -278,25 +277,39 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             || app.dd_sel[DD_SET_LANG as usize] != 0
             || app.dd_sel[DD_SET_LOG as usize] != 0
             || app.dd_sel[DD_SET_UPDATE as usize] != 1;
+        let title = "恢复默认设置";
+        let sub = "将偏好恢复为默认值，不会删除下载队列和已下载文件";
+        let sy = set_row(c, t, y, w, row_h, pad, title);
         if dirty {
-            let label = "恢复默认设置";
-            let sz = c.measure(label, t.font_caption, W_STRONG);
-            let id = app.elems.len();
-            let hov = app.hover == Some(id);
-            c.text(pad, y, label, if hov { t.ink } else { t.accent }, t.font_caption, W_STRONG);
-            app.push(
-                ElemKind::Act(Action::ResetSettings),
-                rc(pad - pxv(t, 6), y - pxv(t, 4), sz.cx + pxv(t, 12), sz.cy + pxv(t, 8)),
+            let bw = btn_w(c, t, "恢复默认设置", false);
+            set_sub(c, t, pad, sy, w - pad * 2 - bw - ctrl_gap, sub);
+            btn(
+                app,
+                c,
+                t,
+                right - bw,
+                y + pv,
+                "恢复默认设置",
+                BtnVariant::Ghost,
                 true,
-                true,
+                Action::ResetSettings,
+                false,
             );
-            y += sz.cy;
         } else {
-            let label = "当前均为默认值";
-            let sz = c.measure(label, t.font_mini, W_BODY);
-            c.text(pad, y, label, t.ink3, t.font_mini, W_BODY);
-            y += sz.cy;
+            let status = "当前均为默认值";
+            let sw = c.measure(status, t.font_mini, W_BODY).cx;
+            let sh = c.measure(status, t.font_mini, W_BODY).cy;
+            set_sub(c, t, pad, sy, w - pad * 2 - sw - ctrl_gap, sub);
+            c.text(
+                right - sw,
+                y + (row_h - sh) / 2,
+                status,
+                t.ink3,
+                t.font_mini,
+                W_BODY,
+            );
         }
+        y += row_h;
     }
 
     y + t.sp2
