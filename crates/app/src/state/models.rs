@@ -1068,6 +1068,11 @@ pub struct AppState {
 
     /// 第 3 步 PE 获取状态（CONTRACT §2）。
     pub peget: PeGetState,
+    /// 第 3 步失败页：PE 文件夹自上次扫描后的基线目录签名（0=尚未记录）。
+    pub(super) peget_dir_sig: u64,
+    /// 第 3 步失败页：观察到的新目录签名与连续命中次数（连续两次稳定才重扫）。
+    pub(super) peget_watch_sig: u64,
+    pub(super) peget_watch_hits: u8,
     /// 第 5 步：已撤销 PE 引导（pe_setup = None，累积日志保留，重启不进 PE）。
     pub pe_revoked: bool,
     /// 第 5 步：正在重启进入 PE。

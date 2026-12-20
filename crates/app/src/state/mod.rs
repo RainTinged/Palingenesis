@@ -197,31 +197,29 @@ fn peget_apply_scan(g: &mut PeGetState, scan: palingenesis_core::peboot::PeScan)
         .map(|(p, r)| format!("{}：{}", p.display(), r.reason()))
         .collect();
     let n = g.scan.len();
+    // 关键：扫描结果只作为失败页下的「可选本地 PE」，不能自动选定或 Ready。
+    // 否则下载失败后几帧内就会闪到「已就绪 → 自动进入确认」，用户看不到失败原因，
+    // 也没有机会选择是否使用 PE 文件夹里的镜像。必须由用户点选后才进入 Choose/Ready。
+    g.phase = PeGetPhase::Fail;
+    g.chosen = None;
+    g.source = PeSource::None;
+    g.auto_at = None;
+    g.choices.clear();
+    g.choice_sel = None;
     if n == 0 {
-        g.phase = PeGetPhase::Fail;
         if g.error.is_empty() {
             g.error = "下载失败：服务器暂时不可用".into();
             g.reason = "服务器暂时不可用".into();
         }
         g.logs.push("自动扫描软件 PE 目录：未找到可用 PE".into());
     } else if n == 1 {
-        let c = g.scan[0].clone();
-        g.logs
-            .push(format!("自动扫描软件 PE 目录：检测到 {}，校验通过", c.file_name));
-        g.chosen = Some(c);
-        g.source = PeSource::Folder;
-        g.phase = PeGetPhase::Ready;
-        g.pct = 100.0;
-        g.auto_at = Some(
-            std::time::Instant::now()
-                + std::time::Duration::from_secs(PEGET_COUNTDOWN_SECS as u64),
-        );
+        g.logs.push(format!(
+            "自动扫描软件 PE 目录：检测到 {}，等待用户选择",
+            g.scan[0].file_name
+        ));
     } else {
         g.logs
-            .push(format!("自动扫描软件 PE 目录：检测到 {n} 个可用 PE"));
-        g.choices = g.scan.clone();
-        g.choice_sel = None;
-        g.phase = PeGetPhase::Choose;
+            .push(format!("自动扫描软件 PE 目录：检测到 {n} 个可用 PE，等待用户选择"));
     }
 }
 
@@ -893,8 +891,8 @@ fn run_pe_setup(
                 job.store
             ));
             push_log(&format!("[ok] 采用 ramdisk 方案 → {guid} / {rd_text}"));
-            push_log(&format!("已把 {guid} 加到 displayorder 最前"));
-            push_log(&format!("bootsequence = {guid}（只启动一次）"));
+            push_log(&format!("Windows Boot Manager 一次性启动顺序 = {guid}"));
+            push_log("只写 bootsequence，不改持久 displayorder / 固件启动顺序");
             if let Ok(mut g) = shared.lock() {
                 // 先公开本次 GUID：后续若在写 task/收敛时被取消，撤销流程能清理它。
                 g.guid = guid.clone();
@@ -948,6 +946,64 @@ fn run_pe_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peget_scan_does_not_auto_select_or_ready() {
+        use palingenesis_core::peboot::{PeCandidate, PeKind, PeScan};
+        let c = PeCandidate {
+            path: std::path::PathBuf::from(r"D:\PE\FirPE-V1.9.2.iso"),
+            kind: PeKind::Iso,
+            file_name: "FirPE-V1.9.2.iso".into(),
+            size: 1_120_000_000,
+            images: 1,
+            boot_index: 1,
+            version: String::new(),
+            source_wim: None,
+        };
+        let mut g = PeGetState {
+            phase: PeGetPhase::Fail,
+            err_kind: PeGetErr::Server,
+            error: "下载失败：服务器暂时不可用".into(),
+            reason: "服务器暂时不可用".into(),
+            ..Default::default()
+        };
+        peget_apply_scan(
+            &mut g,
+            PeScan { candidates: vec![c.clone()], rejected: Vec::new() },
+        );
+        assert_eq!(g.phase, PeGetPhase::Fail, "扫描到本地 PE 也不能跳过失败页");
+        assert!(g.chosen.is_none(), "不能自动选用本地 PE");
+        assert!(g.auto_at.is_none(), "不能自动开始进入确认倒计时");
+        assert_eq!(g.scan.len(), 1);
+        assert!(!g.error.is_empty(), "失败原因必须保留给用户看");
+
+        let mut s = AppState::new(Ctx::Desktop);
+        s.peget = g;
+        let _ = s.do_action(Action::PeGetChoose);
+        assert_eq!(s.peget.phase, PeGetPhase::Choose, "用户点选后才进入选择页");
+        let _ = s.do_action(Action::PeGetChoicePick(0));
+        let _ = s.do_action(Action::PeGetUseChoice);
+        assert_eq!(s.peget.phase, PeGetPhase::Ready, "用户选用后才就绪");
+        assert!(s.peget.auto_at.is_some());
+    }
+
+    #[test]
+    fn peget_watch_debounces_directory_changes() {
+        let (mut base, mut watch, mut hits) = (0u64, 0u64, 0u8);
+        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 100));
+        assert_eq!(base, 100);
+        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 100));
+        // 复制开始：签名变化，下一次采样仍一致才返回 true。
+        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 200));
+        assert!(super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 200));
+        // 启动扫描后由 peget_start_scan 把 base 设为 200；期间再变化不重复触发。
+        base = 200;
+        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 200));
+        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 300));
+        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 400), "边复制边变不应触发");
+        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 500));
+        assert!(super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 500));
+    }
 
     #[test]
     fn live_memory_updates_only_when_available_changes() {

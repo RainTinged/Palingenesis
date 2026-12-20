@@ -557,16 +557,29 @@ fn pe_get_view(app: &AppState) -> PeGetView {
                 ],
             };
             if app.peget_has_detected() {
+                let names: Vec<String> = g.scan.iter().map(pe_display_name).collect();
+                let sub = if names.len() == 1 {
+                    format!("检测到 {}，可选用它继续", names[0])
+                } else {
+                    format!("检测到 {} 个可用 PE：{}", names.len(), names.join("、"))
+                };
                 v.extra = Some(PeExtra {
-                    title: "检测到文件夹中已有可用 PE".into(),
-                    sub: String::new(),
+                    title: "PE 文件夹里有可用的 PE".into(),
+                    sub,
                     badge: Some(("可用".into(), BadgeKind::Good)),
                     buttons: vec![peget_btn(
-                        "选择其他 PE…",
+                        if names.len() == 1 { "查看并选用…" } else { "选择 PE 文件夹中的 PE…" },
                         BtnVariant::Primary,
                         true,
                         Action::PeGetChoose,
                     )],
+                });
+            } else if g.scan_pending {
+                v.extra = Some(PeExtra {
+                    title: "正在检查 PE 文件夹…".into(),
+                    sub: "把 PE 镜像放进软件 PE 文件夹后会自动识别，不会自动选定。".into(),
+                    badge: None,
+                    buttons: Vec::new(),
                 });
             }
         }

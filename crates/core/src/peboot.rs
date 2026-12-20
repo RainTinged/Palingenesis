@@ -902,7 +902,11 @@ fn offline_cmdline(hive: &Path) -> Option<String> {
 /// ramdisk 选项对象只用自建 GUID 的 `/device` 私有对象（`{rd-guid}`）；
 /// 共享的 `{ramdiskoptions}` 属于整机其它 WIM/WinRE 引导项，计划里不创建、不修改、不删除。
 pub fn bcd_plan(wim_rel: &str, sdi_rel: &str, vol: char, uefi: bool) -> Vec<String> {
-    let fw = if uefi { "{fwbootmgr}" } else { "{bootmgr}" };
+    // UEFI 与 Legacy 的 Windows Boot Manager 都叫 {bootmgr}。{fwbootmgr} 是固件启动
+    // 管理器列表，只能放 {bootmgr} 这类启动管理器，不能把 osloader 项塞进去；
+    // 之前 UEFI 分支先写 {fwbootmgr} 会绕过 Windows Boot Manager 的一次性列表，
+    // 重启后启动管理器直接报 0xc000000e（找不到所需设备）。
+    let fw = "{bootmgr}";
     let loader = if uefi {
         "\\Windows\\System32\\boot\\winload.efi"
     } else {
@@ -924,13 +928,14 @@ pub fn bcd_plan(wim_rel: &str, sdi_rel: &str, vol: char, uefi: bool) -> Vec<Stri
         "bcdedit /set {guid} detecthal  Yes".to_string(),
         "bcdedit /set {guid} ems        No".to_string(),
         "bcdedit /set {guid} locale     zh-CN".to_string(),
-        format!("bcdedit /set {fw} displayorder {{guid}} /addfirst"),
-        format!("bcdedit /set {fw} bootsequence {{guid}}        :: 只启动一次，失败自动回正常系统"),
+        ":: 不写 displayorder：只在 Windows Boot Manager 的 bootsequence 里排一次，\n:: 下一次启动进 PE；PE 未成功或任务完成后自动回正常系统。".to_string(),
+        format!("bcdedit /set {fw} bootsequence {{guid}}"),
     ]
 }
 
 /// 桌面侧：创建独立 PE 引导项并设为一次性启动。返回 `{guid}`。
-/// 不碰 `displayorder` 以外的既有项；失败时尽量不留半成品。
+/// 只创建自己的 osloader / ramdisk 对象，并写 `{bootmgr}` 的一次性 bootsequence，
+/// 不改持久 displayorder 或固件启动顺序；失败时尽量不留半成品。
 pub fn install_entry(
     vol: char,
     uefi: bool,
@@ -1205,34 +1210,21 @@ fn install_body(
             return Err(format!("写 {k} 失败：{e}"));
         }
     }
-    // 写启动顺序：{fwbootmgr}（UEFI）/ {bootmgr}（Legacy）都试一遍，
-    // 元素不存在时用 /addfirst 让 bcdedit 自己建（实测裸 /set bootsequence 会报「找不到元素」）。
-    let order: [&str; 2] = if uefi {
-        ["{fwbootmgr}", "{bootmgr}"]
-    } else {
-        ["{bootmgr}", "{fwbootmgr}"]
-    };
-    let mut used = "";
-    for fw in order {
-        match set_boot_list(fw, "displayorder", &guid, log) {
-            Ok(()) => {
-                used = fw;
-                log(&format!("已把 {guid} 加到 {fw} displayorder 最前"));
-                break;
-            }
-            Err(e) => log(&format!("[!] {fw} displayorder 失败：{e}")),
-        }
-    }
-    if used.is_empty() {
-        return Err("写 displayorder 失败：{fwbootmgr} 与 {bootmgr} 都不接受".into());
-    }
-    // bootsequence 写不进去也不算致命：displayorder 已经把 PE 排在第一，
-    // 只是失去「只启动一次」的保险（PE 跑完会自己删掉条目）。
+    // 写启动顺序：UEFI 与 Legacy 都必须写 Windows Boot Manager 的 {bootmgr}。
+    // {fwbootmgr} 是固件 BootOrder（条目应是 {bootmgr} 等启动管理器），不能放 osloader；
+    // 写错后固件会直接拿 osloader 去当启动目标，开机即 0xc000000e。
+    // 而且不能把 PE 写进持久的 displayorder：只靠 bootsequence 排下一次；
+    // 否则 PE 启动失败/没跑完时，之后每次重启都会被再次排第一，回不到正常系统。
+    let used = "{bootmgr}";
     match set_boot_sequence(used, &guid, log) {
         Ok(()) => log(&format!("{used} bootsequence = {guid}（只启动一次）")),
-        Err(e) => log(&format!(
-            "[!] 写 bootsequence 失败：{e}（改为仅靠 displayorder 首次启动，PE 完成后会自删条目）"
-        )),
+        Err(e) => {
+            log(&format!("[!] 写 {used} bootsequence 失败：{e}"));
+            return Err(format!(
+                "写 {used} bootsequence 失败：{}",
+                e.lines().next().unwrap_or("未知错误")
+            ));
+        }
     }
     Ok(guid)
 }
@@ -1266,28 +1258,6 @@ fn set_boot_sequence(fw: &str, guid: &str, log: &mut dyn FnMut(&str)) -> Result<
     Err(first_err)
 }
 
-/// 往「列表型」BCD 元素里加一项：先 `/addfirst`（元素不存在会自动创建），失败再试普通写法。
-fn set_boot_list(fw: &str, element: &str, guid: &str, log: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let first = match run("bcdedit.exe", &["/set", fw, element, guid, "/addfirst"]) {
-        Ok(o) => {
-            log(&o);
-            return Ok(());
-        }
-        Err(e) => e,
-    };
-    log(&format!("[!] /addfirst 写 {element} 失败：{first}"));
-    match run("bcdedit.exe", &["/set", fw, element, guid]) {
-        Ok(o) => {
-            log(&o);
-            Ok(())
-        }
-        Err(e) => {
-            log(&format!("[!] 普通写法也失败：{e}"));
-            Err(first)
-        }
-    }
-}
-
 /// 自建 ramdisk 对象是否归本工具所有、可以安全删除：
 /// 只认 `{GUID}` 形态（`/create <guid> ... /device` 由本工具生成）；
 /// 共享的 `{ramdiskoptions}`（大小写不敏感）以及其它任何标识一律不删。
@@ -1310,9 +1280,15 @@ pub fn uninstall_entry(guid: &str, rd: &str, uefi: bool, log: &mut dyn FnMut(&st
         let _ = run("bcdedit.exe", &["/delete", rd, "/f"]).map(|o| log(&o));
     }
     let _ = uefi;
-    for fw in ["{fwbootmgr}", "{bootmgr}"] {
-        let _ = run("bcdedit.exe", &["/deletevalue", fw, "bootsequence"]).map(|o| log(&o));
-    }
+    // 只清 Windows Boot Manager 的一次性顺序；不再碰 {fwbootmgr} 的固件 BootOrder。
+    let _ = run("bcdedit.exe", &["/deletevalue", "{bootmgr}", "bootsequence"]).map(|o| log(&o));
+    // 旧版本曾把 osloader 误加进 {fwbootmgr} displayorder；升级后撤销时尝试移除，
+    // 仅按本次自建 GUID 移除一项，不动其它固件启动项。
+    let _ = run(
+        "bcdedit.exe",
+        &["/set", "{fwbootmgr}", "displayorder", guid, "/remove"],
+    )
+    .map(|o| log(&o));
 }
 
 /// 生成诊断用 task.json（B 段用：mode=diagnostic，只记录，不写盘）。
@@ -2251,6 +2227,11 @@ mod tests {
         }
         assert!(text.contains("winload.efi"));
         assert!(text.contains("bootsequence"));
+        // UEFI 的 osloader 必须由 Windows Boot Manager {bootmgr} 的一次性 bootsequence 加载；
+        // 不能写固件 {fwbootmgr}，也不能写持久 displayorder（否则失败后重启又回 PE）。
+        assert!(text.contains("bcdedit /set {bootmgr} bootsequence {guid}"));
+        assert!(!text.contains("{fwbootmgr}"));
+        assert!(!text.contains("displayorder {guid}"));
     }
 
     #[test]

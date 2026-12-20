@@ -1222,6 +1222,8 @@ impl AppState {
                         }
                     }
                 }
+                // 失败页：目录里放回 PE 后自动重扫候选（只在稳定后扫描，不自动选定）。
+                let _ = self.watch_peget_folder();
                 // 恒返回 true：让主循环重绘并 sync_timers 在不需要时关掉本表
                 let _ = synced;
                 true

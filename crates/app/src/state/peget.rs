@@ -123,6 +123,7 @@ impl AppState {
                 | PeGetPhase::Verifying
                 | PeGetPhase::LocalChecking
         ) || self.peget.scan_pending
+            || self.peget.phase == PeGetPhase::Fail
             || self.peget_busy.load(std::sync::atomic::Ordering::SeqCst)
             || self.peget_bg.is_some()
             || (self.peget.phase == PeGetPhase::Ready && self.peget.auto_at.is_some())
@@ -197,6 +198,9 @@ impl AppState {
     /// 进入第 3 步：清空状态 → 只读环境检查 → 通过后开始 FirPE 1.9.3 下载。
     pub fn peget_begin(&mut self) {
         self.peget_cancel_bg();
+        self.peget_dir_sig = 0;
+        self.peget_watch_sig = 0;
+        self.peget_watch_hits = 0;
         self.peget = PeGetState {
             phase: PeGetPhase::Checking,
             ..Default::default()
@@ -268,6 +272,12 @@ impl AppState {
     /// 失败后后台重新扫描 `<exe>\PE\`（PeGetChoose 在 scan 为空时用）。
     pub(super) fn peget_start_scan(&mut self) {
         self.peget_cancel_bg();
+        // 记录触发本次扫描时的目录签名；扫描结果出来后 watcher 以它为基线。
+        self.peget_dir_sig = palingenesis_core::images::dir_signature(
+            &palingenesis_core::images::pe_root(),
+        );
+        self.peget_watch_sig = 0;
+        self.peget_watch_hits = 0;
         self.peget.scan_pending = true;
         let shared = std::sync::Arc::new(std::sync::Mutex::new(self.peget.clone()));
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -291,6 +301,28 @@ impl AppState {
             done.store(true, std::sync::atomic::Ordering::SeqCst);
             busy.store(false, std::sync::atomic::Ordering::SeqCst);
         });
+    }
+
+    /// 第 3 步失败页常驻监测 `<exe>\PE\`：用户把 PE 复制回来后，目录签名连续两次
+    /// 一致（复制完成）就自动重扫并更新失败页下的候选，但不自动选定或进入下一步。
+    pub(super) fn watch_peget_folder(&mut self) -> bool {
+        if self.peget.phase != PeGetPhase::Fail
+            || self.peget.scan_pending
+            || self.peget_bg.is_some()
+        {
+            return false;
+        }
+        let sig = palingenesis_core::images::dir_signature(&palingenesis_core::images::pe_root());
+        if peget_watch_step(
+            &mut self.peget_dir_sig,
+            &mut self.peget_watch_sig,
+            &mut self.peget_watch_hits,
+            sig,
+        ) {
+            self.peget_start_scan();
+            return true;
+        }
+        false
     }
 
     /// 手选本地 PE 镜像结果（None / 空 = 用户取消，不改状态）。
@@ -365,4 +397,31 @@ impl AppState {
         });
     }
 
+}
+
+/// 目录签名稳定两次后才触发重扫：第一次只是把候选签名记下（复制可能还在进行）。
+pub(super) fn peget_watch_step(dir_sig: &mut u64, watch_sig: &mut u64, hits: &mut u8, sig: u64) -> bool {
+    if *dir_sig == 0 {
+        *dir_sig = sig;
+        *watch_sig = 0;
+        *hits = 0;
+        return false;
+    }
+    if sig == *dir_sig {
+        *watch_sig = 0;
+        *hits = 0;
+        return false;
+    }
+    if sig == *watch_sig {
+        *hits = hits.saturating_add(1);
+        if *hits >= 2 {
+            *watch_sig = 0;
+            *hits = 0;
+            return true;
+        }
+    } else {
+        *watch_sig = sig;
+        *hits = 1;
+    }
+    false
 }
