@@ -351,6 +351,9 @@ fn peget_download_worker(
             || e.contains("拒绝访问")
             || e.contains("只读")
             || e.contains("写入");
+        let is_cert = low.contains("ssl/tls handshake") || low.contains("certificate") || low.contains("ssl connect error")
+            || e.contains("证书") || e.contains("吊销") || e.contains("80092013") || e.contains("80090322")
+            || low.contains("wrong principal") || low.contains("schannel:");
         let is_net = low.contains("timeout")
             || low.contains("connect")
             || low.contains("resolve")
@@ -370,6 +373,14 @@ fn peget_download_worker(
                 "写入失败：软件 PE 文件夹被占用或只读",
                 "PE 文件夹被占用或只读",
                 &format!("写入失败：{e}"),
+            );
+        } else if is_cert {
+            peget_fail_with_scan(
+                &shared,
+                PeGetErr::Server,
+                "下载失败：下载源 HTTPS 证书校验失败",
+                "下载源 HTTPS 证书校验失败",
+                &format!("HTTPS 证书校验失败：{e}"),
             );
         } else if is_net {
             peget_fail_with_scan(

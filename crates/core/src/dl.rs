@@ -287,13 +287,22 @@ where
     });
 
     let mut outcome: Result<(), String> = Ok(());
+    let mut aria_error_hint = String::new();
     loop {
         if cancel.canceled() {
             outcome = Err(CANCELED.to_string());
             break;
         }
         match rx.recv_timeout(Duration::from_millis(POLL_MS)) {
-            Ok(Ok(line)) => on(&parse_progress(&line)),
+            Ok(Ok(line)) => {
+                if let Some(h) = aria_error_line(&line) {
+                    if !aria_error_hint.is_empty() {
+                        aria_error_hint.push(' ');
+                    }
+                    aria_error_hint.push_str(&h);
+                }
+                on(&parse_progress(&line));
+            }
             Ok(Err(e)) => {
                 outcome = Err(e);
                 break;
@@ -311,7 +320,250 @@ where
     if outcome.is_err() {
         let _ = reap_child(&mut child, pid_out);
     }
+    if !cancel.canceled() {
+        if let Some(summary) = aria_error_line_summary(&aria_error_hint) {
+            if let Err(ref mut e) = outcome {
+                if e.starts_with("aria2 退出码") {
+                    *e = format!("{e}：{summary}");
+                }
+            }
+        }
+        // Windows 上 aria2 的 Schannel 对「吊销服务器离线」会直接握手失败（80092013）。
+        // curl.exe 的 --ssl-no-revoke 仍做证书链/主机名校验，只是不联网查吊销；仅在
+        // 明确是吊销离线时才回退，其它证书错误（例如 80090322）绝不绕过。
+        if outcome.is_err() && is_revocation_offline(&aria_error_hint) {
+            if let Some(name) = job.name.as_deref().filter(|n| !n.is_empty()) {
+                match curl_fallback(job, name, cancel, pid_out, &mut on) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e == CANCELED => return Err(CANCELED.to_string()),
+                    Err(e) => {
+                        if let Err(ref mut orig) = outcome {
+                            orig.push_str(&format!("；curl 回退失败：{e}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
     outcome
+}
+
+/// 从 aria2 输出行里截取可能是错误诊断的内容（错误行、errorCode、TLS 握手/证书）。
+fn aria_error_line(line: &str) -> Option<String> {
+    let low = line.to_ascii_lowercase();
+    let hit = low.contains("[error]") || low.contains("errorcode=") || low.contains("handshake failure")
+        || low.contains("certificate") || line.contains("证书") || line.contains("吊销")
+        || line.contains("80092013") || line.contains("80090322");
+    if !hit {
+        return None;
+    }
+    let mut s = line.trim().to_string();
+    let max = 300usize;
+    if s.chars().count() > max {
+        s = s.chars().take(max).collect::<String>();
+        s.push('…');
+    }
+    Some(s)
+}
+
+fn aria_error_line_summary(hint: &str) -> Option<String> {
+    let h = hint.trim();
+    if h.is_empty() {
+        return None;
+    }
+    let mut s = h.chars().take(500).collect::<String>();
+    if h.chars().count() > 500 {
+        s.push('…');
+    }
+    Some(s)
+}
+
+fn is_revocation_offline(hint: &str) -> bool {
+    let low = hint.to_ascii_lowercase();
+    hint.contains("80092013")
+        || hint.contains("吊销")
+        || (low.contains("revocation") && low.contains("offline"))
+}
+
+/// 解析 HTTP `Content-Range: bytes 0-0/12345` 的总大小。
+fn parse_content_range_total(text: &str) -> Option<u64> {
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        if !k.trim().eq_ignore_ascii_case("content-range") {
+            continue;
+        }
+        let (_, total) = v.rsplit_once('/')?;
+        if let Ok(n) = total.trim().parse::<u64>() {
+            if n > 0 {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// 用 curl 的 Range 请求读取总长度（只取 1 字节）；失败返回 None，不影响下载本身。
+fn curl_probe_total(curl: &str, url: &str) -> Option<u64> {
+    let mut cmd = Command::new(curl);
+    crate::hide_console(&mut cmd);
+    let out = cmd
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--ssl-no-revoke",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "20",
+            "--range",
+            "0-0",
+            "--output",
+            "NUL",
+            "--dump-header",
+            "-",
+        ])
+        .arg(url)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_content_range_total(&crate::decode_console(&out.stdout))
+}
+
+/// aria2 因证书吊销检查离线失败后的安全回退：curl 仍校验证书链/主机名，
+/// 只用 `--ssl-no-revoke` 跳过在线吊销查询。下载到独立临时文件，成功后替换目标并清掉
+/// aria2 控制文件；取消/失败时清理临时文件，原 aria2 半成品保持可续传。
+fn curl_fallback<F>(
+    job: &Job,
+    name: &str,
+    cancel: &Cancel,
+    pid_out: Option<&std::sync::atomic::AtomicU32>,
+    on: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(&Progress),
+{
+    let curl = crate::system32("curl.exe");
+    if !Path::new(&curl).is_file() {
+        return Err("系统没有 curl.exe".to_string());
+    }
+    let dir = Path::new(&job.dir);
+    let dest = dir.join(name);
+    let tmp = dir.join(format!("{name}.curldl"));
+    let _ = std::fs::remove_file(&tmp);
+    let total = curl_probe_total(&curl, &job.url).unwrap_or(0);
+    let mut cmd = Command::new(&curl);
+    crate::hide_console(&mut cmd);
+    cmd.args([
+        "--silent",
+        "--show-error",
+        "--location",
+        "--fail",
+        "--proto",
+        "=https",
+        "--ssl-no-revoke",
+        "--connect-timeout",
+        "20",
+        "--retry",
+        "2",
+        "--retry-delay",
+        "2",
+    ])
+    .arg("--output")
+    .arg(&tmp)
+    .arg(&job.url)
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .stdin(Stdio::null());
+    if cancel.canceled() {
+        return Err(CANCELED.to_string());
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("启动 curl 失败：{e}"))?;
+    if let Some(p) = pid_out {
+        p.store(child.id(), Ordering::SeqCst);
+    }
+    let (tx, rx) = mpsc::channel::<String>();
+    if let Some(mut err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let mut all = Vec::new();
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                all.extend_from_slice(&buf[..n]);
+            }
+            let _ = tx.send(crate::decode_console(&all));
+        });
+    }
+    let mut last_len = 0u64;
+    let mut last_at = std::time::Instant::now();
+    loop {
+        if cancel.canceled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(p) = pid_out {
+                p.store(0, Ordering::SeqCst);
+            }
+            let _ = std::fs::remove_file(&tmp);
+            return Err(CANCELED.to_string());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            if let Some(p) = pid_out {
+                p.store(0, Ordering::SeqCst);
+            }
+            let err = rx.recv_timeout(Duration::from_millis(300)).unwrap_or_default();
+            if status.success() && tmp.is_file() {
+                let got = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+                if total > 0 && got != total {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(format!("curl 下载大小不匹配：期望 {total}，实际 {got}"));
+                }
+                let _ = std::fs::remove_file(&dest);
+                if let Err(e) = std::fs::rename(&tmp, &dest) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(format!("保存 curl 下载文件失败：{e}"));
+                }
+                let _ = std::fs::remove_file(format!("{}.aria2", dest.display()));
+                on(&Progress {
+                    percent: Some(100.0),
+                    done_bytes: Some(got),
+                    total_bytes: (total > 0).then_some(total),
+                    speed_bps: None,
+                    ..Default::default()
+                });
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(&tmp);
+            return Err(if err.trim().is_empty() {
+                format!("curl 退出码 {}", status.code().unwrap_or(-1))
+            } else {
+                err.trim().chars().take(400).collect::<String>()
+            });
+        }
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(last_at).as_secs_f32();
+        if dt >= 0.2 {
+            let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+            let speed = ((len.saturating_sub(last_len) as f32) / dt) as u64;
+            last_len = len;
+            last_at = now;
+            on(&Progress {
+                percent: (total > 0).then(|| (len as f64 / total as f64 * 100.0).min(100.0) as f32),
+                done_bytes: Some(len),
+                total_bytes: (total > 0).then_some(total),
+                speed_bps: Some(speed),
+                ..Default::default()
+            });
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// 轮询等待子进程退出；只有 try_wait 确认已退出后才清 PID。
@@ -515,6 +767,49 @@ pub fn remove_download_files(path: impl AsRef<Path>) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn revocation_fallback_is_narrow_and_content_range_parses() {
+        let hint = "Exception: [AbstractCommand.cc:351] errorCode=1 URI=https://pan.sysvp.cn/...\n-> [SocketCore.cc:1019] errorCode=1 SSL/TLS handshake failure: Error: 由于吊销服务器已脱机，吊销功能无法检查吊销。 (80092013)";
+        assert!(is_revocation_offline(hint));
+        assert!(aria_error_line(hint).is_some());
+        assert!(!is_revocation_offline("errorCode=1 SSL/TLS handshake failure: Error: 目标主要名称不正确。 (80090322)"));
+        assert_eq!(
+            parse_content_range_total("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1197846528\r\n"),
+            Some(1197846528)
+        );
+        assert_eq!(parse_content_range_total("content-length: 100"), None);
+    }
+
+    #[test]
+    #[ignore = "需要网络访问 pan.sysvp.cn"]
+    fn live_curl_fallback_replaces_target_and_removes_aria2_control() {
+        let dir = temp_case("curlfallback");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_string_lossy().to_string();
+        let url = "https://pan.sysvp.cn/";
+        let job = Job { url: url.to_string(), dir: dir_s, name: Some("index.html".into()), connections: 8, split: 8 };
+        let dest = dir.join("index.html");
+        std::fs::write(&dest, b"partial-from-aria2").unwrap();
+        std::fs::write(dir.join("index.html.aria2"), b"fake-control").unwrap();
+        let c = Cancel::new();
+        let mut events = 0usize;
+        curl_fallback(&job, "index.html", &c, None, &mut |_| { events += 1; }).unwrap();
+        let bytes = std::fs::read(&dest).unwrap();
+        assert!(bytes.len() > 100);
+        assert!(!dir.join("index.html.curldl").exists());
+        assert!(!dir.join("index.html.aria2").exists(), "成功后必须清掉 aria2 控制文件，否则仍被判为未完成");
+        let _ = events;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "需要网络访问 FirPE 下载源"]
+    fn live_curl_probe_reads_firpe_total_size() {
+        let curl = crate::system32("curl.exe");
+        let total = curl_probe_total(&curl, "https://pan.sysvp.cn/f/3vDTW/FirPE-V1.9.3.iso");
+        assert_eq!(total, Some(1197846528));
+    }
 
     fn temp_case(tag: &str) -> PathBuf {
         static N: AtomicU32 = AtomicU32::new(0);
