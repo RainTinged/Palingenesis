@@ -7,14 +7,15 @@ use super::*;
 pub(crate) unsafe fn install(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     app.ensure_part();
     let mut y = 0;
-    // 环境横幅
+    // 环境名（桌面环境 / WinPE）已经移到窗口标题栏末尾；横幅只描述接下来的动作，不再重复环境名。
     if app.ctx == Ctx::PeFresh {
         let r = rc(0, y, w, 0);
-        y += widgets::envbanner(c, t, &r, "全新安装 · 选镜像后直接部署，无需重启") + t.sp3;
+        y += widgets::envbanner(c, t, &r, "选镜像后直接部署，完成后重启进入新系统") + t.sp3;
     } else if app.ctx == Ctx::Desktop {
         let r = rc(0, y, w, 0);
-        y += widgets::envbanner(c, t, &r, "桌面环境 · 装当前系统盘会重启进独立 PE，自动完成部署") + t.sp3;
+        y += widgets::envbanner(c, t, &r, "装当前系统盘会重启进独立 PE，自动完成部署") + t.sp3;
     }
+    let step_no = install_step_no(app.ctx, app.step);
     let lede = match app.step {
         1 => {
             let (any, none_yet) = match &app.images {
@@ -22,34 +23,40 @@ pub(crate) unsafe fn install(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) 
                 Some(l) => (l.iter().any(|s| s.ok()), false),
             };
             if none_yet {
-                "第 1 步 · 正在扫描本机镜像…".to_string()
+                format!("第 {step_no} 步 · 正在扫描本机镜像…")
             } else if any {
-                "第 1 步 · 已识别到镜像，确认要装的版本后继续".to_string()
+                format!("第 {step_no} 步 · 已识别到镜像，确认要装的版本后继续")
             } else {
-                "第 1 步 · 选择一个系统镜像".to_string()
+                format!("第 {step_no} 步 · 选择一个系统镜像")
             }
         }
         2 => {
             if app.opt_format_partition {
-                "第 2 步 · 选择目标分区；只格式化选中的分区，其余原样保留".to_string()
+                format!("第 {step_no} 步 · 选择目标分区；只格式化选中的分区，其余原样保留")
             } else {
-                "第 2 步 · 选择目标分区；不格式化，原有文件保留".to_string()
+                format!("第 {step_no} 步 · 选择目标分区；不格式化，原有文件保留")
             }
         }
-        3 => "第 3 步 · 获取 PE 镜像".to_string(),
-        4 => "第 4 步 · 最后确认，以下操作不可逆".to_string(),
+        3 => format!("第 {step_no} 步 · 获取 PE 镜像"),
+        4 => format!("第 {step_no} 步 · 最后确认，以下操作不可逆"),
         _ => {
             if app.ctx == Ctx::PeFresh {
-                "第 5 步 · 正在安装系统，完成后重启进入新系统。".to_string()
+                format!("第 {step_no} 步 · 正在安装系统，完成后重启进入新系统。")
             } else if app.prepare_mode() {
-                "第 5 步 · 写入负载并注册一次性引导，重启后自动完成部署。".to_string()
+                format!("第 {step_no} 步 · 写入负载并注册一次性引导，重启后自动完成部署。")
             } else {
-                "第 5 步 · 当前版本只支持重装「当前系统」分区。".to_string()
+                format!("第 {step_no} 步 · 当前版本只支持重装「当前系统」分区。")
             }
         }
     };
     y = head(app, c, t, w, y, "系统安装", &lede);
-    y += widgets::step_indicator(c, t, 0, y, w, app.step);
+    if app.ctx == Ctx::PeFresh {
+        // 启动盘里已经运行在 WinPE 中：不显示“PE 获取”这一段，四步流程与编号对应。
+        let names = ["镜像", "目标", "确认", "部署"];
+        y += widgets::step_indicator_named(c, t, 0, y, w, &names, step_no);
+    } else {
+        y += widgets::step_indicator(c, t, 0, y, w, app.step);
+    }
     match app.step {
         1 => step1(app, c, t, w, y),
         2 => step2(app, c, t, w, y),
@@ -631,8 +638,7 @@ pub(crate) unsafe fn edition_list(
     c.sprite(SpriteId::Card, &rc(0, y0, w, l.h));
 
     let row_r = px(6);
-    let rd = px(16);
-    let tx = l.pad + px(10) + rd + px(10);
+    let tx = l.pad + px(10);
     let size_right = l.pad + l.content_w - px(10);
     // 「推荐」= EditionID 为 Professional（或名字带「专业版」）的第一个版本
     let rec = imgs.iter().position(|im| {
@@ -654,11 +660,12 @@ pub(crate) unsafe fn edition_list(
         let id = app.push(ElemKind::EdRow(i), rc(r.left, vt, r.right - r.left, vb - vt), true, true);
         let hovered = app.hover == Some(id);
         if selected {
-            c.round_rect(&r, t.accent_soft, t.accent, row_r);
+            // 和镜像下载页版本列表统一：浅蓝底 + 左侧 accent 竖条，不再叠外圈描边和单选圆点。
+            super::download::sel_pill(c, t, &r);
         } else if hovered {
-            c.round_rect(&r, t.accent_soft, t.accent_soft, row_r);
+            // 悬停只用更浅的中性底，避免与选中态同样重。
+            c.round_rect(&r, t.bg, t.bg, row_r);
         }
-        widgets::radio(c, t, l.pad + px(10), rt + (row_h - rd) / 2, selected);
         let base = center_baseline(c, t, rt, row_h, t.font_body, W_STRONG);
         let name = im
             .display_name

@@ -8,6 +8,7 @@
 //! - 许可：wimlib 为 LGPL-2.1-or-later，随包附 `vendor/wimlib/COPYING.LGPL.txt`。
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::PCWSTR;
@@ -323,19 +324,30 @@ pub fn extract_image_counted_parts<F>(
 where
     F: FnMut(f32, u64, u64),
 {
-    extract_image_impl(path, parts, index, target, total, Some(on))
+    extract_image_impl(path, parts, index, target, total, Some(on), None)
 }
 
-/// 不需要回调的解压入口：不向 wimlib 注册进度回调，wimlib 不会进入 trampoline，
-/// 因而不会为了空闭包反复调用 GetProcessIoCounters。需要进度的调用方请像部署流程一样
-/// 用独立监控线程轮询 [`process_write_bytes`] 并自行节流。
+/// 用于部署路径的解压入口：进度由调用方的独立监控线程采样（total=0，不调用
+/// GetProcessIoCounters）；但仍注册最小 progress 回调，仅用于检查 cancel 并在用户
+/// 取消部署时返回 WIMLIB_PROGRESS_STATUS_ABORT，让 wimlib 立即停止解压。
 pub fn extract_image_parts(
     path: &str,
     parts: &[String],
     index: u32,
     target: &str,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
-    extract_image_impl::<fn(f32, u64, u64)>(path, parts, index, target, 0, None)
+    fn no_progress(_: f32, _: u64, _: u64) {}
+    // total=0：progress 回调只用来检查 cancel（立即返回，不做进度采样）。
+    extract_image_impl(
+        path,
+        parts,
+        index,
+        target,
+        0,
+        Some(no_progress as fn(f32, u64, u64)),
+        Some(cancel),
+    )
 }
 
 fn extract_image_impl<F>(
@@ -345,6 +357,7 @@ fn extract_image_impl<F>(
     target: &str,
     total: u64,
     on: Option<F>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String>
 where
     F: FnMut(f32, u64, u64),
@@ -356,6 +369,7 @@ where
         last: u64,
         min_gap: std::time::Duration,
         last_at: std::time::Instant,
+        cancel: Option<*const AtomicBool>,
     }
 
     unsafe extern "C" fn trampoline<F: FnMut(f32, u64, u64)>(
@@ -364,6 +378,12 @@ where
         ctx: *mut c_void,
     ) -> i32 {
         let cb = &mut *(ctx as *mut Cb<F>);
+        // 取消优先于进度节流：返回 WIMLIB_PROGRESS_STATUS_ABORT(1) 让 wimlib 立即停止解压。
+        if let Some(c) = cb.cancel {
+            if unsafe { (*c).load(Ordering::Relaxed) } {
+                return 1;
+            }
+        }
         if cb.total == 0 || cb.last >= cb.total {
             return 0;
         }
@@ -413,6 +433,7 @@ where
         last: 0,
         min_gap: std::time::Duration::from_millis(150),
         last_at: std::time::Instant::now() - std::time::Duration::from_secs(1),
+        cancel: cancel.map(|c| c as *const AtomicBool),
     });
     if let Some(cb) = cb.as_mut() {
         unsafe {

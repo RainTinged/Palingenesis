@@ -71,6 +71,8 @@ pub struct Task {
     pub edition: String,
     /// 存储分区盘符（桌面侧的，仅用于日志）
     pub storage_vol: String,
+    /// PE 引导负载（pe.wim / boot.sdi）所在卷（桌面侧的，仅用于记录与撤销清理）
+    pub boot_vol: String,
     /// 自建 BCD 条目（PE 里清理用）
     pub bcd_guid: String,
     /// ramdisk 选项对象标识（自建 GUID 时 PE 里一并清理；{ramdiskoptions} 留着不动）
@@ -121,6 +123,7 @@ impl Default for Task {
             image_sha256: String::new(),
             edition: String::new(),
             storage_vol: String::new(),
+            boot_vol: String::new(),
             bcd_guid: String::new(),
             ramdisk_guid: String::new(),
             log_level: 0,
@@ -662,15 +665,43 @@ impl PeProgress {
     }
 }
 
-/// 带界面的 PE 部署：与 `pe_main` 同样的步骤，但把进度写进 `prog` 供 UI 显示。
-/// 成功后延迟 10 秒自动重启（给界面留出「部署完成」的画面）。
-/// 带界面的 PE 部署：进度写进 `prog` 供界面读。与无界面版共用 `pe_run`。
+/// 带界面的 PE 部署：进度写进 `prog` 供界面读。与无界面版共用 `pe_run`；
+/// 成功后留 GUI 60 秒倒计时，并由任务设置决定是否自动重启。
 pub fn pe_main_ui(prog: std::sync::Arc<std::sync::Mutex<PeProgress>>) -> i32 {
     pe_run(Some(prog))
 }
 
+/// GUI 完成屏统一留 60 秒给用户看「部署完成」，再自动重启。
+const GUI_REBOOT_DELAY_SECS: u32 = 60;
+
+/// 标记 WinPE 直接部署成功，并按 task.reboot_after 写入 GUI 的 60 秒自动重启截止时刻。
+/// 返回 true 表示调用方要真正排程 shutdown；把状态修改拆出来便于单测（测试不调用系统关机）。
+fn finish_direct_success(
+    prog: &std::sync::Arc<std::sync::Mutex<PeProgress>>,
+    reboot_after: bool,
+) -> bool {
+    let Ok(mut g) = prog.lock() else { return false };
+    g.done = true;
+    g.phase = 3;
+    g.pct = 100.0;
+    g.err = None;
+    if reboot_after {
+        g.msg = format!("部署完成，{GUI_REBOOT_DELAY_SECS} 秒后自动重启");
+        g.reboot_at = Some(
+            std::time::Instant::now()
+                + std::time::Duration::from_secs(GUI_REBOOT_DELAY_SECS as u64),
+        );
+        true
+    } else {
+        g.msg = "部署完成，可手动重启".into();
+        g.reboot_at = None;
+        false
+    }
+}
+
 /// PE 桌面态（不读 task.json）：直接按内存里的 Task 执行「格式化 → 应用 → 重建引导」。
-/// `store` 是镜像所在盘符（`image_rel` 相对它）。不自动重启，由界面上的按钮决定。
+/// `store` 是镜像所在盘符（`image_rel` 相对它）；成功后遵循 task.reboot_after，
+/// 与 PeTask 的 GUI 完成屏一样留 60 秒倒计时并自动重启（弹窗的「取消自动重启」可撤回）。
 pub fn run_direct(
     task: &Task,
     store: char,
@@ -724,14 +755,14 @@ pub fn run_direct(
         g.store = format!("{store}:");
         g.done = false;
         g.err = None;
+        g.reboot_at = None;
     }
     match deploy_inner(store, task, &mut log, Some(prog)) {
         Ok(()) => {
-            if let Ok(mut g) = prog.lock() {
-                g.done = true;
-                g.phase = 3;
-                g.pct = 100.0;
-                g.msg = "部署完成，可以重启进入新系统".into();
+            if finish_direct_success(prog, task.reboot_after) {
+                // 与桌面续跑 PE 的 pe_run 一致：GUI 留 60 秒画面并由 shutdown 定时重启，
+                // 界面弹窗按 prog.reboot_at 显示倒计时，取消时 shutdown /a 撤回。
+                reboot_delayed(GUI_REBOOT_DELAY_SECS);
             }
             Ok(())
         }
@@ -739,6 +770,7 @@ pub fn run_direct(
             let msg = if let Ok(mut g) = prog.lock() {
                 let msg = failure_with_log_path(&e, &g.log_path);
                 g.err = Some(msg.clone());
+                g.reboot_at = None;
                 msg
             } else {
                 e.clone()
@@ -753,7 +785,7 @@ pub fn run_direct(
 /// 两者只差「进度是否回写」与重启延时（后台 5s / 界面 10s 留画面）。
 fn pe_run(prog: Option<std::sync::Arc<std::sync::Mutex<PeProgress>>>) -> i32 {
     // GUI 完成屏留 60 秒倒计时；无界面（日志/脚本）仍用 5 秒。
-    let delay = if prog.is_some() { 60 } else { 5 };
+    let delay = if prog.is_some() { GUI_REBOOT_DELAY_SECS } else { 5 };
     let Some((store, task_path, task)) = find_task() else {
         let _ = std::fs::write(
             "X:\\palingenesis-pe-error.txt",
@@ -1184,6 +1216,17 @@ fn run_wimlib_cli_apply(
     let mut last_written = 0u64;
     let mut last_at = std::time::Instant::now();
     loop {
+        // 用户取消了部署：立刻杀掉 wimlib 子进程并 wait，不能等它把整个镜像应用完。
+        if pe_cancel_requested() {
+            guard.kill_and_wait();
+            if let Some(h) = reader.take() {
+                let _ = h.join();
+            }
+            while let Ok(line) = rx.try_recv() {
+                log(&line);
+            }
+            return Err("已取消部署：已停止应用映像".to_string());
+        }
         // 1) 有输出就显示（状态行 + 顺带的百分比）
         if let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(250)) {
             log(&line);
@@ -1357,7 +1400,7 @@ fn apply_image_streaming(
                 let staging_text = staging.path().to_string_lossy().to_string();
                 // 只保留一种进度来源：下方监控线程轮询写入字节；库解压不注册空回调，
                 // 避免 wimlib 每个进度事件都做一次 GetProcessIoCounters 系统调用。
-                let r = crate::wim::extract_image_parts(image, parts, index, &staging_text);
+                let r = crate::wim::extract_image_parts(image, parts, index, &staging_text, &PE_CANCEL);
                 stop.store(true, Ordering::Relaxed);
                 let _ = mon.join();
                 check_pe_cancel()?;
@@ -2060,18 +2103,22 @@ fn apply_offline_drivers(
     Ok(())
 }
 
-/// 桌面侧：把 PE 运行环境（wim/sdi/exe/运行库/随包驱动）复制到存储分区，并写任务文件。
+/// 桌面侧：把 PE 运行环境（wim/sdi/exe/运行库/随包驱动）写到存储分区，并写任务文件。
+/// store：镜像 / 驱动 / 任务存储分区（保持原选盘规则）。
+/// boot_store：只放 PE 引导负载（pe.wim / boot.sdi）的盘，当前 Windows 同盘（优先 C:）。
 #[allow(clippy::too_many_arguments)]
 pub fn stage_payload(
     work_pe_wim: &str,
     work_boot_sdi: &str,
     exe_src: &str,
     store: char,
+    boot_store: char,
     task: &mut Task,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let root = format!("{store}:\\Palingenesis");
-    let boot = format!("{root}\\boot");
+    // 引导负载与任务/镜像/驱动分盘：bootmgr 预启动阶段直接从当前 Windows 同盘读 ramdisk。
+    let boot = format!("{boot_store}:\\Palingenesis\\boot");
     std::fs::create_dir_all(&boot).map_err(|e| e.to_string())?;
     copy_file(work_pe_wim, &format!("{boot}\\pe.wim"), log)?;
     copy_file(work_boot_sdi, &format!("{boot}\\boot.sdi"), log)?;
@@ -2151,9 +2198,46 @@ pub fn remove_payload(store: char, log: &mut dyn FnMut(&str)) {
     }
 }
 
+/// 桌面侧：只清理 PE 引导负载（pe.wim / boot.sdi），不动同一目录下的任务、镜像、驱动与日志。
+/// 用于 PE 引导负载与任务存储分区不同的场景（引导负载在当前 Windows 盘、任务在存储分区）。
+pub fn remove_boot_payload(store: char, log: &mut dyn FnMut(&str)) {
+    let boot = PathBuf::from(format!("{store}:\\Palingenesis\\boot"));
+    for name in ["pe.wim", "boot.sdi"] {
+        let p = boot.join(name);
+        match std::fs::remove_file(&p) {
+            Ok(()) => log(&format!("已删除 {}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log(&format!("[!] 删除 {} 失败：{e}", p.display())),
+        }
+    }
+    match std::fs::remove_dir(&boot) {
+        Ok(()) => log(&format!("已删除空目录 {}", boot.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log(&format!("[!] 引导目录未删除（可能仍有其它文件）：{e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_success_sets_60s_restart_countdown() {
+        let prog = std::sync::Arc::new(std::sync::Mutex::new(PeProgress::default()));
+        assert!(finish_direct_success(&prog, true), "reboot_after 应排程自动重启");
+        {
+            let g = prog.lock().unwrap();
+            assert!(g.done);
+            assert_eq!(g.phase, 3);
+            assert_eq!(g.pct, 100.0);
+            let left = g.reboot_secs_left().expect("完成后必须有 60 秒倒计时截止时刻");
+            assert!((59..=60).contains(&left), "left={left}");
+            assert!(g.msg.contains("60 秒后自动重启"));
+        }
+        let prog = std::sync::Arc::new(std::sync::Mutex::new(PeProgress::default()));
+        assert!(!finish_direct_success(&prog, false));
+        assert!(prog.lock().unwrap().reboot_at.is_none());
+    }
 
     #[test]
     fn parses_wimlib_percent() {
@@ -2177,6 +2261,7 @@ mod tests {
             image_kind: "iso".into(),
             image_index: 1,
             storage_vol: "D:".into(),
+            boot_vol: "C:".into(),
             format_partition: true,
             add_boot: true,
             reboot_after: true,
@@ -2195,6 +2280,8 @@ mod tests {
         assert_eq!(back.target_disk, 1);
         assert_eq!(back.disk_sig, 0xDEAD_BEEF);
         assert_eq!(back.image_parts, Vec::<String>::new());
+        assert_eq!(back.boot_vol, "C:");
+        assert_eq!(back.storage_vol, "D:");
         let _ = std::fs::remove_file(&p);
 
         // 安全默认值：不能因为缺字段而默认格式化/重启。

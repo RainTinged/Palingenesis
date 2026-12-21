@@ -109,3 +109,106 @@ mod tests {
         assert!(std::ptr::eq(st_vers(), versions), "再次调用应命中同一份缓存");
     }
 }
+
+#[cfg(test)]
+mod pefresh_deploy_lock_tests {
+    use super::*;
+    use palingenesis_core::deploy::PeProgress;
+    use std::sync::{Arc, Mutex};
+
+    fn set_progress(s: &mut AppState, phase: u8, done: bool, err: Option<&str>) {
+        s.pe_prog = Some(Arc::new(Mutex::new(PeProgress {
+            phase,
+            pct: 10.0,
+            msg: "测试部署".into(),
+            done,
+            err: err.map(str::to_string),
+            ..Default::default()
+        })));
+    }
+
+    #[test]
+    fn pefresh_live_deploy_footer_offers_cancel_before_boot_rebuild() {
+        let mut s = AppState::new(Ctx::PeFresh);
+        s.page = PAGE_INSTALL;
+        s.step = STEP_DEPLOY;
+        palingenesis_core::deploy::reset_pe_cancel();
+        set_progress(&mut s, 1, false, None);
+        let m = footer_model(&s);
+        assert!(
+            m.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)),
+            "WinPE 直接部署的应用映像阶段必须显示“取消部署”，用户才能先终止部署再关窗"
+        );
+        assert!(m.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::RestartNow)));
+        assert!(m.hint.as_deref().unwrap_or("").contains("中断写入"), "应用映像阶段要提醒取消会中断写入");
+        // 进入重建引导以后不再提供取消，也不能在部署中直接关闭。
+        set_progress(&mut s, 2, false, None);
+        let m2 = footer_model(&s);
+        assert!(!m2.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
+        assert!(m2.hint.as_deref().unwrap_or("").contains("不能取消"), "重建引导阶段要明确告诉用户不能取消、需等待");
+    }
+
+    #[test]
+    fn pefresh_done_with_reboot_at_opens_restart_countdown_prompt() {
+        let mut s = AppState::new(Ctx::PeFresh);
+        s.page = PAGE_INSTALL;
+        s.step = STEP_DEPLOY;
+        set_progress(&mut s, 3, true, None);
+        if let Some(p) = &s.pe_prog {
+            if let Ok(mut g) = p.lock() {
+                g.reboot_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            }
+        }
+        match s.restart_prompt() {
+            Some((secs, true)) => assert!(secs > 0 && secs <= 60),
+            other => panic!("WinPE 直接部署完成后应显示 60 秒重启倒计时弹窗，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn restart_modal_body_has_no_semicolons() {
+        for body in [restart_modal_body(true), restart_modal_body(false)] {
+            assert!(!body.contains('；') && !body.contains(';'), "重启弹窗描述不能出现分号: {body}");
+            assert!(!body.is_empty());
+        }
+    }
+
+    #[test]
+    fn pe_task_footer_has_cancel_while_deploying() {
+        // “一键流程”重启进入 PE 后走的是 Ctx::PeTask：同样必须有取消部署入口。
+        let mut s = AppState::new(Ctx::PeTask);
+        palingenesis_core::deploy::reset_pe_cancel();
+        set_progress(&mut s, 1, false, None);
+        let m = footer_model(&s);
+        assert!(m.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
+        assert!(m.hint.as_deref().unwrap_or("").contains("中断写入"));
+    }
+
+    #[test]
+    fn peget_busy_footer_offers_stop_and_resume_hint() {
+        let mut s = AppState::new(Ctx::Desktop);
+        s.page = PAGE_INSTALL;
+        s.step = STEP_PE_GET;
+        s.peget.phase = PeGetPhase::Downloading;
+        let m = footer_model(&s);
+        assert!(m.buttons.iter().any(|(label, _, _, a)| label.contains("停止获取") && matches!(a, Action::Back)));
+        assert!(m.hint.as_deref().unwrap_or("").contains("续传"));
+    }
+
+    #[test]
+    fn pe_deploy_worker_keeps_active_tasks_true_until_thread_exits() {
+        let mut s = AppState::new(Ctx::PeFresh);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d = done.clone();
+        s.pe_task_worker = Some(std::thread::spawn(move || {
+            while !d.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }));
+        assert!(s.pe_deploy_running());
+        assert!(s.active_tasks().pe_task, "直接部署也必须被当活动任务保护，关窗流程才会拦住");
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.pe_task_worker.take().unwrap().join().unwrap();
+        assert!(!s.pe_deploy_running());
+    }
+}

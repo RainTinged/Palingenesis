@@ -134,7 +134,9 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             // 撤销 shutdown.exe 已排定的 60 秒重启；界面侧同步清掉截止时刻。
             let mut c = std::process::Command::new(palingenesis_core::system32("shutdown.exe"));
             palingenesis_core::hide_console(&mut c);
-            let _ = c.args(["/a"]).spawn();
+            // 等 shutdown /a 真正完成再清除界面倒计时，避免用户紧接着点“立即重启”时
+            // 旧的 60 秒排程仍未撤销、导致新的 /r /t 3 被 Windows 拒绝。
+            let _ = c.args(["/a"]).status();
             if let Some(p) = &app.pe_prog {
                 if let Ok(mut g) = p.lock() {
                     g.reboot_at = None;
@@ -146,6 +148,18 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             if app.qa_sim {
                 palingenesis_core::log::info("qa", "模拟环境：忽略真实重启");
                 return;
+            }
+            // 真实 PE 部署尚未结束时，任何“重启”入口都不允许绕过锁；必须先在界面取消并等 worker 退出。
+            if app.pe_deploy_running() {
+                return;
+            }
+            // 若处于 PE 部署完成后的 60 秒自动重启倒计时，先撤销已排定的 shutdown；
+            // 否则 Windows 会拒绝第二次 shutdown /r /t 3（“已排定关机”），
+            // 弹窗上的“立即重启（NN 秒）”就不会生效。
+            if app.pe_prog_view().is_some_and(|p| p.done && p.reboot_at.is_some()) {
+                let mut a = std::process::Command::new(palingenesis_core::system32("shutdown.exe"));
+                palingenesis_core::hide_console(&mut a);
+                let _ = a.args(["/a"]).status();
             }
             if app.is_pe_task() {
                 // PE 部署页：直接重启（成功是自动重启，这里给手动兜底 / 失败退出）

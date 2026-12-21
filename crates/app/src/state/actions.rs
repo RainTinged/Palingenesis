@@ -37,9 +37,14 @@ impl AppState {
                             .map(|p| self.part_lock(p).is_none())
                             .unwrap_or(false)
                         {
-                            self.step = STEP_PE_GET;
-                            self.scroll = 0;
-                            self.peget_begin();
+                            if self.ctx == Ctx::PeFresh {
+                                // 已经运行在 WinPE 启动盘里：没有“获取 PE”步骤，直接去确认。
+                                self.step = STEP_CONFIRM;
+                            } else {
+                                self.step = STEP_PE_GET;
+                                self.scroll = 0;
+                                self.peget_begin();
+                            }
                         }
                     }
                     STEP_PE_GET => {
@@ -71,21 +76,33 @@ impl AppState {
                     self.scroll = 0;
                 }
                 STEP_CONFIRM => {
-                    self.step = STEP_PE_GET;
-                    self.scroll = 0;
-                    if self.peget.phase == PeGetPhase::Ready && self.peget.chosen.is_some() {
-                        self.peget.auto_at = Some(
-                            std::time::Instant::now()
-                                + std::time::Duration::from_secs(PEGET_COUNTDOWN_SECS as u64),
-                        );
+                    if self.ctx == Ctx::PeFresh {
+                        // WinPE 全新安装：确认页的“上一步”回到目标分区，不去 PE 获取。
+                        self.step = STEP_TARGET;
+                        self.scroll = 0;
                     } else {
-                        self.peget_begin();
+                        self.step = STEP_PE_GET;
+                        self.scroll = 0;
+                        if self.peget.phase == PeGetPhase::Ready && self.peget.chosen.is_some() {
+                            self.peget.auto_at = Some(
+                                std::time::Instant::now()
+                                    + std::time::Duration::from_secs(PEGET_COUNTDOWN_SECS as u64),
+                            );
+                        } else {
+                            self.peget_begin();
+                        }
                     }
                 }
                 _ => {}
             },
             Action::GotoStep(n) => {
                 let n = n.clamp(1, STEP_COUNT);
+                // 已运行在 WinPE 时没有 PE 获取步骤；即使旧调用点传 3 也直接到确认。
+                let n = if self.ctx == Ctx::PeFresh && n == STEP_PE_GET {
+                    STEP_CONFIRM
+                } else {
+                    n
+                };
                 if n == self.step && n == STEP_PE_GET {
                     // 兼容旧 screens 的「重新检查」写法
                     self.peget_begin();
@@ -528,6 +545,11 @@ impl AppState {
             }
             Action::PeLogToggle => {
                 self.pe_log_open = !self.pe_log_open;
+                if self.pe_log_open {
+                    // 展开日志是“进入日志盒查看”：页面回到顶部，盒内直接滚到最新一条。
+                    self.scroll = 0;
+                    self.log_view.scroll = i32::MAX;
+                }
             }
             Action::StVerToggle => {
                 let dir = if self.st_ver_open { -1 } else { 1 };
@@ -1015,4 +1037,51 @@ impl AppState {
         true
     }
 
+}
+
+// WinPE 启动盘里的“全新安装”已经在 PE 运行环境内：向导不再有“获取 PE”步骤。
+#[cfg(test)]
+mod pe_fresh_navigation_tests {
+    use super::*;
+
+    fn installable_part() -> Part {
+        Part {
+            vol: "Z:".into(), letter: Some('Z'), disk_name: String::new(), disk_index: 0,
+            offset: 0, number: 1, primary: true, active: false, dynamic: false,
+            size: "300 GB".into(), size_bytes: 300_000_000_000,
+            free: "200 GB".into(), free_gb: 200, free_bytes: Some(200_000_000_000),
+            label: String::new(), fs: Some("NTFS".into()), gpt: true,
+            disk_has_esp: true, encrypted: false, locked: false, status: String::new(),
+            current: false, old_system: false, removable: false,
+        }
+    }
+
+    #[test]
+    fn pe_fresh_next_from_target_goes_straight_to_confirm_without_peget() {
+        let mut s = AppState::new(Ctx::PeFresh);
+        s.page = PAGE_INSTALL;
+        s.step = STEP_TARGET;
+        s.parts = vec![installable_part()];
+        s.part_sel = 0;
+        s.hw = Some(std::sync::Arc::new(palingenesis_core::hw::Snapshot::default()));
+        assert!(s.part_lock(&s.parts[0]).is_none(), "测试目标应当可继续");
+        s.do_action(Action::Next);
+        assert_eq!(s.step, STEP_CONFIRM, "WinPE 下目标分区的下一步直接到确认，不经过 PE 获取");
+        assert!(matches!(s.peget.phase, PeGetPhase::Idle), "不应启动 PE 获取流程");
+        assert_eq!(install_step_no(Ctx::PeFresh, STEP_CONFIRM), 3);
+        assert_eq!(install_step_no(Ctx::PeFresh, STEP_DEPLOY), 4);
+        assert_eq!(install_step_no(Ctx::Desktop, STEP_CONFIRM), 4, "桌面五步流程编号不变");
+    }
+
+    #[test]
+    fn pe_fresh_back_and_goto_never_reenter_pe_get() {
+        let mut s = AppState::new(Ctx::PeFresh);
+        s.step = STEP_CONFIRM;
+        s.do_action(Action::Back);
+        assert_eq!(s.step, STEP_TARGET, "WinPE 确认页返回目标分区，不回 PE 获取");
+        s.step = STEP_TARGET;
+        s.do_action(Action::GotoStep(STEP_PE_GET));
+        assert_eq!(s.step, STEP_CONFIRM, "旧调用点传入第 3 步也应直接到确认");
+        assert!(matches!(s.peget.phase, PeGetPhase::Idle));
+    }
 }

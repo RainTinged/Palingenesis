@@ -60,13 +60,14 @@ impl AppState {
 
     /// 命中可拖拽滚动条（屏幕坐标）。
     pub fn sbar_at(&self, x: i32, y: i32) -> Option<(SbarKind, SbarGeom)> {
-        for k in [SbarKind::Page, SbarKind::Queue, SbarKind::ImgList, SbarKind::EdList, SbarKind::PeList] {
+        for k in [SbarKind::Page, SbarKind::Queue, SbarKind::ImgList, SbarKind::EdList, SbarKind::PeList, SbarKind::Log] {
             let g = match k {
                 SbarKind::Page => self.sbar_page,
                 SbarKind::Queue => self.sbar_queue,
                 SbarKind::ImgList => self.sbar_img,
                 SbarKind::EdList => self.sbar_ed,
                 SbarKind::PeList => self.sbar_pe,
+                SbarKind::Log => self.sbar_log,
             };
             if let Some(g) = g {
                 if x >= g.track.left && x < g.track.right && y >= g.track.top && y < g.track.bottom {
@@ -85,6 +86,7 @@ impl AppState {
             SbarKind::ImgList => self.sbar_img,
             SbarKind::EdList => self.sbar_ed,
             SbarKind::PeList => self.sbar_pe,
+            SbarKind::Log => self.sbar_log,
         };
         let Some(g) = g else { return };
         let th = (g.thumb.bottom - g.thumb.top).max(1);
@@ -98,6 +100,7 @@ impl AppState {
             SbarKind::ImgList => self.img_list.scroll = v,
             SbarKind::EdList => self.ed_list.scroll = v,
             SbarKind::PeList => self.pe_list.scroll = v,
+            SbarKind::Log => self.log_view.scroll = v,
         }
     }
 
@@ -759,7 +762,7 @@ impl AppState {
         let pe_download =
             self.st_dl_worker.load(Ordering::SeqCst) || self.st_dl_req.is_some();
         let peget = self.peget_busy.load(Ordering::SeqCst);
-        let pe_task = self.pe_task_worker.as_ref().is_some_and(|h| !h.is_finished());
+        let pe_task = self.pe_deploy_running();
         let backup = self.bk_job.is_some()
             || self.backup.as_ref().is_some_and(|b| b.busy());
         let pe_setup = self.pe_setup_worker.as_ref().is_some_and(|h| !h.is_finished())

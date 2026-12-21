@@ -73,6 +73,29 @@ pub const STEP_PE_GET: usize = 3;
 pub const STEP_CONFIRM: usize = 4;
 pub const STEP_DEPLOY: usize = 5;
 pub const STEP_COUNT: usize = 5;
+
+/// WinPE 启动盘里的全新安装没有「获取 PE」这一步：实际 step 4/5 在界面显示为第 3/4 步，
+/// 步骤条也只有四段（镜像 / 目标 / 确认 / 部署）。桌面安装仍沿用五步编号。
+pub(crate) fn install_step_no(ctx: Ctx, step: usize) -> usize {
+    if ctx == Ctx::PeFresh {
+        match step {
+            STEP_CONFIRM => 3,
+            STEP_DEPLOY => 4,
+            n => n,
+        }
+    } else {
+        step
+    }
+}
+/// 窗口标题栏的环境后缀：直接跟随本次进程的实际 ctx（启动时由 env::is_winpe() 检测得出），
+/// 不做静态写死；桌面与 WinPE 两种环境必须给出各自不同的标识。
+pub(crate) fn window_title_suffix(ctx: Ctx) -> &'static str {
+    match ctx {
+        Ctx::PeTask => "- 正在部署 · WinPE 环境",
+        Ctx::PeFresh => "- Windows 系统重装工具 · WinPE",
+        Ctx::Desktop => "- Windows 系统重装工具 · 桌面环境",
+    }
+}
 /// 第 3 步就绪后自动进入确认页的倒计时秒数。
 pub const PEGET_COUNTDOWN_SECS: u32 = 30;
 /// 第 5 步就绪后自动重启的倒计时秒数。
@@ -615,6 +638,27 @@ fn pick_store_part<'a>(parts: &'a [palingenesis_core::target::Part], target: &pa
         .max_by_key(|x| (x.disk_index != target.disk_index, store_free_bytes(x)))
 }
 
+/// PE 引导负载（pe.wim / boot.sdi）的存放分区，只用来解决 bootmgr 跨盘读 ramdisk 的变量：
+/// 1. 优先当前 Windows 系统卷（通常是 C:）。即使它正是本次重装目标也允许：
+///    Windows Boot Manager 会先把 ramdisk WIM 读进内存，PE 起来了才格式化目标盘。
+/// 2. 当前系统卷不满足条件时，只退回「与当前 Windows 同一块物理盘」上的其它可用分区。
+/// 3. 绝不跨盘回退（不再优先另一块盘）。镜像、驱动、任务不受此规则影响，仍用 pick_store_part。
+fn pick_pe_boot_store<'a>(
+    parts: &'a [palingenesis_core::target::Part],
+    target: &palingenesis_core::target::Part,
+) -> Option<&'a palingenesis_core::target::Part> {
+    let current = parts.iter().find(|x| x.current)?;
+    if store_has_min_space(current) {
+        return Some(current);
+    }
+    parts
+        .iter()
+        .filter(|x| x.disk_index == current.disk_index)
+        .filter(|x| !(x.disk_index == target.disk_index && x.offset == target.offset))
+        .filter(|x| store_has_min_space(x))
+        .max_by_key(|x| store_free_bytes(x))
+}
+
 
 /// 本次 PE 准备临时工作目录的清理守卫：成功 / 失败 / 取消任何出口都会删掉本次 work
 /// （必要的日志在运行期已经双写到本机与存储分区 logs，不依赖这里）。
@@ -825,6 +869,7 @@ fn run_pe_setup(
         image_parts: job.image_parts.clone(),
         image_kind: job.image_kind.clone(),
         image_index: job.image_index,
+        boot_vol: format!("{}:", job.boot_store),
         target_os_major: job.target_os_major,
         target_os_build: job.target_os_build,
         target_arch: job.target_arch.clone(),
@@ -850,6 +895,10 @@ fn run_pe_setup(
     secret_guard.armed = true;
 
     setup_set(&shared, 2, "写入 PE 负载与任务文件…");
+    push_log(&format!(
+        "PE 引导负载 → {}:\\Palingenesis\\boot（当前 Windows 同盘）· 镜像/驱动/任务 → {}:\\Palingenesis",
+        job.boot_store, job.store
+    ));
     if !job.image_copy_files.is_empty() {
         setup_set(&shared, 2, "复制镜像到存储分区…");
         let copy_total = job.image_copy_files.len();
@@ -883,6 +932,7 @@ fn run_pe_setup(
         &sdi,
         &job.exe,
         job.store,
+        job.boot_store,
         &mut task,
         &mut raw_log,
     ) {
@@ -917,7 +967,7 @@ fn run_pe_setup(
     }
 
     setup_set(&shared, 3, "注册一次性 PE 引导项…");
-    match palingenesis_core::peboot::install_entry(job.store, job.uefi, &mut raw_log) {
+    match palingenesis_core::peboot::install_entry(job.boot_store, job.store, job.uefi, &mut raw_log) {
         Ok(entry) => {
             let guid = entry.guid.clone();
             let rd = entry.rd.clone();
@@ -1793,6 +1843,44 @@ mod tests {
     }
 
     #[test]
+    fn pick_pe_boot_store_prefers_current_windows_volume_and_never_crosses_disks() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let target = palingenesis_core::target::Part {
+            vol: "C:".into(), letter: Some('C'), disk_name: String::new(), disk_index: 1,
+            offset: 0, number: 3, primary: true, active: false, dynamic: false,
+            size: String::new(), size_bytes: 0, free: String::new(), free_gb: 80,
+            free_bytes: Some(80 * GIB), label: String::new(), fs: Some("NTFS".into()), gpt: true,
+            disk_has_esp: true, encrypted: false, locked: false, status: String::new(),
+            current: true, old_system: false, removable: false,
+        };
+        let other_disk = palingenesis_core::target::Part {
+            vol: "D:".into(), letter: Some('D'), disk_index: 0, offset: 0, number: 1,
+            free_gb: 900, free_bytes: Some(900 * GIB), current: false, disk_has_esp: false,
+            ..target.clone()
+        };
+        let same_disk_other = palingenesis_core::target::Part {
+            vol: "E:".into(), letter: Some('E'), disk_index: 1, offset: 64,
+            number: 4, free_gb: 10, free_bytes: Some(10 * GIB), current: false,
+            ..target.clone()
+        };
+        // 当前 Windows 卷就是重装目标 C: 也照样用它；不能被更大的 D: 吸走。
+        assert_eq!(
+            pick_pe_boot_store(&[target.clone(), other_disk.clone(), same_disk_other.clone()], &target)
+                .unwrap().vol,
+            "C:"
+        );
+        // C: 不够时只退回同一块盘上的分区，不跨盘到 D:。
+        let tiny_c = palingenesis_core::target::Part { free_bytes: Some(GIB), free_gb: 1, ..target.clone() };
+        assert_eq!(
+            pick_pe_boot_store(&[tiny_c.clone(), other_disk.clone(), same_disk_other], &target)
+                .unwrap().vol,
+            "E:"
+        );
+        // 同盘也没有可用分区就明确失败，绝不静默回另一块盘。
+        assert!(pick_pe_boot_store(&[tiny_c, other_disk], &target).is_none());
+    }
+
+    #[test]
     fn backup_file_name_keeps_second_precision() {
         let s = AppState::new(Ctx::Desktop);
         let name = s.bk_file_name();
@@ -1928,4 +2016,45 @@ mod tests {
         assert_eq!(s.st_dl.as_ref().map(|p| p.pct).unwrap_or(0.0), 42.0, "已有进度不得被绘制期逻辑覆盖");
     }
 
+}
+
+#[cfg(test)]
+mod window_env_title_tests {
+    use super::window_title_suffix;
+    use palingenesis_core::mock::Ctx;
+
+    #[test]
+    fn title_suffix_follows_runtime_environment_not_a_hardcoded_label() {
+        assert_eq!(window_title_suffix(Ctx::Desktop), "- Windows 系统重装工具 · 桌面环境");
+        assert_eq!(window_title_suffix(Ctx::PeFresh), "- Windows 系统重装工具 · WinPE");
+        assert_eq!(window_title_suffix(Ctx::PeTask), "- 正在部署 · WinPE 环境");
+        assert_ne!(window_title_suffix(Ctx::Desktop), window_title_suffix(Ctx::PeFresh));
+    }
+}
+
+#[cfg(test)]
+mod pe_setup_lock_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_pe_setup_locks_close_until_failed_or_revoked() {
+        let mut s = AppState::new(Ctx::Desktop);
+        assert!(!s.pe_setup_locks_close(), "还没开始 PE 准备时不锁");
+        s.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(PeSetup::default())));
+        assert!(s.pe_setup_locks_close(), "桌面端 PE 准备期间必须锁窗");
+        if let Some(p) = &s.pe_setup {
+            if let Ok(mut g) = p.lock() { g.phase = 4; }
+        }
+        assert!(s.pe_setup_locks_close(), "已就绪但尚未重启的 PE 引导必须锁窗，不能直接关闭留下一次性引导");
+        s.pe_revoked = true;
+        assert!(!s.pe_setup_locks_close(), "撤销后允许关闭");
+        s.pe_revoked = false;
+        if let Some(p) = &s.pe_setup {
+            if let Ok(mut g) = p.lock() { g.phase = 9; g.err = Some("失败".into()); }
+        }
+        assert!(!s.pe_setup_locks_close(), "准备失败且没有可用引导时允许关闭");
+        let mut pe = AppState::new(Ctx::PeFresh);
+        pe.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(PeSetup::default())));
+        assert!(!pe.pe_setup_locks_close(), "该方法只针对桌面端准备态；WinPE 直接部署由 pe_deploy_running 管");
+    }
 }

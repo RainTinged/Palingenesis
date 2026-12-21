@@ -80,21 +80,24 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
     let vw = c.measure(&ver, t.font_mini, W_STRONG).cx;
     c.text(pad + col_w - vw, ly, &ver, t.ink, t.font_mini, W_STRONG);
     ly += lh_mini + px(8);
-    let pe_source = app.pe_source_text();
-    c.text(pad, ly, "PE 来源", t.ink3, t.font_mini, W_BODY);
-    let plabel_w = c.measure("PE 来源", t.font_mini, W_BODY).cx;
-    let psw = c
-        .measure(&pe_source, t.font_mini, W_STRONG)
-        .cx
-        .min((col_w - plabel_w - px(8)).max(0));
-    c.text_ellipsis(
-        &rc(pad + col_w - psw, ly, psw, lh_mini),
-        &pe_source,
-        t.ink,
-        t.font_mini,
-        W_STRONG,
-        false,
-    );
+    // WinPE 启动盘里的全新安装没有“获取 PE”这一步，也不该再显示 PE 来源。
+    if app.ctx != Ctx::PeFresh {
+        let pe_source = app.pe_source_text();
+        c.text(pad, ly, "PE 来源", t.ink3, t.font_mini, W_BODY);
+        let plabel_w = c.measure("PE 来源", t.font_mini, W_BODY).cx;
+        let psw = c
+            .measure(&pe_source, t.font_mini, W_STRONG)
+            .cx
+            .min((col_w - plabel_w - px(8)).max(0));
+        c.text_ellipsis(
+            &rc(pad + col_w - psw, ly, psw, lh_mini),
+            &pe_source,
+            t.ink,
+            t.font_mini,
+            W_STRONG,
+            false,
+        );
+    }
 
     let rx = mid + px(18);
     let rw = w - rx - pad;
@@ -127,10 +130,12 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
     let bw = c.measure(&boot_shown, t.font_mini, W_STRONG).cx;
     c.text(rx + rw - bw, ty, &boot_shown, t.ink, t.font_mini, W_STRONG);
     ty += lh_mini + px(8);
-    let pe_state = "第 3 步已获取 · 格式校验通过";
-    c.text(rx, ty, "PE 状态", t.ink3, t.font_mini, W_BODY);
-    let pst_w = c.measure(pe_state, t.font_mini, W_STRONG).cx;
-    c.text(rx + rw - pst_w, ty, pe_state, t.ink, t.font_mini, W_STRONG);
+    if app.ctx != Ctx::PeFresh {
+        let pe_state = "第 3 步已获取 · 格式校验通过";
+        c.text(rx, ty, "PE 状态", t.ink3, t.font_mini, W_BODY);
+        let pst_w = c.measure(pe_state, t.font_mini, W_STRONG).cx;
+        c.text(rx + rw - pst_w, ty, pe_state, t.ink, t.font_mini, W_STRONG);
+    }
     y += card_h + px(10);
 
     // ── 后果警告：按「格式化分区 / 添加引导」两个选项写实际后果 ──
@@ -491,7 +496,7 @@ unsafe fn pe_direct_step(
             "部署完成 · 自动重启已取消，可手动重启".to_string()
         }
     } else {
-        "正在安装系统，请勿断电或强制关机".to_string()
+        "正在安装系统，窗口已锁定：请勿关闭软件、断电或强制关机".to_string()
     };
     let r = rc(0, y, w, 0);
     y += widgets::envbanner(c, t, &r, &banner) + t.sp3;
@@ -732,7 +737,7 @@ unsafe fn pe_direct_step(
 }
 
 /// 过程日志卡片（第 5 步部署与 PE 续跑屏共用）：始终显示，可展开/收起；
-/// 默认收起只显示标题「日志」+「N 条」；展开后显示全部日志并撑高卡片（整页滚动）。
+/// 默认收起只显示标题「日志」+「N 条」；展开后日志盒有固定最大高度，盒内独立滚动（不撑高整页）。
 unsafe fn process_log_card(
     app: &mut AppState,
     c: &Canvas,
@@ -747,7 +752,12 @@ unsafe fn process_log_card(
     let lh = c.measure("汉", t.font_mini, W_BODY).cy;
     let head_h = px(38);
     let pad_in = px(10);
-    let box_h = log_count.max(1) as i32 * lh + pad_in * 2;
+    let min_box_h = 3 * lh + pad_in * 2;
+    let full_box_h = log_count.max(1) as i32 * lh + pad_in * 2;
+    // 展开后日志盒最多到视口底部；日志再多也在盒内滚动，不把整页撑长。
+    let bottom = app.viewport.bottom - app.origin_y - t.sp3 - px(4);
+    let cap_box_h = (bottom - (y + head_h + px(8)) - px(12)).max(min_box_h);
+    let box_h = if open { full_box_h.min(cap_box_h) } else { 0 };
     let card_h = head_h + if open { px(8) + box_h + px(12) } else { 0 };
     c.sprite(SpriteId::Card, &rc(0, y, w, card_h));
     let lh_head = c.measure("汉", t.font_caption, W_STRONG).cy;
@@ -793,22 +803,7 @@ unsafe fn process_log_card(
         let box_top = y + head_h + px(8);
         let lbox = rc(px(16), box_top, w - px(32), box_h);
         c.round_rect(&lbox, t.bg, t.line, t.radius_md);
-        let mut ly = box_top + pad_in;
-        if logs.is_empty() {
-            c.text(px(28), ly, "· 暂无日志", t.ink3, t.font_mini, W_BODY);
-        } else {
-            for ln in logs {
-                c.text_ellipsis(
-                    &rc(px(28), ly, w - px(56), lh),
-                    &format!("· {ln}"),
-                    t.ink3,
-                    t.font_mini,
-                    W_BODY,
-                    false,
-                );
-                ly += lh;
-            }
-        }
+        log_scroll_box(app, c, t, lbox, logs, lh, pad_in);
     }
     y + card_h
 }

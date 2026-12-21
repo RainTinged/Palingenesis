@@ -337,6 +337,24 @@ impl AppState {
     }
 
     /// PE 部署（`--pe-task`）：起后台线程跑真实部署，界面按 `pe_prog` 显示。
+    /// 真实 PE 部署 worker 是否仍在运行（--pe-task 与 WinPE 全新安装直接部署共用）。
+    pub fn pe_deploy_running(&self) -> bool {
+        self.pe_task_worker.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    /// 桌面端第 5 步：正在准备 PE，或已准备就绪等待重启。
+    /// 这个阶段不能直接关闭窗口：必须先在界面点“撤销 PE 引导”，等待撤销/清理完成后才解锁；
+    /// 准备失败（没有留下可用引导）或已撤销时不锁。
+    pub fn pe_setup_locks_close(&self) -> bool {
+        if self.ctx != Ctx::Desktop || self.pe_revoked {
+            return false;
+        }
+        let Some(s) = &self.pe_setup else {
+            return false;
+        };
+        !s.lock().map(|g| g.failed()).unwrap_or(false)
+    }
+
     pub fn start_pe_task(&mut self) {
         palingenesis_core::deploy::reset_pe_cancel();
         let prog = std::sync::Arc::new(std::sync::Mutex::new(
@@ -444,16 +462,22 @@ impl AppState {
         }
         let disk_sig =
             palingenesis_core::hw::disk_signature(p.disk_index).ok_or("读不到目标磁盘签名")?;
-        // 存储分区：非目标、≥4 GB、优先另一块盘、剩余空间最大
+        // 存储分区（镜像 / 驱动 / 任务）：保持原规则——非目标、≥4 GB、优先另一块盘、剩余空间最大
         let store = pick_store_part(&self.parts, p)
             .ok_or("没有可用的 PE 存储分区：需要非目标、≥4 GB、未加密的 NTFS/exFAT 普通分区")?;
         let store_c = store.letter.ok_or("存储分区没有盘符")?;
+        // PE 引导负载（pe.wim / boot.sdi）单独选盘：当前 Windows 同盘，优先当前系统卷 C:。
+        // 即便 C: 是本次要格式化的目标也允许——WIM 进内存后才格式化目标盘。
+        let boot_part = pick_pe_boot_store(&self.parts, p).ok_or(
+            "没有可用的 PE 引导分区：需要当前 Windows 盘（或同一块盘上）的未加密 NTFS/exFAT 分区，且 ≥4 GB",
+        )?;
+        let boot_c = boot_part.letter.ok_or("PE 引导分区没有盘符")?;
         // 日志镜像目录：部署相关日志同时写到存储分区，PE 里也能翻
         palingenesis_core::log::set_mirror_dir(Some(pe_log_mirror_dir(store_c)));
         palingenesis_core::log::info(
             "prepare",
             &format!(
-                "目标 = 磁盘{} 分区{}（{}）· 存储 = {store_c}:",
+                "目标 = 磁盘{} 分区{}（{}）· 存储/镜像/驱动 = {store_c}: · PE 引导 = {boot_c}:",
                 p.disk_index, p.offset, p.vol
             ),
         );
@@ -545,6 +569,7 @@ impl AppState {
             work,
             exe,
             store: store_c,
+            boot_store: boot_c,
             uefi,
             target_disk: p.disk_index,
             target_part,
@@ -662,6 +687,7 @@ impl AppState {
             msg: "检查目标与存储…".into(),
             verify: "进行中".into(),
             storage: format!("{}:", job.store),
+            boot_storage: format!("{}:", job.boot_store),
             target: target_text,
             ..Default::default()
         }));
@@ -708,11 +734,12 @@ impl AppState {
             return;
         }
         let arc = self.pe_setup.clone();
-        let (guid, rd, store, mut logs) = match arc.as_ref().and_then(|a| a.lock().ok().map(|g| g.clone())) {
+        let (guid, rd, store, boot_store, mut logs) = match arc.as_ref().and_then(|a| a.lock().ok().map(|g| g.clone())) {
             Some(g) => (
                 g.guid.clone(),
                 g.rd_guid.clone(),
                 g.storage.chars().next(),
+                g.boot_storage.chars().next(),
                 g.log.clone(),
             ),
             None => {
@@ -721,11 +748,15 @@ impl AppState {
                     .as_ref()
                     .and_then(|t| t.storage_vol.chars().next())
                     .filter(|c| *c != '—');
+                let boot_store = t
+                    .as_ref()
+                    .and_then(|t| t.boot_vol.chars().next())
+                    .filter(|c| c.is_ascii_alphabetic());
                 let guid = t
                     .as_ref()
                     .map(|t| t.bcd_guid.clone())
                     .unwrap_or_default();
-                (guid, String::new(), store, self.pe_logs_keep.clone())
+                (guid, String::new(), store, boot_store, self.pe_logs_keep.clone())
             }
         };
         if logs.is_empty() {
@@ -745,6 +776,9 @@ impl AppState {
         }
         if let Some(c) = store {
             palingenesis_core::deploy::remove_payload(c, &mut raw_log);
+        }
+        if let Some(b) = boot_store.filter(|b| Some(*b) != store) {
+            palingenesis_core::deploy::remove_boot_payload(b, &mut raw_log);
         }
         let push_unique = |logs: &mut Vec<String>, line: String| {
             if !line.is_empty() && !logs.iter().any(|s| s == &line) {
@@ -766,9 +800,13 @@ impl AppState {
             Some(c) => format!("{c}:\\Palingenesis"),
             None => "—".to_string(),
         };
+        let boot_root = match boot_store {
+            Some(c) => format!("{c}:\\Palingenesis\\boot"),
+            None => "—".to_string(),
+        };
         push_unique(
             &mut logs,
-            format!("remove_payload — 清除 {root}\\ 负载，保留 logs"),
+            format!("remove_payload — 清除 {root}\\ 负载与 {boot_root} 引导负载，保留 logs"),
         );
         self.pe_logs_keep = logs;
         self.pe_setup = None;

@@ -11,7 +11,8 @@ pub(super) fn pxv(t: &Theme, v: i32) -> i32 {
 }
 
 /// 选中行：浅蓝 pill + 左强调条（留 1px 描边余量，不压面板圆角）。
-fn sel_pill(c: &Canvas, t: &Theme, row: &RECT) {
+/// 镜像下载的版本列表与系统安装的 Windows 版本列表共用这套选中语言。
+pub(super) fn sel_pill(c: &Canvas, t: &Theme, row: &RECT) {
     c.round_rect(row, t.accent_soft, t.accent_soft, pxv(t, 6));
     let bar = RECT {
         left: row.left,

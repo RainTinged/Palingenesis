@@ -936,8 +936,12 @@ pub fn bcd_plan(wim_rel: &str, sdi_rel: &str, vol: char, uefi: bool) -> Vec<Stri
 /// 桌面侧：创建独立 PE 引导项并设为一次性启动。返回 `{guid}`。
 /// 只创建自己的 osloader / ramdisk 对象，并写 `{bootmgr}` 的一次性 bootsequence，
 /// 不改持久 displayorder 或固件启动顺序；失败时尽量不留半成品。
+///
+/// vol 是 PE 引导负载（pe.wim / boot.sdi）所在卷；backup_vol 是 BCD 备份所在卷
+/// （不能是可能被格式化的目标卷，用任务存储分区；与 PE 负载盘可以不同）。
 pub fn install_entry(
     vol: char,
+    backup_vol: char,
     uefi: bool,
     log: &mut dyn FnMut(&str),
 ) -> Result<Entry, String> {
@@ -952,7 +956,11 @@ pub fn install_entry(
         }
     }
 
-    let backup = format!("{vol}:\\Palingenesis\\boot\\bcd-before.bcd");
+    // BCD 备份放任务存储分区（不会被目标盘格式化带走），PE 引导负载仍由 vol 决定。
+    let backup = format!("{backup_vol}:\\Palingenesis\\boot\\bcd-before.bcd");
+    if let Some(dir) = std::path::Path::new(&backup).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     match run("bcdedit.exe", &["/export", &backup]) {
         Ok(o) => log(&o),
         Err(e) => log(&format!("[!] BCD 备份失败（继续）：{e}")),

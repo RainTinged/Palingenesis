@@ -332,6 +332,11 @@ pub unsafe fn wrap_lines(c: &Canvas, text: &str, size: i32, weight: i32, max_w: 
 /// 已走过/当前段用 accent，未来段用 line；当前段标签加粗 accent，已完成 ink2，未来 ink3。
 pub unsafe fn step_indicator(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, step: usize) -> i32 {
     let names = ["镜像", "目标", "PE 获取", "确认", "部署"];
+    step_indicator_named(c, t, x, y, w, &names, step)
+}
+
+/// 同 step_indicator，但标签由调用方给定（例如 WinPE 全新安装没有「PE 获取」这一步）。
+pub unsafe fn step_indicator_named(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, names: &[&str], step: usize) -> i32 {
     let gap = t.px(6);
     let n = names.len() as i32;
     // 不铺满整页：最长 520（按 DPI 缩放），左边对齐标题

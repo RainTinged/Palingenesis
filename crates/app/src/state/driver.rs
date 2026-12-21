@@ -478,6 +478,14 @@ impl AppState {
             )));
             return;
         }
+        if self.pe_deploy_running() {
+            // 同一时间只允许一个部署 worker；重复点“开始部署”不能丢出第二个。
+            return;
+        }
+        if let Some(h) = self.pe_task_worker.take() {
+            let _ = h.join(); // 已完成的上一次 worker 在这里收尾
+        }
+        palingenesis_core::deploy::reset_pe_cancel();
         let (store, task) = match self.build_direct_task() {
             Ok(v) => v,
             Err(e) => {
@@ -500,9 +508,11 @@ impl AppState {
             },
         ));
         self.pe_prog = Some(prog.clone());
-        std::thread::spawn(move || {
+        // 必须保存 JoinHandle：关窗保护 / active_tasks / 取消后等待都靠它识别部署是否还在进行。
+        let worker = std::thread::spawn(move || {
             let _ = palingenesis_core::deploy::run_direct(&task, store, &prog);
         });
+        self.pe_task_worker = Some(worker);
     }
 
 }

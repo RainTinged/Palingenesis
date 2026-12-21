@@ -400,6 +400,7 @@ pub enum SbarKind {
     ImgList,
     EdList,
     PeList,
+    Log,
 }
 
 /// 滚动条几何（屏幕坐标，paint 时写入；鼠标拖动用）。
@@ -675,6 +676,8 @@ pub struct PeSetup {
     /// ramdisk 选项对象标识（自建 GUID 时撤销要一并删）
     pub rd_guid: String,
     pub storage: String,
+    /// PE 引导负载（pe.wim / boot.sdi）所在盘，如 "C:"；撤销时按它清理。
+    pub boot_storage: String,
     /// 目标摘要，如 "磁盘 0 · C: · 格式化"
     pub target: String,
     pub err: Option<String>,
@@ -722,7 +725,10 @@ pub(super) struct SetupJob {
     pub(super) pe_src: String,
     pub(super) work: String,
     pub(super) exe: String,
+    /// 镜像 / 驱动 / 任务的存储分区（保持原选择规则）。
     pub(super) store: char,
+    /// PE 引导负载（pe.wim / boot.sdi）所在盘：当前 Windows 同盘，优先当前系统卷 C:。
+    pub(super) boot_store: char,
     pub(super) uefi: bool,
     pub(super) target_disk: u32,
     pub(super) target_part: u32,
@@ -886,6 +892,8 @@ pub struct AppState {
     pub ed_list: ScrollArea,
     /// 制作启动盘：PE 版本列表的内滚状态。
     pub pe_list: ScrollArea,
+    /// 展开的部署/PE 过程日志盒内部滚动（与整页滚动分离）。
+    pub log_view: ScrollArea,
     /// 打开版本列表时把当前选中项滚进可视区（一次）。
     pub pe_list_reveal: bool,
 
@@ -925,6 +933,7 @@ pub struct AppState {
     pub sbar_img: Option<SbarGeom>,
     pub sbar_ed: Option<SbarGeom>,
     pub sbar_pe: Option<SbarGeom>,
+    pub sbar_log: Option<SbarGeom>,
     /// 正在拖动的滚动条（种类, 光标到滑块顶部的偏移）
     pub sbar_drag: Option<(SbarKind, i32)>,
     /// 镜像下载：保存目录（可自定义；默认 <exe>\ISO\）

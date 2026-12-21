@@ -550,6 +550,7 @@ pub unsafe fn draw_content(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
     app.img_list.active = false;
     app.ed_list.active = false;
     app.pe_list.active = false;
+    app.log_view.active = false;
     let h = if app.ctx == Ctx::PeTask {
         pe_task(app, c, t, w)
     } else {
@@ -597,6 +598,14 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                     !cancel_requested,
                     Action::CancelPeTask,
                 ));
+                hint = Some(if cancel_requested {
+                    "正在终止部署，请等待停止后再关闭窗口".to_string()
+                } else {
+                    "终止部署会中断写入，目标盘可能需要重新安装".to_string()
+                });
+                hint_danger = true;
+            } else if running {
+                hint = Some("已进入重建引导阶段，不能取消；请等待部署完成".into());
             }
             // 失败也能重启（回到原系统）；倒计时在弹窗里，这里只放手动兜底。
             let (label, enabled) = if failed {
@@ -635,8 +644,23 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                 buttons.push(("下一步：确认".to_string(), BtnVariant::Primary, ok, Action::Next));
             }
             3 => {
-                // 第 3 步 PE 获取：任何状态都不显示左侧 hint
-                buttons.push(("上一步".to_string(), BtnVariant::Ghost, true, Action::Back));
+                // PE 获取进行中时，把“上一步”明确成停止获取（Back 会取消后台任务并保留可续传文件）。
+                let peget_busy = matches!(
+                    app.peget.phase,
+                    PeGetPhase::Checking
+                        | PeGetPhase::Downloading
+                        | PeGetPhase::Verifying
+                        | PeGetPhase::LocalChecking
+                );
+                buttons.push((
+                    if peget_busy { "停止获取并返回".to_string() } else { "上一步".to_string() },
+                    BtnVariant::Ghost,
+                    true,
+                    Action::Back,
+                ));
+                if peget_busy {
+                    hint = Some("停止获取会保留已下载的临时文件，可稍后续传".into());
+                }
                 let can = pe_get_can_continue(app);
                 let left = pe_get_countdown_secs(app);
                 let label = if can && left > 0 {
@@ -657,6 +681,27 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                         let p = app.pe_prog_view();
                         let done = p.as_ref().map(|g| g.done).unwrap_or(false);
                         let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
+                        // WinPE 直接部署也必须有“取消部署”入口：窗口部署期间被锁定，
+                        // 用户想退出时只能先取消并等待部署 worker 真正停下。
+                        let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
+                        if running && p.as_ref().is_some_and(|g| g.phase <= 1) {
+                            let cancel_requested = palingenesis_core::deploy::pe_cancel_requested();
+                            let cancel_label = if cancel_requested { "正在取消…" } else { "取消部署" };
+                            buttons.push((
+                                cancel_label.to_string(),
+                                BtnVariant::Ghost,
+                                !cancel_requested,
+                                Action::CancelPeTask,
+                            ));
+                            hint = Some(if cancel_requested {
+                                "正在终止部署，请等待停止后再关闭窗口".to_string()
+                            } else {
+                                "终止部署会中断写入，目标盘可能需要重新安装".to_string()
+                            });
+                            hint_danger = true;
+                        } else if running {
+                            hint = Some("已进入重建引导阶段，不能取消；请等待部署完成".into());
+                        }
                         let (label, enabled) = if failed {
                             ("重启（不安装）".to_string(), true)
                         } else if done {
@@ -675,6 +720,22 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                     let failed = setup.map(|(f, _)| f).unwrap_or(false);
                     let ready = setup.map(|(_, r)| r).unwrap_or(false);
                     let restarting = deploy_restarting(app);
+                    if !modal {
+                        if app.pe_cancel_pending {
+                            hint = Some("正在撤销 PE 引导，请等待清理完成".into());
+                            hint_danger = true;
+                        } else if restarting {
+                            hint = Some("正在重启进入 PE，窗口已锁定".into());
+                            hint_danger = true;
+                        } else if !revoked && !failed {
+                            hint = Some(if ready {
+                                "退出前请先点「撤销 PE 引导」".into()
+                            } else {
+                                "窗口已锁定：退出请先点「撤销 PE 引导」".into()
+                            });
+                            hint_danger = true;
+                        }
+                    }
                     if revoked {
                         // 已撤销 PE 引导：底栏只保留主按钮「重新准备」
                         buttons.push(("重新准备".to_string(), BtnVariant::Primary, true, Action::RetryPeSetup));
@@ -751,15 +812,31 @@ pub unsafe fn footer_draw(
     }
     if let Some(hint) = &model.hint {
         let hint = hint.as_str();
-        let hw = c.measure(hint, t.font_mini, W_BODY).cx;
-        c.text(
-            area.right - t.content_side - hw,
-            top + (h - 16) / 2,
-            hint,
-            if model.hint_danger { t.danger } else { t.ink3 },
-            t.font_mini,
-            W_BODY,
-        );
+        let hh = c.measure("汉", t.font_mini, W_BODY).cy;
+        let hy = top + (h - hh) / 2;
+        if model.buttons.is_empty() {
+            let hw = c.measure(hint, t.font_mini, W_BODY).cx;
+            c.text(
+                area.right - t.content_side - hw,
+                hy,
+                hint,
+                if model.hint_danger { t.danger } else { t.ink3 },
+                t.font_mini,
+                W_BODY,
+            );
+        } else {
+            // 有按钮时 hint 只能占用按钮左侧的剩余空间；原来右对齐会直接叠在按钮上。
+            let hx = area.left + t.content_side;
+            let maxw = (x - hx).max(0);
+            c.text_ellipsis(
+                &rc(hx, hy, maxw, hh),
+                hint,
+                if model.hint_danger { t.danger } else { t.ink3 },
+                t.font_mini,
+                W_BODY,
+                false,
+            );
+        }
     }
     // 第 4 步确认页：左侧「我已备份」勾选 —— 勾上「开始部署」才可用。
     if app.page == PAGE_INSTALL && app.step == 4 {
@@ -794,6 +871,15 @@ pub unsafe fn footer_draw(
     h
 }
 
+/// 重启倒计时弹窗正文：只使用句号断句，不使用分号（用户明确要求，两种模式统一）。
+pub(super) fn restart_modal_body(is_pe: bool) -> &'static str {
+    if is_pe {
+        "系统已写入目标分区。倒计时结束后会自动重启进入全新 Windows。也可以取消，稍后手动重启。"
+    } else {
+        "重启后进入 Palingenesis PE 完成系统安装。倒计时结束后会自动重启。也可以取消，稍后手动继续。"
+    }
+}
+
 /// 重启提示弹窗：居中、半透明遮罩；左「取消自动重启」，右「立即重启（NN 秒）」。
 /// 弹窗打开时底栏不重复放主按钮；取消后弹窗消失，底部恢复手动按钮。
 pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
@@ -810,11 +896,7 @@ pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RE
     } else {
         "PE 部署准备完成，需要重启"
     };
-    let body = if is_pe {
-        "系统已写入目标分区。倒计时结束后会自动重启进入全新 Windows；也可以取消，稍后手动重启。"
-    } else {
-        "重启后进入 Palingenesis PE 完成系统安装。倒计时结束后会自动重启；也可以取消，稍后手动继续。"
-    };
+    let body = restart_modal_body(is_pe);
     let title_size = t.font_title * 3 / 4;
     let lh_t = c.measure("汉", title_size, 700).cy;
     let lines = widgets::wrap_lines(c, body, t.font_body, W_BODY, card_w - pad * 2);

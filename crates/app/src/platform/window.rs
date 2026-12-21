@@ -795,7 +795,11 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         return LRESULT(0);
                     }
                 }
-                if hit(&app.img_list) {
+                if hit(&app.log_view) {
+                    // 展开日志盒内部滚动：鼠标在盒内时只滚日志，不带动整页。
+                    let step = t.px(36);
+                    app.log_view.scroll = (app.log_view.scroll - delta.signum() * step).clamp(0, app.log_view.max);
+                } else if hit(&app.img_list) {
                     let step = t.px(30);
                     app.img_list.scroll = (app.img_list.scroll - delta.signum() * step).clamp(0, app.img_list.max);
                 } else if hit(&app.ed_list) {
@@ -952,6 +956,38 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
             info.ptMaxTrackSize = POINT { x: w, y: h };
             LRESULT(0)
         }
+        WM_QUERYENDSESSION => {
+            // 关机/注销前同样必须先终止 PE 部署；部署中不允许系统结束本会话。
+            if let Some(app) = app_of(hwnd) {
+                // 桌面端已就绪并正在调用自己的重启时（pe_restarting）放行；
+                // 其它关机/重启请求一律要求先撤销 PE 引导或等部署停止。
+                let desktop_pending = app.pe_setup_locks_close() && !app.pe_restarting;
+                if app.pe_deploy_running() || desktop_pending {
+                    let msg = if app.pe_setup_locks_close() {
+                        if app.pe_setup_ready() {
+                            "PE 部署已准备就绪，正在等待重启。\n\n请使用界面上的「立即重启，继续部署」继续；如要取消，请先点「撤销 PE 引导」。"
+                        } else {
+                            "桌面端 PE 部署准备尚未结束，不能关机或重启。\n\n请先点击底部的「撤销 PE 引导」，等撤销完成后再关机。"
+                        }
+                    } else if palingenesis_core::deploy::pe_cancel_requested() {
+                        "正在终止当前部署，部署尚未停止。\n\n请等待部署停止后再关机或重启。"
+                    } else if app.pe_prog_view().is_some_and(|p| !p.done && p.err.is_none() && p.phase <= 1) {
+                        "PE 部署仍在进行，不能关机或重启。\n\n请先点击底部的「取消部署」，等部署停止后再关机。"
+                    } else {
+                        "已进入重建引导阶段，此阶段不能取消，也不能关机或重启。\n\n请等待部署完成。"
+                    };
+                    let text = wide_null(msg);
+                    let _ = MessageBoxW(
+                        hwnd,
+                        windows::core::PCWSTR(text.as_ptr()),
+                        w!("Palingenesis"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    return LRESULT(0);
+                }
+            }
+            LRESULT(1)
+        }
         WM_CLOSE => {
             // 关窗统一安全收尾：先按统一活动任务表确认（备份 / PE 准备 / 下载 / PE 写盘 / 还原…），
             // 再取消并等待所有可取消的后台 worker / 子进程退出，最后才 DestroyWindow。
@@ -960,6 +996,37 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                     // QA 视觉模拟没有真实后台任务：直接关闭，不进入取消/清理流程。
                     app.save_dl();
                 } else {
+                    // PE 真部署期间强制锁窗：不能直接销毁窗口，必须先在界面点“取消部署”，
+                    // 等部署 worker 真正退出后才能关闭；否则会留下半写入的目标盘。
+                    if app.pe_deploy_running() || app.pe_setup_locks_close() {
+                        let msg = if app.pe_setup_locks_close() {
+                            if app.pe_cancel_pending {
+                                "正在撤销 PE 引导，清理尚未完成。\n\n必须等撤销完成后再关闭窗口。"
+                            } else if app.pe_restarting {
+                                "正在重启进入 PE 完成部署，窗口已锁定，不能关闭。"
+                            } else if app.pe_setup_ready() {
+                                "PE 部署已准备就绪，正在等待重启，窗口已锁定，不能关闭。\n\n要现在继续部署，请点「立即重启，继续部署」；要退出，请先点「撤销 PE 引导」，等撤销完成后再关闭窗口。"
+                            } else {
+                                "桌面端正在准备 PE 部署（写入 PE 负载 / 注册一次性引导），窗口已锁定，不能关闭。\n\n如需退出，请先点击底部的「撤销 PE 引导」，等撤销完成后再关闭窗口。"
+                            }
+                        } else if palingenesis_core::deploy::pe_cancel_requested() {
+                            "正在终止当前部署，部署尚未停止。\n\n必须等部署停止后才能关闭窗口，请稍候再试。"
+                        } else if app.pe_prog_view().is_some_and(|p| !p.done && p.err.is_none() && p.phase <= 1) {
+                            "PE 部署仍在进行并正在写入目标磁盘，窗口已锁定，不能关闭。\n\n如需退出，请先点击底部的「取消部署」，等部署停止后再关闭窗口。\n\n直接关闭会让磁盘停在半完成状态。"
+                        } else if app.pe_prog_view().is_some_and(|p| p.failed()) {
+                            "部署已经失败，正在收尾，请稍候再关闭窗口。"
+                        } else {
+                            "已进入重建引导阶段，此阶段不能取消，请等待部署完成。\n\n窗口保持锁定，完成后会自动重启进入新系统。"
+                        };
+                        let text = wide_null(msg);
+                        let _ = MessageBoxW(
+                            hwnd,
+                            windows::core::PCWSTR(text.as_ptr()),
+                            w!("Palingenesis"),
+                            MB_OK | MB_ICONWARNING,
+                        );
+                        return LRESULT(0);
+                    }
                     let tasks = app.active_tasks();
                     if tasks.any() {
                         // QA 钩子：PAL_CLOSE_CONFIRM=yes 时跳过确认（自动化测试用）
@@ -1038,6 +1105,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     app.sbar_img = None;
     app.sbar_ed = None;
     app.sbar_pe = None;
+    app.sbar_log = None;
     app.dl_chip = None;
 
     let c = Canvas::begin(hdc, w, h, dpi);
@@ -1473,7 +1541,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let name = "Palingenesis";
     c.text(lx + lg + 9, (tb_h - c.measure(name, t.font_caption, W_STRONG).cy) / 2, name, t.ink, t.font_caption, W_STRONG);
     let nw = c.measure(name, t.font_caption, W_STRONG).cx;
-    let sub = if pe_task { "- 正在部署 · WinPE 环境" } else if app.ctx == Ctx::PeFresh { "- Windows 系统重装工具 · WinPE" } else { "- Windows 系统重装工具" };
+    // 标题栏保留原工具名，只在末尾追加运行环境；后缀由当前 ctx 统一给出（启动时实时检测）。
+    let sub = crate::state::window_title_suffix(app.ctx);
     c.text(lx + lg + 9 + nw + 6, (tb_h - c.measure(sub, t.font_caption, W_BODY).cy) / 2, sub, t.ink3, t.font_caption, W_BODY);
     // 窗控按钮
     let btns = titlebar_buttons(&t, w);
