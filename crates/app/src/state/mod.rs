@@ -120,7 +120,9 @@ impl AppState {
             // 先按磁盘号 + 字节偏移找回原选择，不能因为列表序号变化或
             // 硬件快照刷新就把 PE 下用户选的数据分区静默改回系统盘。
             self.part_sel = if let Some(i) = old_key.and_then(|(disk, offset)| {
-                self.parts.iter().position(|p| p.disk_index == disk && p.offset == offset)
+                self.parts
+                    .iter()
+                    .position(|p| p.disk_index == disk && p.offset == offset)
             }) {
                 i
             } else {
@@ -151,8 +153,6 @@ impl AppState {
         #[cfg(debug_assertions)]
         crate::debug_hooks::qa_confirm_demo(self);
     }
-
-
 }
 
 /// 将一次轻量可用内存采样合并进当前快照；返回值 = 是否真的发生了变化。
@@ -165,10 +165,12 @@ fn apply_live_memory(snapshot: &mut palingenesis_core::hw::Snapshot, available: 
 }
 
 fn toggled_hw_pin(current: Option<u64>, part: u64) -> Option<u64> {
-    if current == Some(part) { None } else { Some(part) }
+    if current == Some(part) {
+        None
+    } else {
+        Some(part)
+    }
 }
-
-
 
 /// 第 3 步 PE 显示名：FirPE-V1.9.3.iso → "FirPE 1.9.3"；其它取去扩展名文件名。
 pub fn pe_display_name(c: &palingenesis_core::peboot::PeCandidate) -> String {
@@ -241,8 +243,9 @@ fn peget_apply_scan(g: &mut PeGetState, scan: palingenesis_core::peboot::PeScan)
             g.scan[0].file_name
         ));
     } else {
-        g.logs
-            .push(format!("自动扫描软件 PE 目录：检测到 {n} 个可用 PE，等待用户选择"));
+        g.logs.push(format!(
+            "自动扫描软件 PE 目录：检测到 {n} 个可用 PE，等待用户选择"
+        ));
     }
 }
 
@@ -380,9 +383,15 @@ fn peget_download_worker(
         // 已进入 curl 回退并得到 HTTP 403 等最终状态时，优先按 HTTP 错误展示，
         // 不能因为句子里提到「证书」就盖成「HTTPS 证书校验失败」。
         let is_cert = !is_http
-            && (low.contains("ssl/tls handshake") || low.contains("certificate") || low.contains("ssl connect error")
-                || e.contains("证书") || e.contains("吊销") || e.contains("80092013") || e.contains("80090322")
-                || low.contains("wrong principal") || low.contains("schannel:"));
+            && (low.contains("ssl/tls handshake")
+                || low.contains("certificate")
+                || low.contains("ssl connect error")
+                || e.contains("证书")
+                || e.contains("吊销")
+                || e.contains("80092013")
+                || e.contains("80090322")
+                || low.contains("wrong principal")
+                || low.contains("schannel:"));
         let is_net = low.contains("timeout")
             || low.contains("connect")
             || low.contains("resolve")
@@ -488,13 +497,15 @@ pub(crate) fn pe_resume_base_logs(
     app: &AppState,
     prog: Option<&palingenesis_core::deploy::PeProgress>,
 ) -> Vec<String> {
-    let task = palingenesis_core::deploy::find_task().map(|(_, _, t)| t).or_else(|| {
-        let store = prog
-            .and_then(|p| p.store.chars().next())
-            .filter(|c| *c != '—')?;
-        let p = format!("{store}:\\Palingenesis\\task.json");
-        palingenesis_core::deploy::read_task(&p).ok()
-    });
+    let task = palingenesis_core::deploy::find_task()
+        .map(|(_, _, t)| t)
+        .or_else(|| {
+            let store = prog
+                .and_then(|p| p.store.chars().next())
+                .filter(|c| *c != '—')?;
+            let p = format!("{store}:\\Palingenesis\\task.json");
+            palingenesis_core::deploy::read_task(&p).ok()
+        });
     let iso_name = app
         .peget
         .chosen
@@ -518,11 +529,7 @@ pub(crate) fn pe_resume_base_logs(
             } else {
                 t.bcd_guid.clone()
             },
-            t.storage_vol
-                .chars()
-                .next()
-                .unwrap_or('C')
-                .to_string(),
+            t.storage_vol.chars().next().unwrap_or('C').to_string(),
             t.target_disk,
             t.target_part,
             t.target_vol.clone(),
@@ -536,7 +543,9 @@ pub(crate) fn pe_resume_base_logs(
                 .to_string(),
             app.target().map(|p| p.disk_index).unwrap_or(0),
             app.target().map(|p| p.number).unwrap_or(0),
-            app.target().map(|p| p.vol.clone()).unwrap_or_else(|| "C:".to_string()),
+            app.target()
+                .map(|p| p.vol.clone())
+                .unwrap_or_else(|| "C:".to_string()),
             app.opt_format_partition,
             app.opt_add_boot,
         ),
@@ -578,11 +587,7 @@ fn path_under(path: &str, root: &str) -> bool {
     p.starts_with(&r)
 }
 
-fn setup_set(
-    shared: &std::sync::Arc<std::sync::Mutex<PeSetup>>,
-    phase: u8,
-    msg: &str,
-) {
+fn setup_set(shared: &std::sync::Arc<std::sync::Mutex<PeSetup>>, phase: u8, msg: &str) {
     if let Ok(mut g) = shared.lock() {
         g.phase = phase;
         g.msg = msg.to_string();
@@ -623,14 +628,16 @@ fn store_has_min_space(p: &palingenesis_core::target::Part) -> bool {
     // bootmgr / WinPE 预启动阶段只能读普通文件系统；ReFS、Storage Spaces、
     // 已解锁但未解密给 bootmgr 的 BitLocker 卷会在当前 Windows 里写入成功、重启后 0xc000000e。
     // 只选未加密的 NTFS/exFAT 普通分区（exFAT 解决 >4GB 镜像；FAT32 单个 WIM 可能放不下）。
-    p.fs.as_deref().is_some_and(|f| {
-        f.eq_ignore_ascii_case("NTFS") || f.eq_ignore_ascii_case("exFAT")
-    })
+    p.fs.as_deref()
+        .is_some_and(|f| f.eq_ignore_ascii_case("NTFS") || f.eq_ignore_ascii_case("exFAT"))
 }
 
 /// 存储分区的唯一选择规则：非目标分区、有盘符且≥4 GiB；优先另一块盘，再选剩余空间最大的。
 /// 备份默认目录、PE 获取/准备、直接部署与驱动清理必须共用这一处，避免规则漂移。
-fn pick_store_part<'a>(parts: &'a [palingenesis_core::target::Part], target: &palingenesis_core::target::Part) -> Option<&'a palingenesis_core::target::Part> {
+fn pick_store_part<'a>(
+    parts: &'a [palingenesis_core::target::Part],
+    target: &palingenesis_core::target::Part,
+) -> Option<&'a palingenesis_core::target::Part> {
     parts
         .iter()
         .filter(|x| !(x.disk_index == target.disk_index && x.offset == target.offset))
@@ -658,7 +665,6 @@ fn pick_pe_boot_store<'a>(
         .filter(|x| store_has_min_space(x))
         .max_by_key(|x| store_free_bytes(x))
 }
-
 
 /// 本次 PE 准备临时工作目录的清理守卫：成功 / 失败 / 取消任何出口都会删掉本次 work
 /// （必要的日志在运行期已经双写到本机与存储分区 logs，不依赖这里）。
@@ -710,7 +716,10 @@ fn run_pe_setup(
     };
     // 上一轮残留先清掉；本轮成功 seal 后才 armed，提前退出由 Drop 清理。
     palingenesis_core::options::cleanup_password_secret(job.store);
-    let mut secret_guard = StagedSecretGuard { store: job.store, armed: false };
+    let mut secret_guard = StagedSecretGuard {
+        store: job.store,
+        armed: false,
+    };
     // 统一日志：本机每日一份，同时镜像到存储分区（PE 里也能看）。
     // 注意：不改写为 work\logs，否则会覆盖 build_setup_job 设定的全局存储分区镜像路径。
     palingenesis_core::log::init();
@@ -736,11 +745,18 @@ fn run_pe_setup(
         return;
     }
     for (name, path, ok) in palingenesis_core::check_tools() {
-        raw_log(&format!("工具 {name} = {path}{}", if ok { "" } else { "（缺失）" }));
+        raw_log(&format!(
+            "工具 {name} = {path}{}",
+            if ok { "" } else { "（缺失）" }
+        ));
     }
     raw_log(&format!(
         "管理员={}",
-        if palingenesis_core::is_admin() { "是" } else { "否" }
+        if palingenesis_core::is_admin() {
+            "是"
+        } else {
+            "否"
+        }
     ));
     raw_log(&format!("PE 源 = {}", job.pe_src));
     let steps = palingenesis_core::peboot::stage_a(&job.pe_src, &job.work, &job.exe);
@@ -823,9 +839,9 @@ fn run_pe_setup(
                 push_log("[ok] 注入程序与钩子 — 程序 / 运行库 / /pe-task 钩子已写入")
             }
             "校验 WIM" => push_log("[ok] 校验 WIM — 完整性通过"),
-            "解包核对" => push_log(
-                "[ok] 解包核对 — 程序 / 任务 / 钩子 3 项都能取回，钩子里含 /pe-task",
-            ),
+            "解包核对" => {
+                push_log("[ok] 解包核对 — 程序 / 任务 / 钩子 3 项都能取回，钩子里含 /pe-task")
+            }
             "准备 boot.sdi" => push_log("[ok] 准备 boot.sdi"),
             "BCD 计划（dry-run）" => push_log("[ok] BCD 计划（dry-run）"),
             _ => {}
@@ -885,7 +901,8 @@ fn run_pe_setup(
     };
     // P2-02：密码不进 task.json——移到独立文件（尽力 ACL 为 SYSTEM/Administrators），
     // 由 PE 在 apply 前读取并消费。暂存失败直接停止，避免继续写出含密码的任务。
-    if let Err(e) = palingenesis_core::options::seal_install_password(job.store, &mut task.install) {
+    if let Err(e) = palingenesis_core::options::seal_install_password(job.store, &mut task.install)
+    {
         let m = split_err(&mut raw_log, "暂存登录凭据失败：", e);
         push_log(&format!("[fail] seal_password — {m}"));
         setup_fail(&shared, m);
@@ -914,7 +931,11 @@ fn run_pe_setup(
                 &mut raw_log,
             ) {
                 let m = split_err(&mut raw_log, "复制镜像失败：", e);
-                let suffix = if copy_total > 1 { format!("（{}/{copy_total}）", n + 1) } else { String::new() };
+                let suffix = if copy_total > 1 {
+                    format!("（{}/{copy_total}）", n + 1)
+                } else {
+                    String::new()
+                };
                 push_log(&format!("[fail] copy_image{suffix} — {m}"));
                 setup_fail(&shared, m);
                 return;
@@ -953,11 +974,7 @@ fn run_pe_setup(
     ));
     push_log(&format!(
         "task.json：target disk={} part={} vol={} · format={} · add_boot={}",
-        task.target_disk,
-        task.target_part,
-        task.target_vol,
-        task.format_partition,
-        task.add_boot
+        task.target_disk, task.target_part, task.target_vol, task.format_partition, task.add_boot
     ));
     push_log("task.json：驱动 = 默认 Drivers\\User（按目标系统 Win7 / Win10 / Win11 读取）+ 自定义目录（同时生效；同名相对路径自定义覆盖默认，不按系统区分）");
     if let Ok(mut g) = shared.lock() {
@@ -967,7 +984,12 @@ fn run_pe_setup(
     }
 
     setup_set(&shared, 3, "注册一次性 PE 引导项…");
-    match palingenesis_core::peboot::install_entry(job.boot_store, job.store, job.uefi, &mut raw_log) {
+    match palingenesis_core::peboot::install_entry(
+        job.boot_store,
+        job.store,
+        job.uefi,
+        &mut raw_log,
+    ) {
         Ok(entry) => {
             let guid = entry.guid.clone();
             let rd = entry.rd.clone();
@@ -999,12 +1021,7 @@ fn run_pe_setup(
                 let m = split_err(&mut raw_log, "写任务文件失败：", e);
                 push_log(&format!("[fail] write_task — {m}"));
                 // 任务文件没写成就不能留引导项：重启进 PE 也没任务可跑
-                palingenesis_core::peboot::uninstall_entry(
-                    &guid,
-                    &rd,
-                    job.uefi,
-                    &mut raw_log,
-                );
+                palingenesis_core::peboot::uninstall_entry(&guid, &rd, job.uefi, &mut raw_log);
                 push_log(&format!("[!] 已卸载刚创建的 PE 引导项 {guid}"));
                 setup_fail(&shared, m);
                 return;
@@ -1059,7 +1076,10 @@ mod tests {
         };
         peget_apply_scan(
             &mut g,
-            PeScan { candidates: vec![c.clone()], rejected: Vec::new() },
+            PeScan {
+                candidates: vec![c.clone()],
+                rejected: Vec::new(),
+            },
         );
         assert_eq!(g.phase, PeGetPhase::Fail, "扫描到本地 PE 也不能跳过失败页");
         assert!(g.chosen.is_none(), "不能自动选用本地 PE");
@@ -1080,19 +1100,38 @@ mod tests {
     #[test]
     fn peget_watch_debounces_directory_changes() {
         let (mut base, mut watch, mut hits) = (0u64, 0u64, 0u8);
-        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 100));
+        assert!(!super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 100
+        ));
         assert_eq!(base, 100);
-        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 100));
+        assert!(!super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 100
+        ));
         // 复制开始：签名变化，下一次采样仍一致才返回 true。
-        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 200));
-        assert!(super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 200));
+        assert!(!super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 200
+        ));
+        assert!(super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 200
+        ));
         // 启动扫描后由 peget_start_scan 把 base 设为 200；期间再变化不重复触发。
         base = 200;
-        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 200));
-        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 300));
-        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 400), "边复制边变不应触发");
-        assert!(!super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 500));
-        assert!(super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 500));
+        assert!(!super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 200
+        ));
+        assert!(!super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 300
+        ));
+        assert!(
+            !super::peget::peget_watch_step(&mut base, &mut watch, &mut hits, 400),
+            "边复制边变不应触发"
+        );
+        assert!(!super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 500
+        ));
+        assert!(super::peget::peget_watch_step(
+            &mut base, &mut watch, &mut hits, 500
+        ));
     }
 
     #[test]
@@ -1102,7 +1141,10 @@ mod tests {
         snap.memory.available = Some(5 << 30);
         assert!(apply_live_memory(&mut snap, 6 << 30));
         assert_eq!(snap.memory.available, Some(6 << 30));
-        assert!(!apply_live_memory(&mut snap, 6 << 30), "相同采样不应触发重绘");
+        assert!(
+            !apply_live_memory(&mut snap, 6 << 30),
+            "相同采样不应触发重绘"
+        );
         assert!(apply_live_memory(&mut snap, 7 << 30));
     }
 
@@ -1117,7 +1159,10 @@ mod tests {
     fn sha_mismatch_blocks_next_and_write_but_missing_hash_does_not() {
         let mut s = AppState::new(Ctx::Desktop);
         s.st_step = 1;
-        s.st_dl = Some(Prog { pct: 100.0, done: true });
+        s.st_dl = Some(Prog {
+            pct: 100.0,
+            done: true,
+        });
         s.st_dl_verified = Some(false);
         let _ = s.do_action(Action::StNext);
         assert_eq!(s.st_step, 1, "SHA 不匹配不能进入 U 盘确认");
@@ -1164,7 +1209,6 @@ mod tests {
         assert!(s.pe_setup.is_none());
         assert!(s.pe_revoked);
     }
-
 
     // ---------------- P1 回归测试（纯逻辑 / 状态机 / 临时目录，不碰真实盘） ----------------
 
@@ -1333,16 +1377,30 @@ mod tests {
         s.img_sel = 7; // 旧下标（无效）不能沿用
         let _ = s.do_action(Action::DlInstallAt(0, 0));
         assert_eq!(s.page, PAGE_INSTALL, "应回到安装页");
-        assert_eq!(s.step, STEP_IMAGE, "必须回第 1 步等重扫，不能再直接跳第 2 步");
-        assert_eq!(s.img_want_path.as_deref(), Some(file.to_string_lossy().as_ref()));
+        assert_eq!(
+            s.step, STEP_IMAGE,
+            "必须回第 1 步等重扫，不能再直接跳第 2 步"
+        );
+        assert_eq!(
+            s.img_want_path.as_deref(),
+            Some(file.to_string_lossy().as_ref())
+        );
         assert!(s.img_rescan_on_install, "应触发回安装页重扫");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn peget_reuses_completed_firpe_download_and_ignores_partial() {
-        let Some(sys) = mock::DL_SYSTEMS.iter().position(|s| s.pe) else { return };
-        let Some(pick) = mock::DL_SYSTEMS[sys].versions.iter().position(|v| !v.url.is_empty()) else { return };
+        let Some(sys) = mock::DL_SYSTEMS.iter().position(|s| s.pe) else {
+            return;
+        };
+        let Some(pick) = mock::DL_SYSTEMS[sys]
+            .versions
+            .iter()
+            .position(|v| !v.url.is_empty())
+        else {
+            return;
+        };
         let file = mock::DL_SYSTEMS[sys].versions[pick].file.to_string();
         let dir = test_dir("firpe-reuse");
         let path = dir.join(&file);
@@ -1351,9 +1409,16 @@ mod tests {
         s.dl_queue.clear();
         s.dl_queue.push(dl_task(sys, pick, &dir.to_string_lossy()));
         s.dl_queue[0].done = true;
-        assert_eq!(s.peget_existing_firpe().as_deref(), Some(path.to_string_lossy().as_ref()), "已完成下载的 FirPE 应该被复用，而不是重新下载");
+        assert_eq!(
+            s.peget_existing_firpe().as_deref(),
+            Some(path.to_string_lossy().as_ref()),
+            "已完成下载的 FirPE 应该被复用，而不是重新下载"
+        );
         std::fs::write(format!("{}.aria2", path.display()), b"ctl").unwrap();
-        assert!(s.peget_existing_firpe().is_none(), "带 .aria2 的半成品不能当完整 PE 复用");
+        assert!(
+            s.peget_existing_firpe().is_none(),
+            "带 .aria2 的半成品不能当完整 PE 复用"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1389,7 +1454,10 @@ mod tests {
         s.load_dl_from(&state_path.to_string_lossy());
         assert!(!s.dl_save_custom, "旧版默认 ISO 不应被当成用户自定义目录");
         assert_eq!(s.dl_save_dir, new_s, "默认下载目录必须指向当前 exe 的 ISO");
-        assert_eq!(s.dl_queue[0].dir, new_s, "旧版暂停任务继续时应落到当前版本的 ISO");
+        assert_eq!(
+            s.dl_queue[0].dir, new_s,
+            "旧版暂停任务继续时应落到当前版本的 ISO"
+        );
         assert_eq!(s.dl_queue[0].pct, 15.0);
         assert_eq!(s.dl_queue[0].bytes, 100);
         assert_eq!(s.dl_queue[1].dir, old_s, "已完成记录保留原路径作为历史");
@@ -1414,7 +1482,10 @@ mod tests {
         assert_eq!(t.bytes, 12345, "暂停后继续不能把已下载字节清零");
         assert_eq!(t.pct, 42.0, "暂停后继续不能把百分比清零");
         assert!(t.req.is_some(), "继续后应重新派发 worker");
-        let worker = t.worker.clone().expect("DlTask.worker 必须创建，否则关窗/重下无法等待 worker");
+        let worker = t
+            .worker
+            .clone()
+            .expect("DlTask.worker 必须创建，否则关窗/重下无法等待 worker");
 
         // 模拟旧 worker 还没退出：继续必须等它结束后才允许启动另一个 aria2。
         s.pause_task(0);
@@ -1427,7 +1498,10 @@ mod tests {
         });
         let t0 = std::time::Instant::now();
         s.start_task_at(0);
-        assert!(t0.elapsed() >= std::time::Duration::from_millis(30), "应等待旧 worker 退出");
+        assert!(
+            t0.elapsed() >= std::time::Duration::from_millis(30),
+            "应等待旧 worker 退出"
+        );
         assert!(s.dl_queue[0].req.is_some());
         assert_eq!(s.dl_queue[0].bytes, 12345);
         assert_eq!(s.dl_queue[0].pct, 42.0);
@@ -1489,10 +1563,21 @@ mod tests {
         s.img_want_path = None;
         s.pe_autoretry = false;
         assert!(s.tick(2));
-        assert!(s.dl_queue[0].done && s.dl_queue[1].done, "同一 tick 两个完成都要收尾");
+        assert!(
+            s.dl_queue[0].done && s.dl_queue[1].done,
+            "同一 tick 两个完成都要收尾"
+        );
         assert!(s.dl_queue[0].worker.is_none() && s.dl_queue[1].worker.is_none());
-        let want = format!("{}{}", d1.to_string_lossy(), mock::DL_SYSTEMS[1].versions[0].file);
-        assert_eq!(s.img_want_path.as_deref(), Some(want.as_str()), "期望路径取最后一个完成项");
+        let want = format!(
+            "{}{}",
+            d1.to_string_lossy(),
+            mock::DL_SYSTEMS[1].versions[0].file
+        );
+        assert_eq!(
+            s.img_want_path.as_deref(),
+            Some(want.as_str()),
+            "期望路径取最后一个完成项"
+        );
         assert!(s.img_rescan_on_install);
         let _ = std::fs::remove_dir_all(&d0);
         let _ = std::fs::remove_dir_all(&d1);
@@ -1567,7 +1652,9 @@ mod tests {
             w2.store(false, Ordering::SeqCst);
         });
         let mut t = dl_task(0, 0, &dir.to_string_lossy());
-        t.live = Some(std::sync::Arc::new(std::sync::Mutex::new(DlLive::default())));
+        t.live = Some(std::sync::Arc::new(
+            std::sync::Mutex::new(DlLive::default()),
+        ));
         t.cancel = Some(cancel.clone());
         t.pid = Some(std::sync::Arc::new(AtomicU32::new(0)));
         t.worker = Some(worker.clone());
@@ -1576,7 +1663,10 @@ mod tests {
         s.prepare_for_close();
         assert!(cancel.canceled(), "关窗前必须置取消令牌");
         assert!(!worker.load(Ordering::SeqCst), "必须等 worker 真正退出");
-        assert!(t0.elapsed() >= std::time::Duration::from_millis(35), "应确实等待了 worker");
+        assert!(
+            t0.elapsed() >= std::time::Duration::from_millis(35),
+            "应确实等待了 worker"
+        );
         assert!(!s.active_tasks().any(), "worker 退出后不再算活动任务");
         th.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1590,7 +1680,9 @@ mod tests {
         s.dl_retiring.clear();
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         s.pe_setup_cancel = Some(cancel.clone());
-        s.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(PeSetup::default())));
+        s.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            PeSetup::default(),
+        )));
         let wc = cancel.clone();
         s.pe_setup_worker = Some(std::thread::spawn(move || {
             while !wc.load(Ordering::SeqCst) {
@@ -1615,11 +1707,16 @@ mod tests {
         assert_eq!(s.drop_page(), PAGE_INSTALL);
         s.navigate_for_drop();
         assert_eq!(s.step, STEP_IMAGE, "拖放回安装第 1 步");
-        assert!(!s.peget_busy.load(Ordering::SeqCst), "必须取消第 3 步 PE 获取后台任务");
+        assert!(
+            !s.peget_busy.load(Ordering::SeqCst),
+            "必须取消第 3 步 PE 获取后台任务"
+        );
         assert!(s.peget.auto_at.is_none());
         // PE 准备中（第 5 步）拖放回第 1 步 / 去别的页都要先过守卫。
         s.step = STEP_DEPLOY;
-        s.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(PeSetup::default())));
+        s.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            PeSetup::default(),
+        )));
         assert_eq!(s.leave_guard(PAGE_INSTALL), LeaveGuard::PeSetupPreparing);
         assert_eq!(s.leave_guard(PAGE_PEWRITE), LeaveGuard::PeSetupPreparing);
         s.pe_setup.as_ref().unwrap().lock().unwrap().phase = 4;
@@ -1719,7 +1816,10 @@ mod tests {
         let p = pe_log_mirror_dir('E');
         assert!(p.starts_with("E:"), "{p}");
         assert!(p.ends_with("logs"), "{p}");
-        assert!(!p.contains("palingenesis-pe-"), "日志镜像目录不能是临时 work/logs：{p}");
+        assert!(
+            !p.contains("palingenesis-pe-"),
+            "日志镜像目录不能是临时 work/logs：{p}"
+        );
         let dir = test_dir("workguard");
         let f = dir.join("boot").join("pe.wim");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -1745,24 +1845,103 @@ mod tests {
     }
 
     #[test]
-    fn install_options_only_carry_password_when_a_username_is_set() {
+    fn unattended_gates_account_fields_and_defaults_to_administrator() {
         let mut s = AppState::new(Ctx::Desktop);
-        s.adv_a2_pw = "Secret!<&".into();
-        s.adv_a2_auto = true;
-        // 没有用户名：密码不会被 XML/hive 使用，不得进入 Task/暂存。
-        let opt = s.build_install_options();
-        assert!(opt.password.is_empty());
-        assert!(!opt.auto_logon);
-        // 有用户名：密码保留在内存选项里，供暂存文件与自动登录/建户使用；auto_logon 仅在勾选时置位。
+        s.adv_a1 = "PC-01".into();
         s.adv_a2_user = "Alice".into();
-        s.adv_a2_auto = false;
+        s.adv_a2_pw = "Secret!<&".into();
+        // 没开无人值守：这些输入仅在界面上被锁住，即使状态里留着值也绝不进入 Task/暂存。
         let opt = s.build_install_options();
-        assert_eq!(opt.password, "Secret!<&");
-        assert!(!opt.auto_logon);
-        s.adv_a2_auto = true;
+        assert!(!opt.unattended);
+        assert_eq!(opt.computer_name, "");
+        assert_eq!(opt.username, "");
+        assert!(opt.password.is_empty());
+        assert_eq!(opt.effective_username(), "");
+
+        // 开启无人值守：三项才生效，自动登录是模板内部固定行为。
+        s.adv_unattended = true;
         let opt = s.build_install_options();
-        assert!(opt.auto_logon);
+        assert!(opt.unattended);
+        assert_eq!(opt.computer_name, "PC-01");
         assert_eq!(opt.username, "Alice");
+        assert_eq!(opt.password, "Secret!<&");
+
+        // 用户名留空：统一按 Administrator 写入 LocalAccounts 模板。
+        s.adv_a2_user.clear();
+        let opt = s.build_install_options();
+        assert_eq!(opt.username, "Administrator");
+        assert_eq!(opt.effective_username(), "Administrator");
+        assert_eq!(opt.password, "Secret!<&");
+
+        // 显式填 Administrator 走同一条路径。
+        s.adv_a2_user = "Administrator".into();
+        let opt = s.build_install_options();
+        assert_eq!(opt.username, "Administrator");
+
+        // 关闭无人值守后，即使残留了焦点也拒绝继续输入字符（只清掉焦点并请重绘）。
+        s.adv_unattended = false;
+        let before_name = s.adv_a1.clone();
+        s.adv_text_focus = Some(ADV_F_A1);
+        assert!(s.adv_handle_char(b'x' as u16));
+        assert_eq!(s.adv_a1, before_name, "禁用后不得改动计算机名");
+        assert_eq!(s.adv_text_focus, None);
+    }
+
+    #[test]
+    fn unattended_toggle_forces_off_skip_nro_and_blocks_it() {
+        let mut s = AppState::new(Ctx::Desktop);
+        let a = src(
+            "D:/iso/win11.iso",
+            vec![wim(1, "Windows 11 专业版", "Professional")],
+        );
+        s.images = Some(std::sync::Arc::new(vec![a]));
+        s.img_sel = 0;
+        s.select_default_edition();
+        assert!(s.is_win11_target());
+        s.adv_e10 = true;
+        assert!(s.build_install_options().bypass_nro);
+
+        // 开启无人值守必须自动关掉“跳过 Win11 联网账户要求”。
+        s.do_action(Action::AdvToggle(ADV_T_UNATTENDED));
+        assert!(s.adv_unattended);
+        assert!(!s.adv_e10);
+        assert!(!s.build_install_options().bypass_nro);
+
+        // 无人值守开着时，再点跳过联网开关无效。
+        s.do_action(Action::AdvToggle(ADV_T_E10));
+        assert!(!s.adv_e10);
+
+        // 关掉无人值守后，跳过联网恢复可用。
+        s.do_action(Action::AdvToggle(ADV_T_UNATTENDED));
+        assert!(!s.adv_unattended);
+        s.do_action(Action::AdvToggle(ADV_T_E10));
+        assert!(s.adv_e10);
+        assert!(s.build_install_options().bypass_nro);
+    }
+
+    #[test]
+    fn unattended_locks_computer_name_and_account_fields() {
+        let mut s = AppState::new(Ctx::Desktop);
+        // 无人值守关闭时：输入焦点不响应。
+        s.do_action(Action::AdvField(ADV_F_A1));
+        assert_eq!(s.adv_text_focus, None);
+        s.adv_a2_user = "Alice".into();
+        assert!(!s.build_install_options().unattended);
+
+        s.do_action(Action::AdvToggle(ADV_T_UNATTENDED));
+        assert!(s.adv_unattended);
+        assert!(s.build_install_options().unattended);
+        s.do_action(Action::AdvField(ADV_F_A1));
+        assert_eq!(s.adv_text_focus, Some(ADV_F_A1));
+        s.do_action(Action::AdvField(ADV_F_A2USER));
+        assert_eq!(s.adv_text_focus, Some(ADV_F_A2USER));
+
+        // 关掉无人值守后 focus 被清空，再次点输入框也不会重新获得焦点。
+        s.do_action(Action::AdvToggle(ADV_T_UNATTENDED));
+        assert_eq!(s.adv_text_focus, None);
+        s.do_action(Action::AdvField(ADV_F_A2USER));
+        assert_eq!(s.adv_text_focus, None);
+        assert!(!s.build_install_options().unattended);
     }
 
     #[test]
@@ -1795,85 +1974,186 @@ mod tests {
             removable: false,
         };
         // free_gb=3 是向下截断，真实剩余 4 GiB+123 字节应满足 4 GiB 门槛。
-        assert!(store_has_min_space(&base), "4 GiB+ 应可用，不能被 free_gb 截断误杀");
+        assert!(
+            store_has_min_space(&base),
+            "4 GiB+ 应可用，不能被 free_gb 截断误杀"
+        );
         assert_eq!(store_free_bytes(&base), 4 * GIB + 123);
         let just_under = palingenesis_core::target::Part {
             free_bytes: Some(4 * GIB - 1),
             free_gb: 4,
             ..base.clone()
         };
-        assert!(!store_has_min_space(&just_under), "差 1 字节也不能因 free_gb=4 就放行");
+        assert!(
+            !store_has_min_space(&just_under),
+            "差 1 字节也不能因 free_gb=4 就放行"
+        );
         let fallback = palingenesis_core::target::Part {
             free_bytes: None,
             free_gb: 4,
             ..base
         };
-        assert!(store_has_min_space(&fallback), "旧快照没有 free_bytes 时退回 free_gb");
+        assert!(
+            store_has_min_space(&fallback),
+            "旧快照没有 free_bytes 时退回 free_gb"
+        );
         assert_eq!(store_free_bytes(&fallback), 4 * GIB);
-        let encrypted = palingenesis_core::target::Part { encrypted: true, ..fallback.clone() };
-        assert!(!store_has_min_space(&encrypted), "已解锁的 BitLocker 卷 bootmgr 预启动也读不了，不能当 PE 存储卷");
-        let refs = palingenesis_core::target::Part { fs: Some("ReFS".into()), ..fallback.clone() };
+        let encrypted = palingenesis_core::target::Part {
+            encrypted: true,
+            ..fallback.clone()
+        };
+        assert!(
+            !store_has_min_space(&encrypted),
+            "已解锁的 BitLocker 卷 bootmgr 预启动也读不了，不能当 PE 存储卷"
+        );
+        let refs = palingenesis_core::target::Part {
+            fs: Some("ReFS".into()),
+            ..fallback.clone()
+        };
         assert!(!store_has_min_space(&refs), "ReFS 不能当预启动 PE 存储卷");
-        let dynamic = palingenesis_core::target::Part { dynamic: true, ..fallback };
-        assert!(!store_has_min_space(&dynamic), "动态磁盘/存储池不能当 PE 存储卷");
+        let dynamic = palingenesis_core::target::Part {
+            dynamic: true,
+            ..fallback
+        };
+        assert!(
+            !store_has_min_space(&dynamic),
+            "动态磁盘/存储池不能当 PE 存储卷"
+        );
     }
 
     #[test]
     fn pick_store_part_skips_target_and_prefers_largest_other_disk() {
         const GIB: u64 = 1024 * 1024 * 1024;
         let target = palingenesis_core::target::Part {
-            vol: "C:".into(), letter: Some('C'), disk_name: String::new(), disk_index: 0,
-            offset: 0, number: 1, primary: true, active: false, dynamic: false,
-            size: String::new(), size_bytes: 0, free: String::new(), free_gb: 0,
-            free_bytes: Some(100 * GIB), label: String::new(), fs: Some("NTFS".into()), gpt: true,
-            disk_has_esp: false, encrypted: false, locked: false, status: String::new(),
-            current: false, old_system: false, removable: false,
+            vol: "C:".into(),
+            letter: Some('C'),
+            disk_name: String::new(),
+            disk_index: 0,
+            offset: 0,
+            number: 1,
+            primary: true,
+            active: false,
+            dynamic: false,
+            size: String::new(),
+            size_bytes: 0,
+            free: String::new(),
+            free_gb: 0,
+            free_bytes: Some(100 * GIB),
+            label: String::new(),
+            fs: Some("NTFS".into()),
+            gpt: true,
+            disk_has_esp: false,
+            encrypted: false,
+            locked: false,
+            status: String::new(),
+            current: false,
+            old_system: false,
+            removable: false,
         };
-        let mk = |base: &palingenesis_core::target::Part, disk: u32, vol: &str, letter: char, gib: u64| {
+        let mk = |base: &palingenesis_core::target::Part,
+                  disk: u32,
+                  vol: &str,
+                  letter: char,
+                  gib: u64| {
             palingenesis_core::target::Part {
-                vol: vol.into(), letter: Some(letter), disk_index: disk, free_gb: gib as u32,
-                free_bytes: Some(gib * GIB), ..base.clone()
+                vol: vol.into(),
+                letter: Some(letter),
+                disk_index: disk,
+                free_gb: gib as u32,
+                free_bytes: Some(gib * GIB),
+                ..base.clone()
             }
         };
         let huge_same_disk = mk(&target, 0, "D:", 'D', 100);
         let other_small = mk(&target, 1, "E:", 'E', 4);
         let other_big = mk(&target, 2, "F:", 'F', 10);
-        assert_eq!(pick_store_part(&[huge_same_disk.clone(), other_small, other_big], &target).unwrap().vol, "F:");
-        assert!(pick_store_part(&[huge_same_disk], &target).is_none(), "目标所在盘不能当存储盘");
+        assert_eq!(
+            pick_store_part(&[huge_same_disk.clone(), other_small, other_big], &target)
+                .unwrap()
+                .vol,
+            "F:"
+        );
+        assert!(
+            pick_store_part(&[huge_same_disk], &target).is_none(),
+            "目标所在盘不能当存储盘"
+        );
     }
 
     #[test]
     fn pick_pe_boot_store_prefers_current_windows_volume_and_never_crosses_disks() {
         const GIB: u64 = 1024 * 1024 * 1024;
         let target = palingenesis_core::target::Part {
-            vol: "C:".into(), letter: Some('C'), disk_name: String::new(), disk_index: 1,
-            offset: 0, number: 3, primary: true, active: false, dynamic: false,
-            size: String::new(), size_bytes: 0, free: String::new(), free_gb: 80,
-            free_bytes: Some(80 * GIB), label: String::new(), fs: Some("NTFS".into()), gpt: true,
-            disk_has_esp: true, encrypted: false, locked: false, status: String::new(),
-            current: true, old_system: false, removable: false,
+            vol: "C:".into(),
+            letter: Some('C'),
+            disk_name: String::new(),
+            disk_index: 1,
+            offset: 0,
+            number: 3,
+            primary: true,
+            active: false,
+            dynamic: false,
+            size: String::new(),
+            size_bytes: 0,
+            free: String::new(),
+            free_gb: 80,
+            free_bytes: Some(80 * GIB),
+            label: String::new(),
+            fs: Some("NTFS".into()),
+            gpt: true,
+            disk_has_esp: true,
+            encrypted: false,
+            locked: false,
+            status: String::new(),
+            current: true,
+            old_system: false,
+            removable: false,
         };
         let other_disk = palingenesis_core::target::Part {
-            vol: "D:".into(), letter: Some('D'), disk_index: 0, offset: 0, number: 1,
-            free_gb: 900, free_bytes: Some(900 * GIB), current: false, disk_has_esp: false,
+            vol: "D:".into(),
+            letter: Some('D'),
+            disk_index: 0,
+            offset: 0,
+            number: 1,
+            free_gb: 900,
+            free_bytes: Some(900 * GIB),
+            current: false,
+            disk_has_esp: false,
             ..target.clone()
         };
         let same_disk_other = palingenesis_core::target::Part {
-            vol: "E:".into(), letter: Some('E'), disk_index: 1, offset: 64,
-            number: 4, free_gb: 10, free_bytes: Some(10 * GIB), current: false,
+            vol: "E:".into(),
+            letter: Some('E'),
+            disk_index: 1,
+            offset: 64,
+            number: 4,
+            free_gb: 10,
+            free_bytes: Some(10 * GIB),
+            current: false,
             ..target.clone()
         };
         // 当前 Windows 卷就是重装目标 C: 也照样用它；不能被更大的 D: 吸走。
         assert_eq!(
-            pick_pe_boot_store(&[target.clone(), other_disk.clone(), same_disk_other.clone()], &target)
-                .unwrap().vol,
+            pick_pe_boot_store(
+                &[target.clone(), other_disk.clone(), same_disk_other.clone()],
+                &target
+            )
+            .unwrap()
+            .vol,
             "C:"
         );
         // C: 不够时只退回同一块盘上的分区，不跨盘到 D:。
-        let tiny_c = palingenesis_core::target::Part { free_bytes: Some(GIB), free_gb: 1, ..target.clone() };
+        let tiny_c = palingenesis_core::target::Part {
+            free_bytes: Some(GIB),
+            free_gb: 1,
+            ..target.clone()
+        };
         assert_eq!(
-            pick_pe_boot_store(&[tiny_c.clone(), other_disk.clone(), same_disk_other], &target)
-                .unwrap().vol,
+            pick_pe_boot_store(
+                &[tiny_c.clone(), other_disk.clone(), same_disk_other],
+                &target
+            )
+            .unwrap()
+            .vol,
             "E:"
         );
         // 同盘也没有可用分区就明确失败，绝不静默回另一块盘。
@@ -1884,7 +2164,10 @@ mod tests {
     fn backup_file_name_keeps_second_precision() {
         let s = AppState::new(Ctx::Desktop);
         let name = s.bk_file_name();
-        assert!(name.starts_with("backup-C-") && name.ends_with(".wim"), "{name}");
+        assert!(
+            name.starts_with("backup-C-") && name.ends_with(".wim"),
+            "{name}"
+        );
         assert_eq!(name.len(), "backup-C-YYYYMMDD-HHMMSS.wim".len(), "{name}");
     }
 
@@ -1952,7 +2235,10 @@ mod tests {
         assert!(Rc::ptr_eq(&a, &b), "同一输入应复用 preflight 缓存");
         assert_eq!(a.len(), fresh.len());
         for (x, y) in a.iter().zip(fresh.iter()) {
-            assert_eq!((x.title, x.ok, x.note.as_str()), (y.title, y.ok, y.note.as_str()));
+            assert_eq!(
+                (x.title, x.ok, x.note.as_str()),
+                (y.title, y.ok, y.note.as_str())
+            );
         }
         s.opt_format_partition = !s.opt_format_partition;
         let c = s.preflight_shared();
@@ -2001,21 +2287,38 @@ mod tests {
     #[test]
     fn dl_pe_write_action_sets_pe_write_completion_state_without_drawing() {
         let mut s = AppState::new(Ctx::Desktop);
-        let (sys, pick) = mock::DL_SYSTEMS.iter().enumerate().find_map(|(si, system)| {
-            if system.pe && !system.versions.is_empty() { Some((si, 0)) } else { None }
-        }).expect("mock 里应有可用的 PE 项");
+        let (sys, pick) = mock::DL_SYSTEMS
+            .iter()
+            .enumerate()
+            .find_map(|(si, system)| {
+                if system.pe && !system.versions.is_empty() {
+                    Some((si, 0))
+                } else {
+                    None
+                }
+            })
+            .expect("mock 里应有可用的 PE 项");
         s.st_dl = None;
         s.st_step = 0;
         s.page = PAGE_DOWNLOAD;
         s.do_action(Action::DlPeWrite(sys, pick));
         assert_eq!(s.page, PAGE_PEWRITE);
         assert_eq!(s.st_step, 1, "DlPeWrite 动作应直接把启动盘页推进到完成态");
-        assert!(s.st_dl.as_ref().map(|p| p.done).unwrap_or(false), "状态转换应在动作里完成，不依赖重绘");
-        s.st_dl = Some(Prog { pct: 42.0, done: false });
+        assert!(
+            s.st_dl.as_ref().map(|p| p.done).unwrap_or(false),
+            "状态转换应在动作里完成，不依赖重绘"
+        );
+        s.st_dl = Some(Prog {
+            pct: 42.0,
+            done: false,
+        });
         s.do_action(Action::DlPeWrite(sys, pick));
-        assert_eq!(s.st_dl.as_ref().map(|p| p.pct).unwrap_or(0.0), 42.0, "已有进度不得被绘制期逻辑覆盖");
+        assert_eq!(
+            s.st_dl.as_ref().map(|p| p.pct).unwrap_or(0.0),
+            42.0,
+            "已有进度不得被绘制期逻辑覆盖"
+        );
     }
-
 }
 
 #[cfg(test)]
@@ -2025,10 +2328,19 @@ mod window_env_title_tests {
 
     #[test]
     fn title_suffix_follows_runtime_environment_not_a_hardcoded_label() {
-        assert_eq!(window_title_suffix(Ctx::Desktop), "- Windows 系统重装工具 · 桌面环境");
-        assert_eq!(window_title_suffix(Ctx::PeFresh), "- Windows 系统重装工具 · WinPE");
+        assert_eq!(
+            window_title_suffix(Ctx::Desktop),
+            "- Windows 系统重装工具 · 桌面环境"
+        );
+        assert_eq!(
+            window_title_suffix(Ctx::PeFresh),
+            "- Windows 系统重装工具 · WinPE"
+        );
         assert_eq!(window_title_suffix(Ctx::PeTask), "- 正在部署 · WinPE 环境");
-        assert_ne!(window_title_suffix(Ctx::Desktop), window_title_suffix(Ctx::PeFresh));
+        assert_ne!(
+            window_title_suffix(Ctx::Desktop),
+            window_title_suffix(Ctx::PeFresh)
+        );
     }
 }
 
@@ -2040,21 +2352,39 @@ mod pe_setup_lock_tests {
     fn desktop_pe_setup_locks_close_until_failed_or_revoked() {
         let mut s = AppState::new(Ctx::Desktop);
         assert!(!s.pe_setup_locks_close(), "还没开始 PE 准备时不锁");
-        s.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(PeSetup::default())));
+        s.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            PeSetup::default(),
+        )));
         assert!(s.pe_setup_locks_close(), "桌面端 PE 准备期间必须锁窗");
         if let Some(p) = &s.pe_setup {
-            if let Ok(mut g) = p.lock() { g.phase = 4; }
+            if let Ok(mut g) = p.lock() {
+                g.phase = 4;
+            }
         }
-        assert!(s.pe_setup_locks_close(), "已就绪但尚未重启的 PE 引导必须锁窗，不能直接关闭留下一次性引导");
+        assert!(
+            s.pe_setup_locks_close(),
+            "已就绪但尚未重启的 PE 引导必须锁窗，不能直接关闭留下一次性引导"
+        );
         s.pe_revoked = true;
         assert!(!s.pe_setup_locks_close(), "撤销后允许关闭");
         s.pe_revoked = false;
         if let Some(p) = &s.pe_setup {
-            if let Ok(mut g) = p.lock() { g.phase = 9; g.err = Some("失败".into()); }
+            if let Ok(mut g) = p.lock() {
+                g.phase = 9;
+                g.err = Some("失败".into());
+            }
         }
-        assert!(!s.pe_setup_locks_close(), "准备失败且没有可用引导时允许关闭");
+        assert!(
+            !s.pe_setup_locks_close(),
+            "准备失败且没有可用引导时允许关闭"
+        );
         let mut pe = AppState::new(Ctx::PeFresh);
-        pe.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(PeSetup::default())));
-        assert!(!pe.pe_setup_locks_close(), "该方法只针对桌面端准备态；WinPE 直接部署由 pe_deploy_running 管");
+        pe.pe_setup = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            PeSetup::default(),
+        )));
+        assert!(
+            !pe.pe_setup_locks_close(),
+            "该方法只针对桌面端准备态；WinPE 直接部署由 pe_deploy_running 管"
+        );
     }
 }

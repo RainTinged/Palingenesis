@@ -138,8 +138,12 @@ pub enum Action {
     UpdateDialogOpen,
     /// 更新检查弹窗：下载并校验更新包。
     UpdateDialogDownload,
-    /// 下载校验通过后：解压、退出旧版并由助手替换安装。
+    /// 下载校验通过后：打开自绘的安装确认框。
     UpdateDialogInstall,
+    /// 更新确认框：取消，返回已下载更新的结果弹窗。
+    UpdateDialogConfirmCancel,
+    /// 更新确认框：确认安装，平台层解压并启动更新助手。
+    UpdateDialogConfirmInstall,
     /// 下载更新包中：取消下载。
     UpdateDialogCancelDownload,
     /// 把设置页各项恢复为默认值（不动下载队列与已下好的文件）。
@@ -291,7 +295,7 @@ impl Action {
                 | Action::CheckUpdate
                 | Action::UpdateDialogOpen
                 | Action::UpdateDialogDownload
-                | Action::UpdateDialogInstall
+                | Action::UpdateDialogConfirmInstall
                 | Action::UpdateDialogCancelDownload
                 | Action::Browse
                 | Action::PickSaveDir
@@ -314,7 +318,6 @@ impl Action {
     }
 }
 
-pub const ADV_T_A2AUTO: u8 = 0;
 pub const ADV_T_C15: u8 = 1;
 pub const ADV_T_E5: u8 = 2;
 pub const ADV_T_E9: u8 = 3;
@@ -328,6 +331,7 @@ pub const ADV_T_F1_ABORT: u8 = 10;
 pub const ADV_T_FORCE_NVME: u8 = 11;
 pub const ADV_T_FORCE_USB3: u8 = 12;
 pub const ADV_T_FORCE_STORAGE: u8 = 13;
+pub const ADV_T_UNATTENDED: u8 = 14;
 
 pub const ADV_F_A1: u8 = 0;
 pub const ADV_F_A2USER: u8 = 1;
@@ -762,10 +766,10 @@ pub(super) struct SetupJob {
 #[derive(Clone)]
 pub(super) struct AdvSnapshot {
     pub(super) opt_driver_dir: Option<String>,
+    pub(super) adv_unattended: bool,
     pub(super) adv_a1: String,
     pub(super) adv_a2_user: String,
     pub(super) adv_a2_pw: String,
-    pub(super) adv_a2_auto: bool,
     pub(super) adv_reg_files: Vec<String>,
     pub(super) adv_c15: bool,
     pub(super) adv_e5: bool,
@@ -830,10 +834,11 @@ pub struct AppState {
     pub driver_snapshot: Option<palingenesis_core::drivers::DriverSnapshot>,
     /// 高级选项文本输入焦点：0=计算机名 1=用户名 2=密码 3/4/5=钩子参数
     pub adv_text_focus: Option<u8>,
+    /// 无人值守总开关；关闭时计算机名、用户名、密码与自动登录不生效。
+    pub adv_unattended: bool,
     pub adv_a1: String,
     pub adv_a2_user: String,
     pub adv_a2_pw: String,
-    pub adv_a2_auto: bool,
     pub adv_reg_files: Vec<String>,
     pub adv_c15: bool,
     pub adv_e5: bool,
@@ -1106,6 +1111,8 @@ pub struct AppState {
     pub menu: Option<MenuDraw>,
     /// 更新检查结果弹窗（自绘，不用系统 MessageBox）。
     pub update_dialog: Option<crate::platform::update::UpdateNotice>,
+    /// 更新结果弹窗之上的二级确认 / 活动任务提示（同为自绘）。
+    pub update_confirm: Option<crate::platform::update::UpdateConfirm>,
 
     // ---- UI 线程派生缓存（按输入变化/定时刷新失效；不参与任务状态判断） ----
     /// PE 可选版本列表（pe_files / pe_custom_path / pe_root 变化才重建）
@@ -1164,8 +1171,8 @@ pub enum MenuKind {
 /// 默认备份目录：优先挑一块**非系统盘**的固定磁盘；都在 C: 上时退回 exe 所在盘。
 /// 只做「尽量避开系统盘」，不替用户承诺安全（页面会按真实盘符再判一次）。
 pub fn default_bk_dir() -> String {
-    use windows::Win32::Storage::FileSystem::GetLogicalDrives;
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::Win32::Storage::FileSystem::GetLogicalDrives;
     let mask = unsafe { GetLogicalDrives() };
     let sys = "C:";
     let mut cand: Vec<String> = Vec::new();
@@ -1174,7 +1181,10 @@ pub fn default_bk_dir() -> String {
             continue;
         }
         let vol = format!("{}:", letter as char);
-        let wide: Vec<u16> = format!("{vol}\\").encode_utf16().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = format!("{vol}\\")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         // DRIVE_FIXED = 3：只考虑固定磁盘，U 盘/光驱/网络盘不作为默认目标
         let kind = unsafe { GetDriveTypeW(windows::core::PCWSTR(wide.as_ptr())) };
         if kind != 3 || vol.eq_ignore_ascii_case(sys) {
@@ -1187,7 +1197,10 @@ pub fn default_bk_dir() -> String {
             cand.push(vol);
         }
     }
-    let vol = cand.first().cloned().unwrap_or_else(palingenesis_core::exe_drive);
+    let vol = cand
+        .first()
+        .cloned()
+        .unwrap_or_else(palingenesis_core::exe_drive);
     format!("{vol}\\Backups")
 }
 
@@ -1304,7 +1317,12 @@ pub(super) fn pe_file_from_path(p: &std::path::Path) -> Option<PeFile> {
 
 /// WIM 版本的稳定身份：优先 EditionID，其次显示名 / 内部名，最后用镜像序号兜底。
 pub(super) fn wim_edition_key(im: &palingenesis_core::wim::WimImage) -> String {
-    if let Some(e) = im.edition.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(e) = im
+        .edition
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return format!("edition:{}", e.to_ascii_lowercase());
     }
     if let Some(n) = im
@@ -1441,4 +1459,3 @@ pub(super) fn taskkill_pid(pid: u32) {
         .stderr(std::process::Stdio::null())
         .status();
 }
-

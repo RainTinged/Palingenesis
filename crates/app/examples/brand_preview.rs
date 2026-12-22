@@ -26,8 +26,15 @@ fn render(w: i32, h: i32, path: &str, draw: impl FnOnce(&Canvas)) {
             ..Default::default()
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(HDC(std::ptr::null_mut()), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            .expect("CreateDIBSection");
+        let dib = CreateDIBSection(
+            HDC(std::ptr::null_mut()),
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            None,
+            0,
+        )
+        .expect("CreateDIBSection");
         let mdc = CreateCompatibleDC(HDC(std::ptr::null_mut()));
         let old = SelectObject(mdc, dib);
 
@@ -47,8 +54,28 @@ fn main() {
     // 各目标尺寸（浅底 + accent_soft 底板模拟关于页）
     render(760, 200, "brand-preview.bmp", |c| {
         c.clear(0xFFFFFF);
-        c.round_rect(&RECT { left: 470, top: 30, right: 590, bottom: 150 }, 0xFBF3EA, 0xF0D7B9, 20);
-        c.round_rect(&RECT { left: 620, top: 30, right: 740, bottom: 150 }, 0xEA, 0xD7, 20);
+        c.round_rect(
+            &RECT {
+                left: 470,
+                top: 30,
+                right: 590,
+                bottom: 150,
+            },
+            0xFBF3EA,
+            0xF0D7B9,
+            20,
+        );
+        c.round_rect(
+            &RECT {
+                left: 620,
+                top: 30,
+                right: 740,
+                bottom: 150,
+            },
+            0xEA,
+            0xD7,
+            20,
+        );
         brand::mark(c, 20, 40, 16, ink);
         brand::mark(c, 80, 30, 26, ink);
         brand::mark(c, 470 + 8, 30 + 8, 40, ink);

@@ -92,7 +92,11 @@ pub(crate) unsafe fn post_action(_hwnd: HWND, app: &mut AppState, a: Action) {
                     args.extend(a.to_string_lossy().encode_utf16());
                     args.push(32);
                 }
-                let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+                let exe_w: Vec<u16> = exe
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
                 let arg_w: Vec<u16> = if args.is_empty() {
                     vec![0]
                 } else {
@@ -156,7 +160,10 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             // 若处于 PE 部署完成后的 60 秒自动重启倒计时，先撤销已排定的 shutdown；
             // 否则 Windows 会拒绝第二次 shutdown /r /t 3（“已排定关机”），
             // 弹窗上的“立即重启（NN 秒）”就不会生效。
-            if app.pe_prog_view().is_some_and(|p| p.done && p.reboot_at.is_some()) {
+            if app
+                .pe_prog_view()
+                .is_some_and(|p| p.done && p.reboot_at.is_some())
+            {
                 let mut a = std::process::Command::new(palingenesis_core::system32("shutdown.exe"));
                 palingenesis_core::hide_console(&mut a);
                 let _ = a.args(["/a"]).status();
@@ -186,8 +193,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             }
             // PE 桌面态：直接部署完成/失败、或制作启动盘完成，都可以直接重启。
             // 只有“安装向导第 5 步还在跑”时才拦住。
-            let direct_install =
-                app.page == state::PAGE_INSTALL && app.step == state::STEP_DEPLOY;
+            let direct_install = app.page == state::PAGE_INSTALL && app.step == state::STEP_DEPLOY;
             let direct_ready = !direct_install
                 || app
                     .pe_prog_snapshot()
@@ -226,7 +232,9 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                 app.focus = None;
                 app.kbd = false;
                 app.hover = None;
-                if let Ok(super::update::CheckOutcome::DownloadReady { zip_path, .. }) = &notice.outcome {
+                if let Ok(super::update::CheckOutcome::DownloadReady { zip_path, .. }) =
+                    &notice.outcome
+                {
                     let params = format!("/select,\"{zip_path}\"");
                     let wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
                     ShellExecuteW(
@@ -276,7 +284,10 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                         }
                     }
                     other => {
-                        app.update_dialog = Some(super::update::UpdateNotice { channel, outcome: other });
+                        app.update_dialog = Some(super::update::UpdateNotice {
+                            channel,
+                            outcome: other,
+                        });
                     }
                 }
                 let _ = InvalidateRect(hwnd, None, false);
@@ -286,44 +297,33 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             super::update::cancel_update_download();
             let _ = InvalidateRect(hwnd, None, false);
         }
-        Action::UpdateDialogInstall => {
-            if let Some(notice) = app.update_dialog.take() {
-                if app.active_tasks().any() {
-                    MessageBoxW(
-                        hwnd,
-                        w!("当前有任务正在进行，请先等待任务完成后再更新。"),
-                        w!("Palingenesis"),
-                        MB_OK | MB_ICONWARNING,
-                    );
-                    app.update_dialog = Some(notice);
-                    return;
-                }
-                let msg = "即将关闭程序并替换当前安装目录中的程序文件。\n\n用户数据（Drivers\\User、镜像、备份等）不会删除。\n更新失败会自动尝试回滚。\n\n确定继续吗？";
-                let wide: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-                let answer = MessageBoxW(
-                    hwnd,
-                    windows::core::PCWSTR(wide.as_ptr()),
-                    w!("Palingenesis"),
-                    MB_YESNO | MB_ICONWARNING,
-                );
-                if answer != IDYES {
-                    app.update_dialog = Some(notice);
-                    return;
-                }
-                match super::update::prepare_install_update(&notice) {
-                    Ok(()) => {
-                        app.update_dialog = None;
-                        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-                    }
-                    Err(e) => {
-                        app.update_dialog = Some(super::update::UpdateNotice {
-                            channel: notice.channel,
-                            outcome: Err(e),
-                        });
-                    }
-                }
+        // 二次确认由 update_confirm_modal 自绘；这里只在用户明确点下“更新并重启”后执行。
+        Action::UpdateDialogConfirmInstall => {
+            let notice = match (app.update_confirm, app.update_dialog.clone()) {
+                (Some(super::update::UpdateConfirm::Install), Some(n)) => n,
+                _ => return,
+            };
+            // 确认框打开期间仍可能有后台任务在运行，提交前再检查一次。
+            if app.active_tasks().any() {
+                app.update_confirm = Some(super::update::UpdateConfirm::Busy);
                 let _ = InvalidateRect(hwnd, None, false);
+                return;
             }
+            match super::update::prepare_install_update(&notice) {
+                Ok(()) => {
+                    app.update_confirm = None;
+                    app.update_dialog = None;
+                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                Err(e) => {
+                    app.update_confirm = None;
+                    app.update_dialog = Some(super::update::UpdateNotice {
+                        channel: notice.channel,
+                        outcome: Err(e),
+                    });
+                }
+            }
+            let _ = InvalidateRect(hwnd, None, false);
         }
         Action::OpenPeLog => {
             let path = app
@@ -378,7 +378,14 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                 _ => "https://github.com/RainTinged/Palingenesis/issues",
             };
             let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-            ShellExecuteW(hwnd, w!("open"), windows::core::PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
+            ShellExecuteW(
+                hwnd,
+                w!("open"),
+                windows::core::PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
         }
         Action::DlOpenFile(sys, pick) => {
             if let Some(v) = palingenesis_core::mock::DL_SYSTEMS
@@ -427,8 +434,8 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             let dir = app.bk_dir.clone();
             // 目标目录还没建（演示版刚完成 / QA 直进完成态）时先补建，
             // 让「打开所在文件夹」真的能打开，而不是弹一句“还不存在”。
-            let exists = std::path::Path::new(&dir).is_dir()
-                || std::fs::create_dir_all(&dir).is_ok();
+            let exists =
+                std::path::Path::new(&dir).is_dir() || std::fs::create_dir_all(&dir).is_ok();
             if exists {
                 let wide: Vec<u16> = dir.encode_utf16().chain(std::iter::once(0)).collect();
                 ShellExecuteW(
@@ -553,4 +560,3 @@ pub(crate) fn nav_target(kind: Option<state::ElemKind>) -> Option<usize> {
         _ => None,
     }
 }
-

@@ -2,7 +2,12 @@
 
 use super::*;
 
-pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+pub(crate) unsafe extern "system" fn wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_NCACTIVATE => {
             // 自绘窗口：阻止系统绘制非客户区（否则非激活态会出现一条灰色厚边框）。
@@ -20,7 +25,10 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 let maximized = IsZoomed(hwnd).as_bool();
                 if maximized {
                     let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let mut mi = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
                     if GetMonitorInfoW(mon, &mut mi).as_bool() {
                         params.rgrc[0] = mi.rcWork;
                     }
@@ -56,6 +64,7 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
             if let Some(app) = app_of(hwnd) {
                 let notice = *Box::from_raw(lparam.0 as *mut super::update::UpdateNotice);
                 app.update_dialog = Some(notice);
+                app.update_confirm = None;
                 app.hover = None;
                 app.pressed = None;
                 app.focus = None;
@@ -70,7 +79,8 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
         WM_APP_HW => {
             // 探测线程回传快照
             if let Some(app) = app_of(hwnd) {
-                let snap = unsafe { *Box::from_raw(lparam.0 as *mut palingenesis_core::hw::Snapshot) };
+                let snap =
+                    unsafe { *Box::from_raw(lparam.0 as *mut palingenesis_core::hw::Snapshot) };
                 #[cfg(debug_assertions)]
                 let snap = {
                     let mut snap = snap;
@@ -89,7 +99,10 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 // QA：--hw-scroll N 在快照到达、内容高度已知后再定位滚动（避免被骨架高度夹紧）。
                 #[cfg(debug_assertions)]
                 if let Some(pos) = std::env::args().position(|a| a == "--hw-scroll") {
-                    if let Some(v) = std::env::args().nth(pos + 1).and_then(|v| v.parse::<i32>().ok()) {
+                    if let Some(v) = std::env::args()
+                        .nth(pos + 1)
+                        .and_then(|v| v.parse::<i32>().ok())
+                    {
                         app.scroll = v.max(0);
                     }
                 }
@@ -165,7 +178,11 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 app.images = Some(std::sync::Arc::new(incoming));
                 // 扫描结果记日志：数量 + 每个可读镜像 + 读不出来的文件
                 {
-                    let list = app.images.as_ref().map(|a| a.as_ref().clone()).unwrap_or_default();
+                    let list = app
+                        .images
+                        .as_ref()
+                        .map(|a| a.as_ref().clone())
+                        .unwrap_or_default();
                     let okn = list.iter().filter(|s| s.ok()).count();
                     palingenesis_core::log::info(
                         "scan",
@@ -310,8 +327,7 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         .target()
                         .and_then(|p| p.vol.chars().next())
                         .map(|c| c.to_ascii_uppercase());
-                    let unsafe_target =
-                        picked_vol.is_some() && picked_vol == target_vol;
+                    let unsafe_target = picked_vol.is_some() && picked_vol == target_vol;
                     let unsafe_g9 = app.adv_g9
                         && app.adv_g9_ok
                         && picked_vol.is_some()
@@ -323,8 +339,7 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         } else {
                             "已开启「清空其他硬盘」，所选文件夹所在磁盘会被清空。\n已改用存储分区默认位置。"
                         };
-                        let wmsg: Vec<u16> =
-                            msg.encode_utf16().chain(std::iter::once(0)).collect();
+                        let wmsg: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
                         MessageBoxW(
                             hwnd,
                             windows::core::PCWSTR(wmsg.as_ptr()),
@@ -363,11 +378,7 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 if !p.is_null() {
                     let list = *Box::from_raw(p);
                     for f in list {
-                        if !app
-                            .adv_reg_files
-                            .iter()
-                            .any(|x| x.eq_ignore_ascii_case(&f))
-                        {
+                        if !app.adv_reg_files.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
                             app.adv_reg_files.push(f);
                         }
                     }
@@ -514,12 +525,22 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 // 与启动一致：界面缩放后窗口放不进工作区就退回 100% 的该显示器 DPI，
                 // 否则 Theme/字体仍按放大后的尺寸画，底部会被裁掉。
                 let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
                 let work = if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                    Some((mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top))
-                } else { None };
+                    Some((
+                        mi.rcWork.right - mi.rcWork.left,
+                        mi.rcWork.bottom - mi.rcWork.top,
+                    ))
+                } else {
+                    None
+                };
                 if let Some((ww, wh)) = work {
-                    if theme::scaled_px(eff, BASE_WIDTH) > ww || theme::scaled_px(eff, BASE_HEIGHT) > wh {
+                    if theme::scaled_px(eff, BASE_WIDTH) > ww
+                        || theme::scaled_px(eff, BASE_HEIGHT) > wh
+                    {
                         eff = new_dpi.max(1);
                     }
                 }
@@ -532,19 +553,41 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                     let h = theme::scaled_px(eff, BASE_HEIGHT);
                     let cx = (suggested.left + suggested.right) / 2;
                     let cy = (suggested.top + suggested.bottom) / 2;
-                    target = RECT { left: cx - w / 2, top: cy - h / 2, right: cx - w / 2 + w, bottom: cy - h / 2 + h };
+                    target = RECT {
+                        left: cx - w / 2,
+                        top: cy - h / 2,
+                        right: cx - w / 2 + w,
+                        bottom: cy - h / 2 + h,
+                    };
                 }
                 // 新显示器工作区仍然放不下时收窄到工作区，避免底部被裁掉。
                 if let Some((ww, wh)) = work {
                     let mut w = target.right - target.left;
                     let mut h = target.bottom - target.top;
-                    if w > ww { w = ww; }
-                    if h > wh { h = wh; }
+                    if w > ww {
+                        w = ww;
+                    }
+                    if h > wh {
+                        h = wh;
+                    }
                     let cx = (target.left + target.right) / 2;
                     let cy = (target.top + target.bottom) / 2;
-                    target = RECT { left: cx - w / 2, top: cy - h / 2, right: cx - w / 2 + w, bottom: cy - h / 2 + h };
+                    target = RECT {
+                        left: cx - w / 2,
+                        top: cy - h / 2,
+                        right: cx - w / 2 + w,
+                        bottom: cy - h / 2 + h,
+                    };
                 }
-                let _ = SetWindowPos(hwnd, None, target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    target.left,
+                    target.top,
+                    target.right - target.left,
+                    target.bottom - target.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
@@ -632,8 +675,12 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                     if x >= b.left && x < b.right && y >= b.top && y < b.bottom {
                         // 固定尺寸窗口：只有最小化 / 关闭。
                         match i {
-                            0 => { let _ = ShowWindow(hwnd, SW_MINIMIZE); }
-                            _ => { let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)); }
+                            0 => {
+                                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                            }
+                            _ => {
+                                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            }
                         }
                         return LRESULT(0);
                     }
@@ -772,7 +819,10 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 let delta = (wparam.0 >> 16) as i16 as i32;
                 let t = theme::LIGHT.scaled(ui_dpi(hwnd));
                 // 命中列表内滚区时优先滚列表，否则滚整页。
-                let mut pt = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+                let mut pt = POINT {
+                    x: lparam.0 as i16 as i32,
+                    y: (lparam.0 >> 16) as i16 as i32,
+                };
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let (lx, ly) = (pt.x - app.origin_x, pt.y - app.origin_y);
                 let hit = |a: &state::ScrollArea| {
@@ -798,16 +848,20 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 if hit(&app.log_view) {
                     // 展开日志盒内部滚动：鼠标在盒内时只滚日志，不带动整页。
                     let step = t.px(36);
-                    app.log_view.scroll = (app.log_view.scroll - delta.signum() * step).clamp(0, app.log_view.max);
+                    app.log_view.scroll =
+                        (app.log_view.scroll - delta.signum() * step).clamp(0, app.log_view.max);
                 } else if hit(&app.img_list) {
                     let step = t.px(30);
-                    app.img_list.scroll = (app.img_list.scroll - delta.signum() * step).clamp(0, app.img_list.max);
+                    app.img_list.scroll =
+                        (app.img_list.scroll - delta.signum() * step).clamp(0, app.img_list.max);
                 } else if hit(&app.ed_list) {
                     let step = t.px(30);
-                    app.ed_list.scroll = (app.ed_list.scroll - delta.signum() * step).clamp(0, app.ed_list.max);
+                    app.ed_list.scroll =
+                        (app.ed_list.scroll - delta.signum() * step).clamp(0, app.ed_list.max);
                 } else if hit(&app.pe_list) {
                     let step = t.px(48);
-                    app.pe_list.scroll = (app.pe_list.scroll - delta.signum() * step).clamp(0, app.pe_list.max);
+                    app.pe_list.scroll =
+                        (app.pe_list.scroll - delta.signum() * step).clamp(0, app.pe_list.max);
                 } else {
                     let step = t.px(48);
                     let view_h = app.viewport.bottom - app.viewport.top;
@@ -824,6 +878,30 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 let key = VIRTUAL_KEY(wparam.0 as u16);
                 // 更新结果弹窗是模态的：只允许 Esc 关闭，其他按键不落到后方页面。
                 if app.update_dialog.is_some() {
+                    // 二级确认框打开时：Esc 返回下载完成弹窗，Enter 触发主按钮。
+                    if let Some(confirm) = app.update_confirm {
+                        match key {
+                            VK_ESCAPE => {
+                                app.update_confirm = None;
+                                app.focus = None;
+                                app.kbd = false;
+                                app.hover = None;
+                            }
+                            VK_RETURN => {
+                                if matches!(confirm, super::update::UpdateConfirm::Install) {
+                                    platform_action(hwnd, app, Action::UpdateDialogConfirmInstall);
+                                } else {
+                                    app.update_confirm = None;
+                                    app.focus = None;
+                                    app.kbd = false;
+                                    app.hover = None;
+                                }
+                            }
+                            _ => {}
+                        }
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
                     if key == VK_ESCAPE {
                         let downloading = matches!(
                             app.update_dialog.as_ref().map(|n| &n.outcome),
@@ -833,6 +911,7 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                             super::update::cancel_update_download();
                         } else {
                             app.update_dialog = None;
+                            app.update_confirm = None;
                             app.focus = None;
                             app.kbd = false;
                             app.hover = None;
@@ -920,7 +999,9 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         // 倒计时归零：立即重启，不再走手动按钮的 3 秒缓冲。
                         app.mark_deploy_restarting(true);
                         if !app.qa_sim {
-                            let mut c = std::process::Command::new(palingenesis_core::system32("shutdown.exe"));
+                            let mut c = std::process::Command::new(palingenesis_core::system32(
+                                "shutdown.exe",
+                            ));
                             palingenesis_core::hide_console(&mut c);
                             let _ = c.args(["/r", "/t", "0", "/f"]).spawn();
                         }
@@ -971,7 +1052,10 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         }
                     } else if palingenesis_core::deploy::pe_cancel_requested() {
                         "正在终止当前部署，部署尚未停止。\n\n请等待部署停止后再关机或重启。"
-                    } else if app.pe_prog_view().is_some_and(|p| !p.done && p.err.is_none() && p.phase <= 1) {
+                    } else if app
+                        .pe_prog_view()
+                        .is_some_and(|p| !p.done && p.err.is_none() && p.phase <= 1)
+                    {
                         "PE 部署仍在进行，不能关机或重启。\n\n请先点击底部的「取消部署」，等部署停止后再关机。"
                     } else {
                         "已进入重建引导阶段，此阶段不能取消，也不能关机或重启。\n\n请等待部署完成。"
@@ -1011,7 +1095,10 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                             }
                         } else if palingenesis_core::deploy::pe_cancel_requested() {
                             "正在终止当前部署，部署尚未停止。\n\n必须等部署停止后才能关闭窗口，请稍候再试。"
-                        } else if app.pe_prog_view().is_some_and(|p| !p.done && p.err.is_none() && p.phase <= 1) {
+                        } else if app
+                            .pe_prog_view()
+                            .is_some_and(|p| !p.done && p.err.is_none() && p.phase <= 1)
+                        {
                             "PE 部署仍在进行并正在写入目标磁盘，窗口已锁定，不能关闭。\n\n如需退出，请先点击底部的「取消部署」，等部署停止后再关闭窗口。\n\n直接关闭会让磁盘停在半完成状态。"
                         } else if app.pe_prog_view().is_some_and(|p| p.failed()) {
                             "部署已经失败，正在收尾，请稍候再关闭窗口。"
@@ -1109,7 +1196,15 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     app.dl_chip = None;
 
     let c = Canvas::begin(hdc, w, h, dpi);
-    c.fill(&RECT { left: 0, top: 0, right: w, bottom: h }, t.surface);
+    c.fill(
+        &RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        },
+        t.surface,
+    );
 
     // 硬件信息页：首次进入派发探测线程（结果经 WM_APP_HW 回传）
     // 系统备份页也要磁盘布局：用来判断目标盘与 C: 是否同一块物理磁盘。
@@ -1177,7 +1272,11 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let _ = app.sync_install_rescan();
 
     // 第 1 步：增量扫描镜像（逐个回传、可取消；代号用于丢弃旧线程的迟到消息）
-    if app.page == state::PAGE_INSTALL && app.step == 1 && app.images.is_none() && !app.images_pending {
+    if app.page == state::PAGE_INSTALL
+        && app.step == 1
+        && app.images.is_none()
+        && !app.images_pending
+    {
         app.images_pending = true;
         app.img_scan_gen = app.img_scan_gen.wrapping_add(1);
         let gen = app.img_scan_gen;
@@ -1456,12 +1555,24 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         let sbw = t.px(4);
         let track_top = view.top + t.px(8);
         let track_h = view_h - t.px(16);
-        let thumb_h = (track_h * view_h / content_h.max(1)).max(t.px(32)).min(track_h);
+        let thumb_h = (track_h * view_h / content_h.max(1))
+            .max(t.px(32))
+            .min(track_h);
         let thumb_y = track_top + (track_h - thumb_h) * app.scroll / max;
         let sbx = view.right - t.px(6) - sbw;
-        let thumb = RECT { left: sbx, top: thumb_y, right: sbx + sbw, bottom: thumb_y + thumb_h };
+        let thumb = RECT {
+            left: sbx,
+            top: thumb_y,
+            right: sbx + sbw,
+            bottom: thumb_y + thumb_h,
+        };
         c.round_rect(&thumb, t.sbar, t.sbar, sbw / 2);
-        let track = RECT { left: sbx, top: track_top, right: sbx + sbw, bottom: track_top + track_h };
+        let track = RECT {
+            left: sbx,
+            top: track_top,
+            right: sbx + sbw,
+            bottom: track_top + track_h,
+        };
         app.sbar_page = Some(state::SbarGeom { track, thumb, max });
     } else {
         app.sbar_page = None;
@@ -1469,9 +1580,22 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
 
     // ---- 左导航 ----
     if !pe_task {
-        let rail = RECT { left: 0, top: tb_h, right: t.nav_w, bottom: h };
+        let rail = RECT {
+            left: 0,
+            top: tb_h,
+            right: t.nav_w,
+            bottom: h,
+        };
         c.fill(&rail, t.bg);
-        c.fill(&RECT { left: t.nav_w - 1, top: tb_h, right: t.nav_w, bottom: h }, t.line);
+        c.fill(
+            &RECT {
+                left: t.nav_w - 1,
+                top: tb_h,
+                right: t.nav_w,
+                bottom: h,
+            },
+            t.line,
+        );
 
         // 品牌区：logo 26 + 名称 15/700 + 版本 11 mono（按实测行高排布）
         let brand_y = tb_h + t.sp4;
@@ -1486,15 +1610,36 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         let text_x = brand_x + logo_sz + t.px(9);
         c.text(text_x, brand_y, "Palingenesis", t.ink, t.font_strong, 700);
         let ver_y = brand_y + name_h + t.px(2);
-        c.mono_text(text_x, ver_y, crate::APP_VERSION_TAG, t.ink3, ver_size, W_BODY);
+        c.mono_text(
+            text_x,
+            ver_y,
+            crate::APP_VERSION_TAG,
+            t.ink3,
+            ver_size,
+            W_BODY,
+        );
 
         // 功能项（0..=SEP_BEFORE-1），随后弹性留白 + 分隔线 + 末项沉底
         let mut y = brand_y + block_h + t.px(14);
         let last = PAGES.len() - 1;
         for (i, page) in PAGES.iter().enumerate().take(last) {
-            let r = RECT { left: t.nav_pad, top: y, right: t.nav_w - t.nav_pad, bottom: y + t.nav_h };
+            let r = RECT {
+                left: t.nav_pad,
+                top: y,
+                right: t.nav_w - t.nav_pad,
+                bottom: y + t.nav_h,
+            };
             let id = app.elems.len();
-            icons::nav_item(&c, &t, &r, i, page.0, app.page == i, app.hover == Some(id), app.pressed == Some(id));
+            icons::nav_item(
+                &c,
+                &t,
+                &r,
+                i,
+                page.0,
+                app.page == i,
+                app.hover == Some(id),
+                app.pressed == Some(id),
+            );
             app.push(ElemKind::Nav(i), r, true, false);
             y += t.nav_h + t.nav_gap;
         }
@@ -1511,39 +1656,92 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             },
             t.line,
         );
-        let r = RECT { left: t.nav_pad, top: last_top, right: t.nav_w - t.nav_pad, bottom: last_top + t.nav_h };
+        let r = RECT {
+            left: t.nav_pad,
+            top: last_top,
+            right: t.nav_w - t.nav_pad,
+            bottom: last_top + t.nav_h,
+        };
         let id = app.elems.len();
-        icons::nav_item(&c, &t, &r, last, PAGES[last].0, app.page == last, app.hover == Some(id), app.pressed == Some(id));
+        icons::nav_item(
+            &c,
+            &t,
+            &r,
+            last,
+            PAGES[last].0,
+            app.page == last,
+            app.hover == Some(id),
+            app.pressed == Some(id),
+        );
         app.push(ElemKind::Nav(last), r, true, false);
     }
 
     // ---- 底栏（真实元素）----
     if footer_probe > 0 {
-        let area = RECT { left: rail_w, top: 0, right: w, bottom: h };
+        let area = RECT {
+            left: rail_w,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
         screens::footer_draw(app, &c, &t, &area, &footer_model);
     }
 
     // ---- 重启提示弹窗（覆盖内容+底栏，标题栏保留可点）----
-    let modal_area = RECT { left: 0, top: tb_h, right: w, bottom: h };
+    let modal_area = RECT {
+        left: 0,
+        top: tb_h,
+        right: w,
+        bottom: h,
+    };
     screens::restart_modal(app, &c, &t, &modal_area);
     // 更新检查结果弹窗：同样覆盖内容+底栏，标题栏保留可点。
     screens::update_notice_modal(app, &c, &t, &modal_area);
+    // 更新安装二次确认：继续覆盖在结果弹窗之上，保持模态。
+    screens::update_confirm_modal(app, &c, &t, &modal_area);
 
     // ---- 自绘标题栏 ----
-    let tb = RECT { left: 0, top: 0, right: w, bottom: tb_h };
+    let tb = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: tb_h,
+    };
     c.fill(&tb, t.surface);
-    c.fill(&RECT { left: 0, top: tb_h - 1, right: w, bottom: tb_h }, t.line);
+    c.fill(
+        &RECT {
+            left: 0,
+            top: tb_h - 1,
+            right: w,
+            bottom: tb_h,
+        },
+        t.line,
+    );
     // Logo（新品牌标记：内嵌位图，透明底单色）
     let lg = t.px(16);
     let lx = t.px(12);
     let ly = (tb_h - lg) / 2;
     brand::mark(&c, lx, ly, lg, t.ink);
     let name = "Palingenesis";
-    c.text(lx + lg + 9, (tb_h - c.measure(name, t.font_caption, W_STRONG).cy) / 2, name, t.ink, t.font_caption, W_STRONG);
+    c.text(
+        lx + lg + 9,
+        (tb_h - c.measure(name, t.font_caption, W_STRONG).cy) / 2,
+        name,
+        t.ink,
+        t.font_caption,
+        W_STRONG,
+    );
     let nw = c.measure(name, t.font_caption, W_STRONG).cx;
     // 标题栏保留原工具名，只在末尾追加运行环境；后缀由当前 ctx 统一给出（启动时实时检测）。
     let sub = crate::state::window_title_suffix(app.ctx);
-    c.text(lx + lg + 9 + nw + 6, (tb_h - c.measure(sub, t.font_caption, W_BODY).cy) / 2, sub, t.ink3, t.font_caption, W_BODY);
+    c.text(
+        lx + lg + 9 + nw + 6,
+        (tb_h - c.measure(sub, t.font_caption, W_BODY).cy) / 2,
+        sub,
+        t.ink3,
+        t.font_caption,
+        W_BODY,
+    );
     // 窗控按钮
     let btns = titlebar_buttons(&t, w);
     let mut pt = POINT::default();
@@ -1556,7 +1754,11 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let bg = if is_close { t.danger } else { t.line };
             c.round_rect(b, bg, bg, t.px(5));
         }
-        let fg = if hovered && is_close { 0xFFFFFF } else { t.ink2 };
+        let fg = if hovered && is_close {
+            0xFFFFFF
+        } else {
+            t.ink2
+        };
         let cx = (b.left + b.right) / 2;
         let cy = (b.top + b.bottom) / 2;
         match i {

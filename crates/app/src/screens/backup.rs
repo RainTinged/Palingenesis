@@ -5,7 +5,8 @@ use super::*;
 
 // ============ 系统备份（方向 09 · 大数字概览）============
 
-const BK_NOTE: &str = "备份只读、不动源分区；重装后可用该 WIM 恢复整个 C:（完整回滚）。建议存到系统盘之外。";
+const BK_NOTE: &str =
+    "备份只读、不动源分区；重装后可用该 WIM 恢复整个 C:（完整回滚）。建议存到系统盘之外。";
 /// 预计输出大小（GB，压缩前估值；不是硬门槛，只用来提示空间）。
 pub(crate) const BK_SIZE_GB: u32 = 128;
 
@@ -22,7 +23,12 @@ unsafe fn bk_icon_clock(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
     let k = s as f32 / 16.0;
     let i = |v: f32| (v * k).round() as i32;
     let w = (s / 14).max(1);
-    c.round_stroke(&rc(x + i(2.0), y + i(2.0), i(12.0), i(12.0)), color, i(6.0), w);
+    c.round_stroke(
+        &rc(x + i(2.0), y + i(2.0), i(12.0), i(12.0)),
+        color,
+        i(6.0),
+        w,
+    );
     c.line(x + i(8.0), y + i(5.0), x + i(8.0), y + i(8.5), color, w);
     c.line(x + i(8.0), y + i(8.5), x + i(10.5), y + i(10.0), color, w);
 }
@@ -32,7 +38,12 @@ unsafe fn bk_icon_file(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
     let k = s as f32 / 16.0;
     let i = |v: f32| (v * k).round() as i32;
     let w = (s / 14).max(1);
-    c.round_stroke(&rc(x + i(3.0), y + i(2.0), i(10.0), i(13.0)), color, i(2.0), w);
+    c.round_stroke(
+        &rc(x + i(3.0), y + i(2.0), i(10.0), i(13.0)),
+        color,
+        i(2.0),
+        w,
+    );
     c.line(x + i(9.0), y + i(2.0), x + i(13.0), y + i(6.0), color, w);
     c.line(x + i(9.0), y + i(2.0), x + i(9.0), y + i(6.0), color, w);
     c.line(x + i(9.0), y + i(6.0), x + i(13.0), y + i(6.0), color, w);
@@ -43,7 +54,12 @@ unsafe fn bk_icon_info(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
     let k = s as f32 / 16.0;
     let i = |v: f32| (v * k).round() as i32;
     let w = (s / 14).max(1);
-    c.round_stroke(&rc(x + i(2.0), y + i(2.0), i(12.0), i(12.0)), color, i(6.0), w);
+    c.round_stroke(
+        &rc(x + i(2.0), y + i(2.0), i(12.0), i(12.0)),
+        color,
+        i(6.0),
+        w,
+    );
     c.line(x + i(8.0), y + i(7.0), x + i(8.0), y + i(10.5), color, w);
     c.round_rect(&rc(x + i(7.0), y + i(4.0), i(2.0), i(2.0)), color, color, 1);
 }
@@ -55,8 +71,14 @@ unsafe fn bk_dot_check(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
     c.polyline(
         &[
             (cx - (h * 0.52).round() as i32, cy),
-            (cx - (h * 0.10).round() as i32, cy + (h * 0.36).round() as i32),
-            (cx + (h * 0.55).round() as i32, cy - (h * 0.42).round() as i32),
+            (
+                cx - (h * 0.10).round() as i32,
+                cy + (h * 0.36).round() as i32,
+            ),
+            (
+                cx + (h * 0.55).round() as i32,
+                cy - (h * 0.42).round() as i32,
+            ),
         ],
         0xFFFFFF,
         (d / 8).max(2),
@@ -66,17 +88,38 @@ unsafe fn bk_dot_check(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
 /// 琥珀感叹圆（目标空间不足）。
 unsafe fn bk_dot_warn(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
     c.round_rect(&rc(cx - d / 2, cy - d / 2, d, d), t.warn, t.warn, d / 2);
-    c.text_center(&rc(cx - d / 2, cy - d / 2, d, d), "!", 0xFFFFFF, t.font_mini, W_STRONG);
+    c.text_center(
+        &rc(cx - d / 2, cy - d / 2, d, d),
+        "!",
+        0xFFFFFF,
+        t.font_mini,
+        W_STRONG,
+    );
 }
 
 /// 红色感叹圆（失败）。
 unsafe fn bk_dot_bad(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
     c.round_rect(&rc(cx - d / 2, cy - d / 2, d, d), t.danger, t.danger, d / 2);
-    c.text_center(&rc(cx - d / 2, cy - d / 2, d, d), "!", 0xFFFFFF, t.font_mini, W_STRONG);
+    c.text_center(
+        &rc(cx - d / 2, cy - d / 2, d, d),
+        "!",
+        0xFFFFFF,
+        t.font_mini,
+        W_STRONG,
+    );
 }
 
 /// 键值行：标签 ink3 / 值右对齐。
-unsafe fn bk_kv_row(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, key: &str, val: &str, tone: u32) {
+unsafe fn bk_kv_row(
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    w: i32,
+    key: &str,
+    val: &str,
+    tone: u32,
+) {
     let h = pxv(t, 26);
     let ky = c.vcenter_y(y, h, t.font_caption, W_BODY, false);
     c.text(x, ky, key, t.ink3, t.font_caption, W_BODY);
@@ -107,22 +150,55 @@ unsafe fn bk_two_line(
     let h2 = c.measure("汉", t.font_mini, W_BODY).cy;
     let b1 = mid_y - pxv(t, 1);
     let b2 = mid_y + pxv(t, 13);
-    c.text_ellipsis(&rc(x, b1 - off1, w, h1), title, title_tone, t.font_caption, W_STRONG, title_mono);
-    c.text_ellipsis(&rc(x, b2 - off2, w, h2), sub, sub_tone, t.font_mini, W_BODY, sub_mono);
+    c.text_ellipsis(
+        &rc(x, b1 - off1, w, h1),
+        title,
+        title_tone,
+        t.font_caption,
+        W_STRONG,
+        title_mono,
+    );
+    c.text_ellipsis(
+        &rc(x, b2 - off2, w, h2),
+        sub,
+        sub_tone,
+        t.font_mini,
+        W_BODY,
+        sub_mono,
+    );
 }
 
 /// 「更改」按钮的命中区：不画底、只给文字，但触达高度不少于 33。
-unsafe fn bk_change_link(app: &mut AppState, c: &Canvas, t: &Theme, x_right: i32, baseline: i32) -> i32 {
+unsafe fn bk_change_link(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    x_right: i32,
+    baseline: i32,
+) -> i32 {
     let label = "更改";
     let tw = c.measure(label, t.font_mini, W_STRONG).cx;
     let h = pxv(t, 33);
-    let hit = rc(x_right - tw - pxv(t, 9), baseline - pxv(t, 22), tw + pxv(t, 18), h);
+    let hit = rc(
+        x_right - tw - pxv(t, 9),
+        baseline - pxv(t, 22),
+        tw + pxv(t, 18),
+        h,
+    );
     let hovered = app.hover == Some(app.elems.len());
     if hovered {
         c.round_rect(&hit, t.accent_soft, t.accent_soft, t.radius_sm);
     }
     let text_x = hit.left + pxv(t, 9);
-    c.text_baseline(text_x, baseline, label, t.accent, t.font_strong, W_STRONG, false);
+    c.text_baseline(
+        text_x,
+        baseline,
+        label,
+        t.accent,
+        t.font_strong,
+        W_STRONG,
+        false,
+    );
     app.push(ElemKind::Act(Action::PickBackupDir), hit, true, true);
     hit.left
 }
@@ -252,16 +328,12 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     let env = app.bk_env_snapshot(busy);
     let (src_total, src_used) = env.source_gb.unwrap_or((0, 0));
     let src_known = src_total > 0;
-    let est = app
-        .backup
-        .as_ref()
-        .map(|b| b.size_gb)
-        .unwrap_or_else(|| {
-            env.source_gb
-                .map(|(_, used)| ((used as f32) * 0.6).round() as u32)
-                .unwrap_or(BK_SIZE_GB)
-                .max(1)
-        });
+    let est = app.backup.as_ref().map(|b| b.size_gb).unwrap_or_else(|| {
+        env.source_gb
+            .map(|(_, used)| ((used as f32) * 0.6).round() as u32)
+            .unwrap_or(BK_SIZE_GB)
+            .max(1)
+    });
     let file = app
         .backup
         .as_ref()
@@ -273,11 +345,7 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
         .map(|b| b.sha256.clone())
         .unwrap_or_default();
     // 真实处理进度：捕获阶段是源数据字节，校验阶段是已读 WIM 字节。
-    let written_bytes = app
-        .backup
-        .as_ref()
-        .map(|b| b.written_bytes)
-        .unwrap_or(0);
+    let written_bytes = app.backup.as_ref().map(|b| b.written_bytes).unwrap_or(0);
     let written_gb = written_bytes as f64 / (1u64 << 30) as f64;
     let run_total_gb = app
         .backup
@@ -326,10 +394,15 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     } else {
         "目标位置写入失败"
     };
-    let vol = dir.get(0..2).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+    let vol = dir
+        .get(0..2)
+        .map(|s| s.to_ascii_uppercase())
+        .unwrap_or_default();
     let free_bytes = env.free_bytes;
     let free_known = free_bytes.is_some();
-    let free_gb = free_bytes.map(|b| (b / (1024 * 1024 * 1024)) as u32).unwrap_or(0);
+    let free_gb = free_bytes
+        .map(|b| (b / (1024 * 1024 * 1024)) as u32)
+        .unwrap_or(0);
     // 预计大小是压缩前的估值，不能拿它当硬门槛：低于 20 GB 才判定放不下。
     let too_tight = free_known && free_gb < BK_MIN_FREE_GB;
     let may_not_fit = free_known && free_gb < est;
@@ -347,9 +420,13 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
             _ => false,
         };
     // 先落成拥有所有权的字符串，好让后面的 `head()` 借用 `app`。
-    let disk_name = sel_part
-        .map(|p| p.disk_name.clone())
-        .unwrap_or_else(|| if vol.is_empty() { "所选位置".to_string() } else { format!("{} 盘", vol) });
+    let disk_name = sel_part.map(|p| p.disk_name.clone()).unwrap_or_else(|| {
+        if vol.is_empty() {
+            "所选位置".to_string()
+        } else {
+            format!("{} 盘", vol)
+        }
+    });
     let disk_sub = match st {
         1 => format!("{} · 正在写入", disk_name),
         2 => format!("{} · 校验中", disk_name),
@@ -443,7 +520,14 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
         2 => "校验进度",
         _ => "备份结果",
     };
-    c.text(left.left + lp, top_y, left_label, t.ink3, t.font_caption, W_BODY);
+    c.text(
+        left.left + lp,
+        top_y,
+        left_label,
+        t.ink3,
+        t.font_caption,
+        W_BODY,
+    );
     let (left_badge, left_kind) = match st {
         3 => ("已完成", BadgeKind::Good),
         4 => ("已中断", BadgeKind::Bad),
@@ -454,7 +538,11 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     let big_sz = pxv(t, 34);
     let big_y = left.top + pxv(t, 54);
     let (big, unit, cap) = match st {
-        1 | 2 => (bk_pct_trim(pct), "%".to_string(), if st == 1 { "已完成" } else { "已校验" }),
+        1 | 2 => (
+            bk_pct_trim(pct),
+            "%".to_string(),
+            if st == 1 { "已完成" } else { "已校验" },
+        ),
         3 => (est.to_string(), "GB".to_string(), "输出文件"),
         4 => ("中断".to_string(), String::new(), "未通过校验"),
         _ if src_known => (src_used.to_string(), "GB".to_string(), "已用源数据"),
@@ -547,19 +635,28 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
         _ => ("源分区规模".to_string(), "未知".to_string()),
     };
     c.text(left.left + lp, lab_y, &ml, t.ink3, t.font_mini, W_BODY);
-    c.text_right(left.left + lp + inner, lab_y, &mr, t.ink3, t.font_mini, W_BODY, false);
+    c.text_right(
+        left.left + lp + inner,
+        lab_y,
+        &mr,
+        t.ink3,
+        t.font_mini,
+        W_BODY,
+        false,
+    );
 
     let div_y = left.top + pxv(t, 184);
     c.fill(&rc(left.left + lp, div_y, inner, 1), t.line);
 
     let rows: Vec<(&str, String)> = match st {
         1 => vec![
-            ("已处理", format!("{:.2} / 共 {:.1} GB", written_gb, run_total_gb)),
+            (
+                "已处理",
+                format!("{:.2} / 共 {:.1} GB", written_gb, run_total_gb),
+            ),
             (
                 "剩余",
-                eta_txt
-                    .clone()
-                    .unwrap_or_else(|| "正在估算".to_string()),
+                eta_txt.clone().unwrap_or_else(|| "正在估算".to_string()),
             ),
             ("耗时", format!("已用 {} 分钟", used_min)),
         ],
@@ -569,7 +666,11 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
             (
                 "读取",
                 if speed_mbps >= 1.0 {
-                    format!("{:.0} MB/s · {}", speed_mbps, eta_txt.clone().unwrap_or_else(|| "正在估算".to_string()))
+                    format!(
+                        "{:.0} MB/s · {}",
+                        speed_mbps,
+                        eta_txt.clone().unwrap_or_else(|| "正在估算".to_string())
+                    )
                 } else {
                     "正在测速".to_string()
                 },
@@ -600,7 +701,16 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
             (_, 4) => t.ink2,
             _ => t.ink,
         };
-        bk_kv_row(c, t, left.left + lp, row_y + i as i32 * row_h, inner, k, v, tone);
+        bk_kv_row(
+            c,
+            t,
+            left.left + lp,
+            row_y + i as i32 * row_h,
+            inner,
+            k,
+            v,
+            tone,
+        );
     }
 
     // 底部一行：完成态是校验结论，其余是「上次备份」（真实记录，没有就不编）。
@@ -671,7 +781,14 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     let rp = pxv(t, 18);
     let rinner = right_w - rp * 2;
     let rtop = right.top + rp;
-    c.text(right.left + rp, rtop, "存放位置", t.ink3, t.font_caption, W_BODY);
+    c.text(
+        right.left + rp,
+        rtop,
+        "存放位置",
+        t.ink3,
+        t.font_caption,
+        W_BODY,
+    );
     bk_badge_right(c, t, right.right - rp, rtop - 2, dest_badge, dest_kind);
 
     let path_sz = pxv(t, 20);
@@ -688,9 +805,30 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     } else {
         bk_change_link(app, c, t, right.right - rp, pbase)
     };
-    let shown = fit_path_px(c, &dir, path_sz, W_STRONG, link_left - pxv(t, 14) - (right.left + rp));
-    c.text_baseline(right.left + rp, pbase, &shown, t.ink, path_sz, W_STRONG, false);
-    c.text(right.left + rp, right.top + pxv(t, 76), &disk_sub, t.ink3, t.font_mini, W_BODY);
+    let shown = fit_path_px(
+        c,
+        &dir,
+        path_sz,
+        W_STRONG,
+        link_left - pxv(t, 14) - (right.left + rp),
+    );
+    c.text_baseline(
+        right.left + rp,
+        pbase,
+        &shown,
+        t.ink,
+        path_sz,
+        W_STRONG,
+        false,
+    );
+    c.text(
+        right.left + rp,
+        right.top + pxv(t, 76),
+        &disk_sub,
+        t.ink3,
+        t.font_mini,
+        W_BODY,
+    );
 
     let free_y = right.top + pxv(t, 104);
     let free_sz = pxv(t, 30);
@@ -712,13 +850,20 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
                 format!(
                     "{:.0} MB/s · {}",
                     speed_mbps,
-                    eta_txt.as_ref().map(|e| format!("剩余{e}")).unwrap_or_else(|| "正在估算".to_string())
+                    eta_txt
+                        .as_ref()
+                        .map(|e| format!("剩余{e}"))
+                        .unwrap_or_else(|| "正在估算".to_string())
                 )
             } else {
                 "正在测速".to_string()
             },
         ),
-        3 => (est.to_string(), "GB 已写入", format!("位置剩余 {} GB", free_gb)),
+        3 => (
+            est.to_string(),
+            "GB 已写入",
+            format!("位置剩余 {} GB", free_gb),
+        ),
         4 if !free_known => ("—".to_string(), "GB 可用", "目标盘已不可达".to_string()),
         4 => (free_gb.to_string(), "GB 可用", "本次未写入成功".to_string()),
         _ if !free_known && dir_gone => ("—".to_string(), "GB 可用", "目标路径不可达".to_string()),
@@ -736,12 +881,28 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
             },
         ),
     };
-    c.text_baseline(right.left + rp, fbase, &free_txt, t.ink, free_sz, W_TITLE, false);
+    c.text_baseline(
+        right.left + rp,
+        fbase,
+        &free_txt,
+        t.ink,
+        free_sz,
+        W_TITLE,
+        false,
+    );
     let fw = c.measure(&free_txt, free_sz, W_TITLE).cx;
     let fu = right.left + rp + fw + pxv(t, 8);
     c.text_baseline(fu, fbase, free_unit, t.ink2, t.font_body, W_BODY, false);
     let capw = c.measure(&cap_txt, t.font_mini, W_BODY).cx;
-    c.text_baseline(right.right - rp - capw, fbase, &cap_txt, t.ink3, t.font_mini, W_BODY, false);
+    c.text_baseline(
+        right.right - rp - capw,
+        fbase,
+        &cap_txt,
+        t.ink3,
+        t.font_mini,
+        W_BODY,
+        false,
+    );
 
     // 进度条与大数字之间留出呼吸位：数字的降部（“2.03 GB”里的 g）本来就贴着行底，
     // 固定写 142 会把它压在进度条上。改成跟着基线走，字号/DPI 变了也不会再挤。
@@ -757,13 +918,23 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
 
     // 图例紧贴进度条下方；校验行锚在底部，和左卡「上次备份」同一条底线。
     let (leg_l, leg_r, leg_dot_l, leg_dot_r) = if st == 4 {
-        ("本次写入已丢弃".to_string(), String::new(), t.danger, t.sbar)
+        (
+            "本次写入已丢弃".to_string(),
+            String::new(),
+            t.danger,
+            t.sbar,
+        )
     } else if dir_gone {
         ("目标路径不可达".to_string(), String::new(), t.warn, t.sbar)
     } else if dir_bad {
         ("目标位置不可写".to_string(), String::new(), t.warn, t.sbar)
     } else if !free_known {
-        ("剩余空间读取失败".to_string(), String::new(), t.sbar, t.sbar)
+        (
+            "剩余空间读取失败".to_string(),
+            String::new(),
+            t.sbar,
+            t.sbar,
+        )
     } else if too_tight {
         (
             format!("将写入约 {} GB", est),
@@ -798,12 +969,29 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     let dot = pxv(t, 7);
     // 圆点圆心压到文字墨迹中线上：按行盒中线摆会明显偏高（截图里「点在上、字在下」）。
     let dy = bk_ink_mid(c, t, leg_y) - dot / 2;
-    c.round_rect(&rc(right.left + rp, dy, dot, dot), leg_dot_l, leg_dot_l, dot / 2);
-    c.text(right.left + rp + pxv(t, 13), leg_y, &leg_l, t.ink3, t.font_mini, W_BODY);
+    c.round_rect(
+        &rc(right.left + rp, dy, dot, dot),
+        leg_dot_l,
+        leg_dot_l,
+        dot / 2,
+    );
+    c.text(
+        right.left + rp + pxv(t, 13),
+        leg_y,
+        &leg_l,
+        t.ink3,
+        t.font_mini,
+        W_BODY,
+    );
     if !leg_r.is_empty() {
         let leg_rw = c.measure(&leg_r, t.font_mini, W_BODY).cx;
         let leg_rx = right.right - rp - leg_rw;
-        c.round_rect(&rc(leg_rx - pxv(t, 13), dy, dot, dot), leg_dot_r, leg_dot_r, dot / 2);
+        c.round_rect(
+            &rc(leg_rx - pxv(t, 13), dy, dot, dot),
+            leg_dot_r,
+            leg_dot_r,
+            dot / 2,
+        );
         c.text(leg_rx, leg_y, &leg_r, t.ink3, t.font_mini, W_BODY);
     }
 
@@ -813,13 +1001,24 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
 
     let (check_txt, check_tone, check_warn): (String, u32, bool) = match st {
         3 => ("SHA-256 已校验 · 可完整回滚".to_string(), t.ink2, false),
-        2 => ("正在校验文件哈希：要从磁盘完整读一遍 WIM，请勿拔盘".to_string(), t.accent, false),
+        2 => (
+            "正在校验文件哈希：要从磁盘完整读一遍 WIM，请勿拔盘".to_string(),
+            t.accent,
+            false,
+        ),
         1 => ("源分区全程只读，不会写入 C:".to_string(), t.ink2, false),
         4 if err_msg.contains("管理员") || err_msg.contains("wimlib") => {
             (err_msg.to_string(), t.danger, true)
         }
         4 => (
-            format!("文件不完整：{}，请换个位置重试", if writable { "写入中断" } else { "目标不可写" }),
+            format!(
+                "文件不完整：{}，请换个位置重试",
+                if writable {
+                    "写入中断"
+                } else {
+                    "目标不可写"
+                }
+            ),
             t.danger,
             true,
         ),
@@ -833,16 +1032,32 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
             t.warn,
             true,
         ),
-        _ if !free_known => ("读不到这个位置的剩余空间，暂时不能开始".to_string(), t.warn, true),
+        _ if !free_known => (
+            "读不到这个位置的剩余空间，暂时不能开始".to_string(),
+            t.warn,
+            true,
+        ),
         _ if too_tight => (format!("剩余 {} GB，放不下备份文件", free_gb), t.warn, true),
-        _ if on_system => ("与 C: 在同一块磁盘上，系统盘损坏时会一起丢失".to_string(), t.warn, true),
+        _ if on_system => (
+            "与 C: 在同一块磁盘上，系统盘损坏时会一起丢失".to_string(),
+            t.warn,
+            true,
+        ),
         _ if may_not_fit => (
             format!("剩余 {} GB，小于预计的 {} GB，可能不够", free_gb, est),
             t.warn,
             true,
         ),
-        _ if disk_known => ("与 C: 不在同一块物理磁盘上，系统盘损坏也能恢复".to_string(), t.ink2, false),
-        _ => ("建议选一块与 C: 不同的物理磁盘存放".to_string(), t.ink2, false),
+        _ if disk_known => (
+            "与 C: 不在同一块物理磁盘上，系统盘损坏也能恢复".to_string(),
+            t.ink2,
+            false,
+        ),
+        _ => (
+            "建议选一块与 C: 不同的物理磁盘存放".to_string(),
+            t.ink2,
+            false,
+        ),
     };
     let chk_y = right.top + pxv(t, 276);
     let chk_top = chk_y - pxv(t, 8);
@@ -885,10 +1100,20 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     let card = rc(0, by, w, bh);
     c.sprite(SpriteId::Card, &card);
     if st == 3 {
-        c.round_rect(&rc(1, by + 1, w - 2, bh - 2), t.ok_soft, t.ok_soft, t.radius_lg);
+        c.round_rect(
+            &rc(1, by + 1, w - 2, bh - 2),
+            t.ok_soft,
+            t.ok_soft,
+            t.radius_lg,
+        );
         c.round_stroke(&card, t.ok, t.radius_lg, 1);
     } else if st == 4 {
-        c.round_rect(&rc(1, by + 1, w - 2, bh - 2), t.danger_soft, t.danger_soft, t.radius_lg);
+        c.round_rect(
+            &rc(1, by + 1, w - 2, bh - 2),
+            t.danger_soft,
+            t.danger_soft,
+            t.radius_lg,
+        );
         c.round_stroke(&card, t.danger, t.radius_lg, 1);
     } else if busy {
         c.round_stroke(&card, t.accent_line, t.radius_lg, 1);
@@ -911,7 +1136,17 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
             t.font_mini,
             W_BODY,
         );
-        bind_start_row(app, c, t, w, by + pxv(t, 44), bh - pxv(t, 44), bp, &file, can_start);
+        bind_start_row(
+            app,
+            c,
+            t,
+            w,
+            by + pxv(t, 44),
+            bh - pxv(t, 44),
+            bp,
+            &file,
+            can_start,
+        );
     } else if st == 0 {
         let bw2 = btn_w(c, t, "开始备份", false);
         let bx = w - bp - bw2;
@@ -933,7 +1168,19 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
         let tw = (bx - tx - pxv(t, 16)).max(0);
         let ic = pxv(t, 26);
         bk_icon_file(c, bp, by + (bh - ic) / 2, ic, t.ink2);
-        bk_two_line(c, t, tx, by + bh / 2, tw, &file, t.ink, true, sub, sub_tone, false);
+        bk_two_line(
+            c,
+            t,
+            tx,
+            by + bh / 2,
+            tw,
+            &file,
+            t.ink,
+            true,
+            sub,
+            sub_tone,
+            false,
+        );
         btn(
             app,
             c,
@@ -961,7 +1208,15 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
             W_BODY,
             true,
         );
-        c.text_right(w - bp, by + pxv(t, 7), &pct_txt, t.ink, pxv(t, 20), W_TITLE, true);
+        c.text_right(
+            w - bp,
+            by + pxv(t, 7),
+            &pct_txt,
+            t.ink,
+            pxv(t, 20),
+            W_TITLE,
+            true,
+        );
         let bar = rc(bp, by + pxv(t, 36), w - bp * 2, pxv(t, 8));
         widgets::progress(c, t, &bar, pct, if st == 2 { t.ok } else { t.accent });
         let cw = btn_w(c, t, "取消备份", true);
@@ -1019,7 +1274,11 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
                 "{} · {} GB · SHA-256 {}",
                 file,
                 est,
-                if sha256.is_empty() { "已校验".to_string() } else { sha256.clone() }
+                if sha256.is_empty() {
+                    "已校验".to_string()
+                } else {
+                    sha256.clone()
+                }
             ),
             t.ink3,
             true,
@@ -1107,5 +1366,3 @@ pub(super) unsafe fn backup(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -
     }
     ny + t.sp4
 }
-
-

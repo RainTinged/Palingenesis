@@ -65,10 +65,7 @@ impl AppState {
         if self.peget.total_bytes > 0 {
             return bytes_text(self.peget.total_bytes);
         }
-        let path = format!(
-            "{}FirPE-V1.9.3.iso",
-            palingenesis_core::images::pe_root()
-        );
+        let path = format!("{}FirPE-V1.9.3.iso", palingenesis_core::images::pe_root());
         std::fs::metadata(&path)
             .map(|m| bytes_text(m.len()))
             .unwrap_or_default()
@@ -220,7 +217,9 @@ impl AppState {
         self.peget.logs.push("安装环境检查通过".into());
         if !skip_existing_reuse {
             if let Some(path) = self.peget_existing_firpe() {
-                self.peget.logs.push(format!("检测到已下载的 FirPE，复用：{path}"));
+                self.peget
+                    .logs
+                    .push(format!("检测到已下载的 FirPE，复用：{path}"));
                 self.peget_check_candidate(Some(path), PeSource::Folder);
                 return;
             }
@@ -247,7 +246,10 @@ impl AppState {
             if !t.done {
                 continue;
             }
-            let Some(v) = mock::DL_SYSTEMS.get(t.sys).and_then(|s| s.versions.get(t.pick)) else {
+            let Some(v) = mock::DL_SYSTEMS
+                .get(t.sys)
+                .and_then(|s| s.versions.get(t.pick))
+            else {
                 continue;
             };
             if v.file != file {
@@ -264,8 +266,8 @@ impl AppState {
     /// 重试 / 重新下载：Verify 失败先删坏文件（其它保留半成品续传），再重走检查 → 下载。
     pub(super) fn peget_retry(&mut self) {
         // 自动复用的已下载 FirPE 若校验失败，点「重新下载」后不能再复用同一个坏文件。
-        let skip_existing_reuse = self.peget.phase == PeGetPhase::LocalBad
-            && self.peget.source == PeSource::Folder;
+        let skip_existing_reuse =
+            self.peget.phase == PeGetPhase::LocalBad && self.peget.source == PeSource::Folder;
         self.peget_cancel_bg();
         if self.peget.phase == PeGetPhase::Fail && self.peget.err_kind == PeGetErr::Verify {
             if let Some(f) = peget_firpe() {
@@ -321,9 +323,8 @@ impl AppState {
     pub(super) fn peget_start_scan(&mut self) {
         self.peget_cancel_bg();
         // 记录触发本次扫描时的目录签名；扫描结果出来后 watcher 以它为基线。
-        self.peget_dir_sig = palingenesis_core::images::dir_signature(
-            &palingenesis_core::images::pe_root(),
-        );
+        self.peget_dir_sig =
+            palingenesis_core::images::dir_signature(&palingenesis_core::images::pe_root());
         self.peget_watch_sig = 0;
         self.peget_watch_hits = 0;
         self.peget.scan_pending = true;
@@ -380,10 +381,7 @@ impl AppState {
 
     /// 后台校验一个候选 PE。source 决定成功后的来源标签：手选 = Local，复用已下载 = Folder。
     fn peget_check_candidate(&mut self, path: Option<String>, source: PeSource) {
-        let Some(path) = path
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(path) = path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
             return;
         };
         self.peget_cancel_bg();
@@ -393,7 +391,9 @@ impl AppState {
             ..Default::default()
         };
         if source == PeSource::Folder {
-            self.peget.logs.push("校验已下载的 FirPE（复用，不重新下载）".into());
+            self.peget
+                .logs
+                .push("校验已下载的 FirPE（复用，不重新下载）".into());
         } else {
             self.peget.logs.push("用户选择本地 PE 镜像".into());
         }
@@ -453,11 +453,15 @@ impl AppState {
             busy.store(false, std::sync::atomic::Ordering::SeqCst);
         });
     }
-
 }
 
 /// 目录签名稳定两次后才触发重扫：第一次只是把候选签名记下（复制可能还在进行）。
-pub(super) fn peget_watch_step(dir_sig: &mut u64, watch_sig: &mut u64, hits: &mut u8, sig: u64) -> bool {
+pub(super) fn peget_watch_step(
+    dir_sig: &mut u64,
+    watch_sig: &mut u64,
+    hits: &mut u8,
+    sig: u64,
+) -> bool {
     if *dir_sig == 0 {
         *dir_sig = sig;
         *watch_sig = 0;

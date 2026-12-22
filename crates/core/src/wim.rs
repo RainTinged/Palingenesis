@@ -51,8 +51,11 @@ struct Api {
     /// 分卷 WIM：把其余分卷登记为资源文件（首卷只有元数据）
     reference: unsafe extern "C" fn(WimStruct, PCWSTR, i32, i32) -> i32,
     /// 进度回调：解压时按字节回报（不用解析命令输出）
-    register_progress:
-        unsafe extern "C" fn(WimStruct, unsafe extern "C" fn(i32, *const c_void, *mut c_void) -> i32, *mut c_void),
+    register_progress: unsafe extern "C" fn(
+        WimStruct,
+        unsafe extern "C" fn(i32, *const c_void, *mut c_void) -> i32,
+        *mut c_void,
+    ),
     /// 直接解压某个镜像到目录
     extract_image: unsafe extern "C" fn(WimStruct, i32, PCWSTR, i32) -> i32,
 }
@@ -73,7 +76,10 @@ fn api() -> Option<&'static Api> {
             property: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "C" fn(WimStruct, i32, PCWSTR) -> *const u16,
-            >(GetProcAddress(h, windows::core::s!("wimlib_get_image_property"))?),
+            >(GetProcAddress(
+                h,
+                windows::core::s!("wimlib_get_image_property"),
+            )?),
             free: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "C" fn(WimStruct),
@@ -81,7 +87,10 @@ fn api() -> Option<&'static Api> {
             error_string: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "C" fn(i32) -> *const u16,
-            >(GetProcAddress(h, windows::core::s!("wimlib_get_error_string"))?),
+            >(GetProcAddress(
+                h,
+                windows::core::s!("wimlib_get_error_string"),
+            )?),
             version: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "C" fn() -> u32,
@@ -89,7 +98,10 @@ fn api() -> Option<&'static Api> {
             reference: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "C" fn(WimStruct, PCWSTR, i32, i32) -> i32,
-            >(GetProcAddress(h, windows::core::s!("wimlib_reference_resource_files"))?),
+            >(GetProcAddress(
+                h,
+                windows::core::s!("wimlib_reference_resource_files"),
+            )?),
             register_progress: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "C" fn(
@@ -97,11 +109,17 @@ fn api() -> Option<&'static Api> {
                     unsafe extern "C" fn(i32, *const c_void, *mut c_void) -> i32,
                     *mut c_void,
                 ),
-            >(GetProcAddress(h, windows::core::s!("wimlib_register_progress_function"))?),
+            >(GetProcAddress(
+                h,
+                windows::core::s!("wimlib_register_progress_function"),
+            )?),
             extract_image: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "C" fn(WimStruct, i32, PCWSTR, i32) -> i32,
-            >(GetProcAddress(h, windows::core::s!("wimlib_extract_image"))?),
+            >(GetProcAddress(
+                h,
+                windows::core::s!("wimlib_extract_image"),
+            )?),
         })
     })
     .as_ref()
@@ -157,14 +175,17 @@ fn load_library() -> Option<windows::Win32::Foundation::HMODULE> {
             .unwrap_or(false);
         if !matches {
             if c.is_file() {
-                crate::log::warn("wim", &format!("拒绝加载哈希不匹配的 libwim-15.dll：{}", c.display()));
+                crate::log::warn(
+                    "wim",
+                    &format!("拒绝加载哈希不匹配的 libwim-15.dll：{}", c.display()),
+                );
             }
             continue;
         }
         let w = to_wide(&c.to_string_lossy());
-        if let Ok(h) = unsafe {
-            LoadLibraryExW(PCWSTR(w.as_ptr()), None, LOAD_WITH_ALTERED_SEARCH_PATH)
-        } {
+        if let Ok(h) =
+            unsafe { LoadLibraryExW(PCWSTR(w.as_ptr()), None, LOAD_WITH_ALTERED_SEARCH_PATH) }
+        {
             return Some(h);
         }
     }
@@ -303,7 +324,13 @@ pub fn process_write_bytes() -> Option<u64> {
 /// 用 wimlib 库解压镜像，进度 = 本进程已写入字节 / 镜像未压缩大小。
 /// 不解析命令行输出、也不看磁盘剩余空间（那个会被别的东西干扰）。
 /// 回调参数：`(百分比, 已写入字节, 总字节)`。
-pub fn extract_image_counted<F>(path: &str, index: u32, target: &str, total: u64, on: F) -> Result<(), String>
+pub fn extract_image_counted<F>(
+    path: &str,
+    index: u32,
+    target: &str,
+    total: u64,
+    on: F,
+) -> Result<(), String>
 where
     F: FnMut(f32, u64, u64),
 {
@@ -393,7 +420,9 @@ where
         if now.duration_since(cb.last_at) < cb.min_gap {
             return 0;
         }
-        let Some(w) = process_write_bytes() else { return 0 };
+        let Some(w) = process_write_bytes() else {
+            return 0;
+        };
         let done = w.saturating_sub(cb.base).min(cb.total);
         if done < cb.last {
             return 0;
@@ -436,9 +465,7 @@ where
         cancel: cancel.map(|c| c as *const AtomicBool),
     });
     if let Some(cb) = cb.as_mut() {
-        unsafe {
-            (a.register_progress)(wim, trampoline::<F>, cb as *mut _ as *mut c_void)
-        };
+        unsafe { (a.register_progress)(wim, trampoline::<F>, cb as *mut _ as *mut c_void) };
     }
     let tw = to_wide(target);
     let rc = unsafe { (a.extract_image)(wim, index as i32, PCWSTR(tw.as_ptr()), 0) };
@@ -456,7 +483,6 @@ where
         Err(err_text(a, rc))
     }
 }
-
 
 /// 读 `wimlib_wim_info` + 每个镜像的属性（`probe` / `probe_parts` 共用）。
 fn read_meta(a: &Api, wim: WimStruct, path: &str) -> Result<WimFile, String> {
@@ -521,7 +547,11 @@ fn read_image(a: &Api, wim: WimStruct, index: i32) -> WimImage {
             return None;
         }
         let s = wstr(p);
-        if s.is_empty() { None } else { Some(s) }
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
     };
     im.name = get("NAME");
     im.display_name = get("DISPLAYNAME").or_else(|| im.name.clone());

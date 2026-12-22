@@ -42,12 +42,20 @@ pub unsafe fn nav_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u32
             if let Some(path) = pb.finish() {
                 c.stroke_path_f(&path, color, w);
             }
-            c.polyline_f(&[(gx(5.6), gy(8.0)), (gx(7.2), gy(9.7)), (gx(10.6), gy(6.1))], color, w);
+            c.polyline_f(
+                &[(gx(5.6), gy(8.0)), (gx(7.2), gy(9.7)), (gx(10.6), gy(6.1))],
+                color,
+                w,
+            );
         }
         // 3 镜像下载：下箭头 + 底座（箭头与底座同宽，视觉重量对齐邻居）
         3 => {
             c.line_f(gx(8.0), gy(2.4), gx(8.0), gy(10.4), color, w);
-            c.polyline_f(&[(gx(4.4), gy(6.8)), (gx(8.0), gy(10.4)), (gx(11.6), gy(6.8))], color, w);
+            c.polyline_f(
+                &[(gx(4.4), gy(6.8)), (gx(8.0), gy(10.4)), (gx(11.6), gy(6.8))],
+                color,
+                w,
+            );
             c.line_f(gx(2.8), gy(13.6), gx(13.2), gy(13.6), color, w);
         }
         // 4 制作启动盘：U 盘。插头必须是**方角开口 + 两个触点**——
@@ -101,7 +109,15 @@ pub unsafe fn nav_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u32
         // 6 关于：信息圆（必须显式匹配：未知 id 不能再冒充「关于」图标）
         6 => {
             let d = 12.4 * k;
-            c.round_stroke_f(gx(8.0) - d / 2.0, gy(8.0) - d / 2.0, d, d, d / 2.0, color, w);
+            c.round_stroke_f(
+                gx(8.0) - d / 2.0,
+                gy(8.0) - d / 2.0,
+                d,
+                d,
+                d / 2.0,
+                color,
+                w,
+            );
             c.line_f(gx(8.0), gy(7.4), gx(8.0), gy(11.4), color, w);
             c.dot_f(gx(8.0), gy(4.9), 1.7 * k, color);
         }
@@ -246,7 +262,11 @@ pub unsafe fn about_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u
         2 => {
             c.round_stroke_f(gx(3.0), gy(4.0), 18.0 * k, 12.0 * k, 2.0 * k, color, w);
             c.polyline_f(
-                &[(gx(7.0), gy(16.0)), (gx(7.0), gy(20.0)), (gx(11.0), gy(16.0))],
+                &[
+                    (gx(7.0), gy(16.0)),
+                    (gx(7.0), gy(20.0)),
+                    (gx(11.0), gy(16.0)),
+                ],
                 color,
                 w,
             );
@@ -257,13 +277,21 @@ pub unsafe fn about_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u
         3 => {
             c.round_stroke_f(gx(2.5), gy(4.0), 13.0 * k, 10.0 * k, 2.0 * k, color, w);
             c.polyline_f(
-                &[(gx(6.0), gy(14.0)), (gx(6.0), gy(17.0)), (gx(9.0), gy(14.0))],
+                &[
+                    (gx(6.0), gy(14.0)),
+                    (gx(6.0), gy(17.0)),
+                    (gx(9.0), gy(14.0)),
+                ],
                 color,
                 w,
             );
             c.round_stroke_f(gx(8.5), gy(9.0), 13.0 * k, 10.0 * k, 2.0 * k, color, w);
             c.polyline_f(
-                &[(gx(16.0), gy(19.0)), (gx(16.0), gy(22.0)), (gx(13.0), gy(19.0))],
+                &[
+                    (gx(16.0), gy(19.0)),
+                    (gx(16.0), gy(22.0)),
+                    (gx(13.0), gy(19.0)),
+                ],
                 color,
                 w,
             );
@@ -279,13 +307,25 @@ pub unsafe fn about_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u
         5 => {
             c.round_stroke_f(gx(7.0), gy(4.0), 6.0 * k, 6.0 * k, 3.0 * k, color, w);
             c.polyline_f(
-                &[(gx(3.0), gy(20.0)), (gx(3.0), gy(16.0)), (gx(6.0), gy(14.0)), (gx(10.0), gy(14.0)), (gx(13.0), gy(16.0)), (gx(13.0), gy(20.0))],
+                &[
+                    (gx(3.0), gy(20.0)),
+                    (gx(3.0), gy(16.0)),
+                    (gx(6.0), gy(14.0)),
+                    (gx(10.0), gy(14.0)),
+                    (gx(13.0), gy(16.0)),
+                    (gx(13.0), gy(20.0)),
+                ],
                 color,
                 w,
             );
             c.round_stroke_f(gx(15.0), gy(5.0), 5.0 * k, 5.0 * k, 2.5 * k, color, w);
             c.polyline_f(
-                &[(gx(14.0), gy(14.0)), (gx(18.0), gy(14.0)), (gx(21.0), gy(17.0)), (gx(21.0), gy(20.0))],
+                &[
+                    (gx(14.0), gy(14.0)),
+                    (gx(18.0), gy(14.0)),
+                    (gx(21.0), gy(17.0)),
+                    (gx(21.0), gy(20.0)),
+                ],
                 color,
                 w,
             );
@@ -293,12 +333,28 @@ pub unsafe fn about_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u
         // brackets
         6 | 10 => {
             c.polyline_f(
-                &[(gx(10.0), gy(3.0)), (gx(6.0), gy(3.0)), (gx(6.0), gy(9.0)), (gx(4.0), gy(12.0)), (gx(6.0), gy(15.0)), (gx(6.0), gy(21.0)), (gx(10.0), gy(21.0))],
+                &[
+                    (gx(10.0), gy(3.0)),
+                    (gx(6.0), gy(3.0)),
+                    (gx(6.0), gy(9.0)),
+                    (gx(4.0), gy(12.0)),
+                    (gx(6.0), gy(15.0)),
+                    (gx(6.0), gy(21.0)),
+                    (gx(10.0), gy(21.0)),
+                ],
                 color,
                 w,
             );
             c.polyline_f(
-                &[(gx(14.0), gy(3.0)), (gx(18.0), gy(3.0)), (gx(18.0), gy(9.0)), (gx(20.0), gy(12.0)), (gx(18.0), gy(15.0)), (gx(18.0), gy(21.0)), (gx(14.0), gy(21.0))],
+                &[
+                    (gx(14.0), gy(3.0)),
+                    (gx(18.0), gy(3.0)),
+                    (gx(18.0), gy(9.0)),
+                    (gx(20.0), gy(12.0)),
+                    (gx(18.0), gy(15.0)),
+                    (gx(18.0), gy(21.0)),
+                    (gx(14.0), gy(21.0)),
+                ],
                 color,
                 w,
             );
@@ -307,7 +363,11 @@ pub unsafe fn about_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u
         7 => {
             c.line_f(gx(12.0), gy(3.0), gx(12.0), gy(15.0), color, w);
             c.polyline_f(
-                &[(gx(8.0), gy(11.0)), (gx(12.0), gy(15.0)), (gx(16.0), gy(11.0))],
+                &[
+                    (gx(8.0), gy(11.0)),
+                    (gx(12.0), gy(15.0)),
+                    (gx(16.0), gy(11.0)),
+                ],
                 color,
                 w,
             );
@@ -346,7 +406,14 @@ pub unsafe fn about_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u
         // pen / vector
         13 => {
             c.polyline_f(
-                &[(gx(4.0), gy(20.0)), (gx(6.0), gy(14.0)), (gx(16.0), gy(4.0)), (gx(20.0), gy(8.0)), (gx(10.0), gy(18.0)), (gx(4.0), gy(20.0))],
+                &[
+                    (gx(4.0), gy(20.0)),
+                    (gx(6.0), gy(14.0)),
+                    (gx(16.0), gy(4.0)),
+                    (gx(20.0), gy(8.0)),
+                    (gx(10.0), gy(18.0)),
+                    (gx(4.0), gy(20.0)),
+                ],
                 color,
                 w,
             );
@@ -361,11 +428,26 @@ pub unsafe fn about_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u
         // file
         15 => {
             c.polyline_f(
-                &[(gx(6.0), gy(3.0)), (gx(14.0), gy(3.0)), (gx(19.0), gy(8.0)), (gx(19.0), gy(21.0)), (gx(6.0), gy(21.0)), (gx(6.0), gy(3.0))],
+                &[
+                    (gx(6.0), gy(3.0)),
+                    (gx(14.0), gy(3.0)),
+                    (gx(19.0), gy(8.0)),
+                    (gx(19.0), gy(21.0)),
+                    (gx(6.0), gy(21.0)),
+                    (gx(6.0), gy(3.0)),
+                ],
                 color,
                 w,
             );
-            c.polyline_f(&[(gx(14.0), gy(3.0)), (gx(14.0), gy(8.0)), (gx(19.0), gy(8.0))], color, w);
+            c.polyline_f(
+                &[
+                    (gx(14.0), gy(3.0)),
+                    (gx(14.0), gy(8.0)),
+                    (gx(19.0), gy(8.0)),
+                ],
+                color,
+                w,
+            );
             c.line_f(gx(9.0), gy(12.0), gx(16.0), gy(12.0), color, w);
             c.line_f(gx(9.0), gy(16.0), gx(16.0), gy(16.0), color, w);
         }
@@ -381,7 +463,15 @@ mod tests {
     fn render_nav(id: usize) -> Vec<u8> {
         unsafe {
             let c = Canvas::begin(HDC(std::ptr::null_mut()), 32, 32, 96);
-            c.fill(&RECT { left: 0, top: 0, right: 32, bottom: 32 }, 0xFFFFFF);
+            c.fill(
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: 32,
+                    bottom: 32,
+                },
+                0xFFFFFF,
+            );
             nav_icon(&c, id, 4, 4, 24, 0x000000);
             c.test_rgba()
         }
@@ -390,11 +480,18 @@ mod tests {
     #[test]
     fn only_id_6_renders_the_about_nav_icon() {
         let about = render_nav(6);
-        assert!(about.as_chunks::<4>().0.iter().any(|p| p[0] != 255 || p[1] != 255 || p[2] != 255));
+        assert!(about
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0] != 255 || p[1] != 255 || p[2] != 255));
         for unknown in [8usize, 9, 42, usize::MAX] {
             let px = render_nav(unknown);
             assert!(
-                px.as_chunks::<4>().0.iter().all(|p| p[0] == 255 && p[1] == 255 && p[2] == 255),
+                px.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] == 255 && p[1] == 255 && p[2] == 255),
                 "未知 nav id {unknown} 不应回退成关于图标"
             );
         }

@@ -84,11 +84,22 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
     } else if state == ST_DONE || state == ST_REBOOT {
         let mut yy = 350.0f32;
         while yy > 338.0 {
-            c.line(fx(114.0), fy(yy), fx(114.0), fy((yy - 5.0).max(338.0)), t.ok, sw);
+            c.line(
+                fx(114.0),
+                fy(yy),
+                fx(114.0),
+                fy((yy - 5.0).max(338.0)),
+                t.ok,
+                sw,
+            );
             yy -= 9.0;
         }
         c.polyline(
-            &[(fx(105.0), fy(340.0)), (fx(114.0), fy(331.0)), (fx(123.0), fy(340.0))],
+            &[
+                (fx(105.0), fy(340.0)),
+                (fx(114.0), fy(331.0)),
+                (fx(123.0), fy(340.0)),
+            ],
             t.ok,
             sw,
         );
@@ -104,7 +115,11 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
             yy += 9.0;
         }
         c.polyline(
-            &[(fx(105.0), fy(22.0)), (fx(114.0), fy(31.0)), (fx(123.0), fy(22.0))],
+            &[
+                (fx(105.0), fy(22.0)),
+                (fx(114.0), fy(31.0)),
+                (fx(123.0), fy(22.0)),
+            ],
             col,
             sw,
         );
@@ -138,7 +153,12 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
     if state == ST_WRITE {
         let h = ((inner.bottom - inner.top) as f32 * pct / 100.0) as i32;
         if h > 2 {
-            let bar = rc(inner.left + 1, inner.bottom - h, inner.right - inner.left - 2, h);
+            let bar = rc(
+                inner.left + 1,
+                inner.bottom - h,
+                inner.right - inner.left - 2,
+                h,
+            );
             c.round_rect(&bar, t.accent, t.accent, u(7.0));
         }
         let s = format!("{}%", pct.round() as i32);
@@ -180,8 +200,22 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
         );
     } else if state == ST_WERR {
         let cx = inner.left + (inner.right - inner.left) / 2;
-        c.line(cx - u(7.0), inner.top + u(46.0), cx + u(7.0), inner.top + u(60.0), t.danger, u(3.0));
-        c.line(cx + u(7.0), inner.top + u(46.0), cx - u(7.0), inner.top + u(60.0), t.danger, u(3.0));
+        c.line(
+            cx - u(7.0),
+            inner.top + u(46.0),
+            cx + u(7.0),
+            inner.top + u(60.0),
+            t.danger,
+            u(3.0),
+        );
+        c.line(
+            cx + u(7.0),
+            inner.top + u(46.0),
+            cx - u(7.0),
+            inner.top + u(60.0),
+            t.danger,
+            u(3.0),
+        );
         let sz = c.measure("中断", t.font_mini, W_BODY);
         c.text(
             cx - sz.cx / 2,
@@ -196,10 +230,31 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
         if label.contains(' ') {
             // 两行：PE 已就绪 / 整盘抹除
             let (a, b) = label.split_once(' ').unwrap_or((label, ""));
-            c.text(cx_text(inner, a, c, t), inner.top + u(26.0), a, tcol, t.font_mini, W_STRONG);
-            c.text(cx_text(inner, b, c, t), inner.top + u(46.0), b, tcol, t.font_mini, W_STRONG);
+            c.text(
+                cx_text(inner, a, c, t),
+                inner.top + u(26.0),
+                a,
+                tcol,
+                t.font_mini,
+                W_STRONG,
+            );
+            c.text(
+                cx_text(inner, b, c, t),
+                inner.top + u(46.0),
+                b,
+                tcol,
+                t.font_mini,
+                W_STRONG,
+            );
         } else {
-            c.text(cx_text(inner, label, c, t), inner.top + u(52.0), label, tcol, t.font_mini, W_BODY);
+            c.text(
+                cx_text(inner, label, c, t),
+                inner.top + u(52.0),
+                label,
+                tcol,
+                t.font_mini,
+                W_BODY,
+            );
         }
         let _ = sz;
     }
@@ -208,12 +263,30 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
     let led = rc(x + u(107.0), y + u(227.0), u(14.0), u(14.0));
     c.round_rect(
         &led,
-        if state == ST_WRITE { t.accent_soft } else { t.bg },
-        if state == ST_WRITE { t.accent } else { t.line_strong },
+        if state == ST_WRITE {
+            t.accent_soft
+        } else {
+            t.bg
+        },
+        if state == ST_WRITE {
+            t.accent
+        } else {
+            t.line_strong
+        },
         u(7.0),
     );
-    c.round_rect(&rc(x + u(89.0), y + u(256.0), u(50.0), u(6.0)), t.line, t.line, u(3.0));
-    c.round_rect(&rc(x + u(89.0), y + u(270.0), u(31.0), u(6.0)), t.bg, t.bg, u(3.0));
+    c.round_rect(
+        &rc(x + u(89.0), y + u(256.0), u(50.0), u(6.0)),
+        t.line,
+        t.line,
+        u(3.0),
+    );
+    c.round_rect(
+        &rc(x + u(89.0), y + u(270.0), u(31.0), u(6.0)),
+        t.bg,
+        t.bg,
+        u(3.0),
+    );
 }
 
 pub(crate) fn cx_text(r: RECT, s: &str, c: &Canvas, t: &Theme) -> i32 {
@@ -242,7 +315,11 @@ pub(crate) unsafe fn st_wide_btn(
         &r,
         label,
         variant,
-        BtnState { hovered: app.hover == Some(id), pressed: app.pressed == Some(id), enabled },
+        BtnState {
+            hovered: app.hover == Some(id),
+            pressed: app.pressed == Some(id),
+            enabled,
+        },
     );
     app.push(ElemKind::Act(action), r, enabled, true);
 }
@@ -270,19 +347,38 @@ pub(crate) unsafe fn st_link(
     }
     if arrow {
         c.polyline(
-            &[(x + sc(4), y + sc(5)), (x, y + sc(9)), (x + sc(4), y + sc(13))],
+            &[
+                (x + sc(4), y + sc(5)),
+                (x, y + sc(9)),
+                (x + sc(4), y + sc(13)),
+            ],
             t.accent,
             sc(2),
         );
     }
-    c.text(x + lead, y, label, if hov { t.ink } else { t.accent }, t.font_mini, W_STRONG);
+    c.text(
+        x + lead,
+        y,
+        label,
+        if hov { t.ink } else { t.accent },
+        t.font_mini,
+        W_STRONG,
+    );
     app.push(ElemKind::Act(action), rc(x, y, w, sc(18)), true, true);
     w
 }
 
 // (st_fs_label 已删除：PE 写入页的格式标签改由下拉项文本直接显示)
 
-pub(crate) unsafe fn st_note(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, text: &str, danger: bool) {
+pub(crate) unsafe fn st_note(
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    w: i32,
+    text: &str,
+    danger: bool,
+) {
     let color = if danger { t.danger } else { t.ink3 };
     let lines = widgets::wrap_lines(c, text, t.font_mini, W_BODY, w);
     let lh = c.measure("汉", t.font_mini, W_BODY).cy;
@@ -365,7 +461,15 @@ pub(crate) fn default_st_ver() -> usize {
 }
 
 /// 版本卡（闭合态）：返回高度。
-pub(crate) unsafe fn st_ver_card(app: &mut AppState, c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, sc: &dyn Fn(i32) -> i32) -> i32 {
+pub(crate) unsafe fn st_ver_card(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    w: i32,
+    sc: &dyn Fn(i32) -> i32,
+) -> i32 {
     let v = app.pe_sel();
     let entries = app.pe_entries();
     let (name, rec) = (v.name.clone(), v.rec);
@@ -393,11 +497,32 @@ pub(crate) unsafe fn st_ver_card(app: &mut AppState, c: &Canvas, t: &Theme, x: i
     c.text(x + sc(14), name_y, &name, t.ink, t.font_strong, W_STRONG);
     let nw = c.measure(&name, t.font_strong, W_STRONG).cx;
     if v.custom {
-        widgets::badge(c, t, x + sc(14) + nw + sc(7), name_y + sc(1), "自选", BadgeKind::Accent);
+        widgets::badge(
+            c,
+            t,
+            x + sc(14) + nw + sc(7),
+            name_y + sc(1),
+            "自选",
+            BadgeKind::Accent,
+        );
     } else if v.local {
-        widgets::badge(c, t, x + sc(14) + nw + sc(7), name_y + sc(1), "本地", BadgeKind::Neutral);
+        widgets::badge(
+            c,
+            t,
+            x + sc(14) + nw + sc(7),
+            name_y + sc(1),
+            "本地",
+            BadgeKind::Neutral,
+        );
     } else if rec {
-        widgets::badge(c, t, x + sc(14) + nw + sc(7), name_y + sc(1), "推荐", BadgeKind::Accent);
+        widgets::badge(
+            c,
+            t,
+            x + sc(14) + nw + sc(7),
+            name_y + sc(1),
+            "推荐",
+            BadgeKind::Accent,
+        );
     }
     c.text(x + sc(14), meta_y, &meta, t.ink2, t.font_mini, W_BODY);
     c.line(x, div_y, x + w, div_y, t.line, 1);
@@ -419,7 +544,11 @@ pub(crate) unsafe fn st_ver_card(app: &mut AppState, c: &Canvas, t: &Theme, x: i
     let cxr = x + w - sc(18);
     let cyr = div_y + row_h / 2;
     c.polyline(
-        &[(cxr - sc(2), cyr - sc(4)), (cxr + sc(2), cyr), (cxr - sc(2), cyr + sc(4))],
+        &[
+            (cxr - sc(2), cyr - sc(4)),
+            (cxr + sc(2), cyr),
+            (cxr - sc(2), cyr + sc(4)),
+        ],
         t.accent,
         sc(2),
     );
@@ -493,7 +622,10 @@ pub(crate) fn pe_disk_sub(app: &AppState) -> String {
 }
 
 pub(crate) fn pe_has_disk(app: &AppState) -> bool {
-    app.pe_disks.as_ref().map(|l| !l.is_empty()).unwrap_or(false)
+    app.pe_disks
+        .as_ref()
+        .map(|l| !l.is_empty())
+        .unwrap_or(false)
 }
 
 /// 只有 ISO / IMG 这类可引导磁盘镜像才能原样写盘；WIM/ESD 需先制作成 ISO。
@@ -515,7 +647,15 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     let h_avail = view_h - t.content_top;
 
     // 灰底铺满内容区
-    c.fill(&rc(-t.content_side, -t.content_top, w + t.content_side * 2, h_avail), t.bg);
+    c.fill(
+        &rc(
+            -t.content_side,
+            -t.content_top,
+            w + t.content_side * 2,
+            h_avail,
+        ),
+        t.bg,
+    );
 
     // 面板（窗口小时铺满内容区；设计上限 768×448）
     let pw = sc(768).min(w - sc(12) * 2);
@@ -629,8 +769,8 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     match kind {
         ST_IDLE => {
             y += sc(22);
-            let has_img = app.pe_selected_ready()
-                || app.st_dl.as_ref().map(|d| d.done).unwrap_or(false);
+            let has_img =
+                app.pe_selected_ready() || app.st_dl.as_ref().map(|d| d.done).unwrap_or(false);
             let ch = st_ver_card(app, c, t, lx, y, lw, &sc);
             y += ch + sc(18);
             // 「还原 U 盘空间」放在主流程说明行的右侧：不额外占高度，也不会被挤到面板
@@ -640,16 +780,56 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             let note_w = (lw - restore_w - sc(18)).max(sc(140));
             if has_img {
                 // 退出过流程 / PE 文件夹里已有：直接继续，不重复下载
-                st_wide_btn(app, c, t, lx, y, lw, sc(43), "继续：镜像已就绪", BtnVariant::Primary, true, Action::StDownload);
+                st_wide_btn(
+                    app,
+                    c,
+                    t,
+                    lx,
+                    y,
+                    lw,
+                    sc(43),
+                    "继续：镜像已就绪",
+                    BtnVariant::Primary,
+                    true,
+                    Action::StDownload,
+                );
                 y += sc(43) + sc(18);
-                st_note(c, t, lx, y, note_w, "镜像已在本地，继续会直接进入选盘。", false);
+                st_note(
+                    c,
+                    t,
+                    lx,
+                    y,
+                    note_w,
+                    "镜像已在本地，继续会直接进入选盘。",
+                    false,
+                );
             } else {
                 let v = app.pe_sel();
                 let has_src = !v.url.is_empty();
-                st_wide_btn(app, c, t, lx, y, lw, sc(43), "下载 PE", BtnVariant::Primary, has_src, Action::StDownload);
+                st_wide_btn(
+                    app,
+                    c,
+                    t,
+                    lx,
+                    y,
+                    lw,
+                    sc(43),
+                    "下载 PE",
+                    BtnVariant::Primary,
+                    has_src,
+                    Action::StDownload,
+                );
                 y += sc(43) + sc(18);
                 if has_src {
-                    st_note(c, t, lx, y, note_w, "下载不会动 U 盘，也不会改这台电脑的设置。", false);
+                    st_note(
+                        c,
+                        t,
+                        lx,
+                        y,
+                        note_w,
+                        "下载不会动 U 盘，也不会改这台电脑的设置。",
+                        false,
+                    );
                 } else {
                     st_note(
                         c, t, lx, y, note_w,
@@ -680,7 +860,15 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             let th = c.measure("选择 PE 版本", tsz, W_TITLE).cy;
             let cnt = format!("共 {} 个", entries.len());
             let ch = c.measure(&cnt, t.font_mini, W_BODY).cy;
-            c.text_right(lx + lw, y + (th - ch) / 2, &cnt, t.ink3, t.font_mini, W_BODY, false);
+            c.text_right(
+                lx + lw,
+                y + (th - ch) / 2,
+                &cnt,
+                t.ink3,
+                t.font_mini,
+                W_BODY,
+                false,
+            );
             y += th + sc(10);
             // 列表：最多显示 4 行，超出时内部滚动（带 4px 滚动条）
             let pitch = sc(48);
@@ -739,7 +927,12 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 let on = pending_idx.unwrap_or(app.st_ver) == i;
                 let hov = app.hover == Some(id);
                 if on || hov {
-                    c.round_rect(&r, t.accent_soft, if on { t.accent_line } else { t.accent_soft }, sc(5));
+                    c.round_rect(
+                        &r,
+                        t.accent_soft,
+                        if on { t.accent_line } else { t.accent_soft },
+                        sc(5),
+                    );
                 }
                 let ty = r.top + (rh - nlh - gap - dlh) / 2;
                 widgets::radio(c, t, r.left + sc(10), r.top + (rh - rd) / 2, on);
@@ -748,9 +941,31 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 } else {
                     v.desc.clone()
                 };
-                c.text(r.left + sc(34), ty, &v.name, t.ink, t.font_caption, if on { W_STRONG } else { W_BODY });
-                c.text_right(r.right - sc(10), ty + (nlh - dlh) / 2, &v.size, t.ink3, t.font_mini, W_BODY, true);
-                c.text(r.left + sc(34), ty + nlh + gap, &desc, t.ink3, t.font_mini, W_BODY);
+                c.text(
+                    r.left + sc(34),
+                    ty,
+                    &v.name,
+                    t.ink,
+                    t.font_caption,
+                    if on { W_STRONG } else { W_BODY },
+                );
+                c.text_right(
+                    r.right - sc(10),
+                    ty + (nlh - dlh) / 2,
+                    &v.size,
+                    t.ink3,
+                    t.font_mini,
+                    W_BODY,
+                    true,
+                );
+                c.text(
+                    r.left + sc(34),
+                    ty + nlh + gap,
+                    &desc,
+                    t.ink3,
+                    t.font_mini,
+                    W_BODY,
+                );
                 // 命中区裁到可视盒：滚出去的行不可点
                 let vt = rt.max(l.view.top);
                 let vb = (rt + rh).min(l.view.bottom);
@@ -767,16 +982,56 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             list_scrollbar(app, c, t, &l, lx, lw, SbarKind::PeList);
             y += l.h + sc(12);
             st_note(
-                c, t, lx, y, lw,
+                c,
+                t,
+                lx,
+                y,
+                lw,
                 "换版本会清空下载进度；也可在下方选择本地 ISO 镜像。",
                 false,
             );
             y += sc(15) + sc(10);
-            st_wide_btn(app, c, t, lx, y, lw, sc(43), "用这个版本", BtnVariant::Primary, true, Action::StVerUse);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(43),
+                "用这个版本",
+                BtnVariant::Primary,
+                true,
+                Action::StVerUse,
+            );
             y += sc(43) + sc(8);
             let half = (lw - sc(8)) / 2;
-            st_wide_btn(app, c, t, lx, y, half, sc(40), "选择本地镜像…", BtnVariant::Ghost, true, Action::StPickIso);
-            st_wide_btn(app, c, t, lx + half + sc(8), y, half, sc(40), "返回", BtnVariant::Ghost, true, Action::StVerToggle);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                half,
+                sc(40),
+                "选择本地镜像…",
+                BtnVariant::Ghost,
+                true,
+                Action::StPickIso,
+            );
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx + half + sc(8),
+                y,
+                half,
+                sc(40),
+                "返回",
+                BtnVariant::Ghost,
+                true,
+                Action::StVerToggle,
+            );
         }
         ST_DL => {
             let live = app.st_dl_snap().unwrap_or_default();
@@ -794,13 +1049,24 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             } else {
                 "—".to_string()
             };
-            c.mono_text(lx + bw + sc(10), y + sc(16), &bytes, t.ink2, t.font_mini, W_BODY);
+            c.mono_text(
+                lx + bw + sc(10),
+                y + sc(16),
+                &bytes,
+                t.ink2,
+                t.font_mini,
+                W_BODY,
+            );
             y += sc(44) + sc(14);
             widgets::progress(c, t, &rc(lx, y, lw, sc(7)), pct, t.accent);
             y += sc(8) + sc(18);
             // 速度 / 剩余：全部来自 aria2 实时读数；暂停时不再显示旧速度
             let paused = app.st_paused;
-            let speed = if paused { "—".to_string() } else { speed_text(live.speed) };
+            let speed = if paused {
+                "—".to_string()
+            } else {
+                speed_text(live.speed)
+            };
             let eta = if paused {
                 "已暂停".to_string()
             } else {
@@ -815,24 +1081,63 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             c.text(lx, y, "速度", t.ink3, t.font_mini, W_BODY);
             c.text(lx, y + sc(16), &speed, t.ink, t.font_caption, W_STRONG);
             c.text(lx + sc(120), y, "剩余", t.ink3, t.font_mini, W_BODY);
-            c.text(lx + sc(120), y + sc(16), &eta, t.ink, t.font_caption, W_STRONG);
+            c.text(
+                lx + sc(120),
+                y + sc(16),
+                &eta,
+                t.ink,
+                t.font_caption,
+                W_STRONG,
+            );
             y += sc(18) + sc(34);
             let half = (lw - sc(10)) / 2;
             st_wide_btn(
-                app, c, t, lx, y, half, sc(43),
+                app,
+                c,
+                t,
+                lx,
+                y,
+                half,
+                sc(43),
                 if paused { "继续" } else { "暂停" },
-                BtnVariant::Ghost, !live.done, Action::StPauseDl,
+                BtnVariant::Ghost,
+                !live.done,
+                Action::StPauseDl,
             );
-            st_wide_btn(app, c, t, lx + half + sc(10), y, half, sc(43), "取消下载", BtnVariant::Ghost, true, Action::StCancelDl);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx + half + sc(10),
+                y,
+                half,
+                sc(43),
+                "取消下载",
+                BtnVariant::Ghost,
+                true,
+                Action::StCancelDl,
+            );
             y += sc(43) + sc(16);
-            st_note(c, t, lx, y, lw, "关掉软件也不会丢，下次打开接着下（aria2 断点续传）。", false);
+            st_note(
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                "关掉软件也不会丢，下次打开接着下（aria2 断点续传）。",
+                false,
+            );
         }
         ST_READY => {
             y += sc(20);
             // 回执：只有真的和官方 SHA-256 一致才说“校验通过”
             let (title, fg, bg) = match app.st_dl_verified {
                 Some(true) => ("下载完成，SHA-256 校验通过".to_string(), t.ok, t.ok_soft),
-                Some(false) => ("下载完成，但 SHA-256 不匹配".to_string(), t.danger, t.danger_soft),
+                Some(false) => (
+                    "下载完成，但 SHA-256 不匹配".to_string(),
+                    t.danger,
+                    t.danger_soft,
+                ),
                 None if app.st_dl_live.is_none() => (
                     "本地镜像（未提供官方 SHA-256，未校验）".to_string(),
                     t.warn,
@@ -857,7 +1162,12 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 dot / 2,
             );
             c.text_ellipsis(
-                &rc(lx + sc(38), y + (box_h - th) / 2, (lw - sc(38) - sc(12)).max(0), th),
+                &rc(
+                    lx + sc(38),
+                    y + (box_h - th) / 2,
+                    (lw - sc(38) - sc(12)).max(0),
+                    th,
+                ),
                 &title,
                 fg,
                 t.font_body,
@@ -870,7 +1180,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             c.round_rect(&f, t.surface, t.line, sc(6));
             let v = app.pe_sel();
             c.mono_text(lx + sc(14), y + sc(10), &v.file, t.ink, t.font_mini, W_BODY);
-            c.text(lx + sc(14), y + sc(30), &format!("{} · {}", v.name, v.size), t.ink2, t.font_mini, W_STRONG);
+            c.text(
+                lx + sc(14),
+                y + sc(30),
+                &format!("{} · {}", v.name, v.size),
+                t.ink2,
+                t.font_mini,
+                W_STRONG,
+            );
             let dir = std::path::Path::new(&v.path)
                 .parent()
                 .map(|p| p.to_string_lossy().to_string())
@@ -898,12 +1215,46 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 lw
             };
             let can_write = app.st_dl_verified != Some(false);
-            st_wide_btn(app, c, t, lx, y, main_w, sc(43), "下一步：写入 U 盘", BtnVariant::Primary, can_write, Action::StNext);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                main_w,
+                sc(43),
+                "下一步：写入 U 盘",
+                BtnVariant::Primary,
+                can_write,
+                Action::StNext,
+            );
             if has_url {
-                st_wide_btn(app, c, t, lx + lw - redo_w, y, redo_w, sc(43), "重新下载", BtnVariant::Ghost, true, Action::StRedownload);
+                st_wide_btn(
+                    app,
+                    c,
+                    t,
+                    lx + lw - redo_w,
+                    y,
+                    redo_w,
+                    sc(43),
+                    "重新下载",
+                    BtnVariant::Ghost,
+                    true,
+                    Action::StRedownload,
+                );
             }
             // 退出整个流程（镜像保留，下次可继续）
-            st_link(app, c, t, lx, y + sc(43) + sc(3), "取消制作", false, &sc, Action::StExit);
+            st_link(
+                app,
+                c,
+                t,
+                lx,
+                y + sc(43) + sc(3),
+                "取消制作",
+                false,
+                &sc,
+                Action::StExit,
+            );
         }
         ST_CONFIRM => {
             y += sc(12);
@@ -917,7 +1268,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 } else {
                     "需要管理员权限才能读取磁盘"
                 };
-                c.text(lx + sc(14), y + sc(10), title, t.warn, t.font_caption, W_STRONG);
+                c.text(
+                    lx + sc(14),
+                    y + sc(10),
+                    title,
+                    t.warn,
+                    t.font_caption,
+                    W_STRONG,
+                );
                 let sub = if admin {
                     "插好 U 盘后点「重新扫描」，或换一个 USB 接口。"
                 } else {
@@ -926,20 +1284,59 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 c.text(lx + sc(14), y + sc(30), sub, t.ink2, t.font_mini, W_BODY);
                 y += sc(64) + sc(12);
                 if admin {
-                    st_wide_btn(app, c, t, lx, y, sc(140), sc(40), "重新扫描", BtnVariant::Ghost, true, Action::StRescan);
+                    st_wide_btn(
+                        app,
+                        c,
+                        t,
+                        lx,
+                        y,
+                        sc(140),
+                        sc(40),
+                        "重新扫描",
+                        BtnVariant::Ghost,
+                        true,
+                        Action::StRescan,
+                    );
                 } else {
-                    st_wide_btn(app, c, t, lx, y, sc(180), sc(40), "以管理员身份重启", BtnVariant::Primary, true, Action::StElevate);
+                    st_wide_btn(
+                        app,
+                        c,
+                        t,
+                        lx,
+                        y,
+                        sc(180),
+                        sc(40),
+                        "以管理员身份重启",
+                        BtnVariant::Primary,
+                        true,
+                        Action::StElevate,
+                    );
                 }
                 y += sc(40) + sc(8);
                 if admin && !app.pe_scanning {
-                    st_note(c, t, lx, y, lw, "如果 U 盘已经插好，可能是接口供电不足，换一个后置 USB 口再试。", false);
+                    st_note(
+                        c,
+                        t,
+                        lx,
+                        y,
+                        lw,
+                        "如果 U 盘已经插好，可能是接口供电不足，换一个后置 USB 口再试。",
+                        false,
+                    );
                 }
             } else {
                 // 当前目标设备（单目标时就是唯一一块）
                 c.text(lx, y + sc(1), "USB 驱动器", t.ink, t.font_body, W_STRONG);
                 let nw = c.measure("USB 驱动器", t.font_body, W_STRONG).cx;
                 let label = pe_disk_label(app);
-                c.text(lx + nw + sc(10), y + sc(3), &label, t.ink2, t.font_mini, W_BODY);
+                c.text(
+                    lx + nw + sc(10),
+                    y + sc(3),
+                    &label,
+                    t.ink2,
+                    t.font_mini,
+                    W_BODY,
+                );
                 let bw = c.measure("整盘写入", t.font_mini, W_STRONG).cx + 14;
                 widgets::badge(c, t, lx + lw - bw, y, "整盘写入", BadgeKind::Bad);
                 let sub = pe_disk_sub(app);
@@ -957,10 +1354,22 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                             let id = app.elems.len();
                             let on = app.pe_disk == i;
                             if on || app.hover == Some(id) {
-                                c.round_rect(&r, t.accent_soft, if on { t.accent_line } else { t.accent_soft }, sc(5));
+                                c.round_rect(
+                                    &r,
+                                    t.accent_soft,
+                                    if on { t.accent_line } else { t.accent_soft },
+                                    sc(5),
+                                );
                             }
                             widgets::radio(c, t, r.left + sc(8), r.top + sc(7), on);
-                            c.text(r.left + sc(32), r.top + sc(7), &d.label(), t.ink, t.font_mini, if on { W_STRONG } else { W_BODY });
+                            c.text(
+                                r.left + sc(32),
+                                r.top + sc(7),
+                                &d.label(),
+                                t.ink,
+                                t.font_mini,
+                                if on { W_STRONG } else { W_BODY },
+                            );
                             app.push(ElemKind::Act(Action::StPickDisk(i)), r, true, true);
                         }
                         y += rh * list.len() as i32 + sc(6) + sc(10);
@@ -971,7 +1380,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 c.line(lx, y, lx + lw, y, t.line, 1);
                 y += sc(9);
                 let fs_label = if app.pe_data_fs == 1 { "exFAT" } else { "NTFS" };
-                for (i, (k, v)) in [("布局", "FAT32 + 数据区"), ("数据区", fs_label), ("引导", "UEFI + Legacy")].iter().enumerate() {
+                for (i, (k, v)) in [
+                    ("布局", "FAT32 + 数据区"),
+                    ("数据区", fs_label),
+                    ("引导", "UEFI + Legacy"),
+                ]
+                .iter()
+                .enumerate()
+                {
                     let cx = lx + i as i32 * sc(158);
                     c.text(cx, y, k, t.ink3, t.font_mini, W_BODY);
                     c.text(cx, y + sc(15), v, t.ink, t.font_caption, W_STRONG);
@@ -980,7 +1396,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
 
                 // 数据分区文件系统（引导区固定 FAT32）：一行内选，避免把确认页撑高
                 let fs_y = y;
-                c.text(lx, fs_y + sc(9), "数据分区文件系统", t.ink2, t.font_mini, W_STRONG);
+                c.text(
+                    lx,
+                    fs_y + sc(9),
+                    "数据分区文件系统",
+                    t.ink2,
+                    t.font_mini,
+                    W_STRONG,
+                );
                 let opt_x = lx + sc(132);
                 let opt_w = sc(90);
                 let rd = t.px(16);
@@ -1015,9 +1438,26 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 if !admin {
                     let r = rc(lx, y, lw, sc(38));
                     c.round_rect(&r, t.warn_soft, t.warn, sc(6));
-                    c.text(lx + sc(12), y + sc(10), "需要管理员权限才能写入磁盘", t.warn, t.font_mini, W_STRONG);
+                    c.text(
+                        lx + sc(12),
+                        y + sc(10),
+                        "需要管理员权限才能写入磁盘",
+                        t.warn,
+                        t.font_mini,
+                        W_STRONG,
+                    );
                     let lw2 = c.measure("以管理员身份重启", t.font_mini, W_STRONG).cx;
-                    st_link(app, c, t, lx + lw - sc(14) - lw2, y + sc(10), "以管理员身份重启", true, &sc, Action::StElevate);
+                    st_link(
+                        app,
+                        c,
+                        t,
+                        lx + lw - sc(14) - lw2,
+                        y + sc(10),
+                        "以管理员身份重启",
+                        true,
+                        &sc,
+                        Action::StElevate,
+                    );
                     y += sc(38) + sc(10);
                 }
                 // 不可写盘的原因单独占一行，避免和右下的「上一步 / 取消制作」挤在一起
@@ -1037,7 +1477,16 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
 
                 let row = rc(lx, y, lw, sc(42));
                 let id = app.elems.len();
-                c.round_rect(&row, t.card, if app.hover == Some(id) { t.danger } else { t.line }, sc(6));
+                c.round_rect(
+                    &row,
+                    t.card,
+                    if app.hover == Some(id) {
+                        t.danger
+                    } else {
+                        t.line
+                    },
+                    sc(6),
+                );
                 let chk = t.px(18);
                 let row_cy = y + sc(42) / 2;
                 let th = c.measure("汉", t.font_mini, W_BODY).cy;
@@ -1055,7 +1504,23 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
 
                 let hash_ok = app.st_dl_verified != Some(false);
                 let ok = app.st_ok && admin && img_ok && hash_ok;
-                st_wide_btn(app, c, t, lx, y, sc(120), sc(43), "开始写入", if ok { BtnVariant::Danger } else { BtnVariant::Ghost }, ok, Action::StStartWrite);
+                st_wide_btn(
+                    app,
+                    c,
+                    t,
+                    lx,
+                    y,
+                    sc(120),
+                    sc(43),
+                    "开始写入",
+                    if ok {
+                        BtnVariant::Danger
+                    } else {
+                        BtnVariant::Ghost
+                    },
+                    ok,
+                    Action::StStartWrite,
+                );
                 let hint = if !admin {
                     "先以管理员身份重启"
                 } else if !hash_ok {
@@ -1078,8 +1543,28 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 let exit_w = c.measure("取消制作", t.font_mini, W_STRONG).cx + sc(6);
                 let back_w = c.measure("上一步", t.font_mini, W_STRONG).cx + sc(10) + sc(6);
                 let gap = sc(16);
-                st_link(app, c, t, lx + lw - exit_w, by, "取消制作", false, &sc, Action::StExit);
-                st_link(app, c, t, lx + lw - exit_w - gap - back_w, by, "上一步", true, &sc, Action::StReset);
+                st_link(
+                    app,
+                    c,
+                    t,
+                    lx + lw - exit_w,
+                    by,
+                    "取消制作",
+                    false,
+                    &sc,
+                    Action::StExit,
+                );
+                st_link(
+                    app,
+                    c,
+                    t,
+                    lx + lw - exit_w - gap - back_w,
+                    by,
+                    "上一步",
+                    true,
+                    &sc,
+                    Action::StReset,
+                );
             }
         }
         ST_WRITE => {
@@ -1145,11 +1630,38 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                         W_STRONG,
                     );
                 }
-                c.text(lx + sc(30), cy + sc(10), name, if run || done { t.ink } else { t.ink3 }, t.font_body, if run { W_STRONG } else { W_BODY });
+                c.text(
+                    lx + sc(30),
+                    cy + sc(10),
+                    name,
+                    if run || done { t.ink } else { t.ink3 },
+                    t.font_body,
+                    if run { W_STRONG } else { W_BODY },
+                );
                 c.text(lx + sc(30), cy + sc(28), sub, t.ink3, t.font_mini, W_BODY);
-                let right = if done { "完成".to_string() } else if run { format!("{}%", pct.round() as i32) } else { "等待".to_string() };
+                let right = if done {
+                    "完成".to_string()
+                } else if run {
+                    format!("{}%", pct.round() as i32)
+                } else {
+                    "等待".to_string()
+                };
                 let rh = c.measure("汉", t.font_mini, W_BODY).cy;
-                c.text_right(lx + lw, name_cy - rh / 2, &right, if done { t.ok } else if run { t.accent } else { t.ink3 }, t.font_mini, if run { W_STRONG } else { W_BODY }, false);
+                c.text_right(
+                    lx + lw,
+                    name_cy - rh / 2,
+                    &right,
+                    if done {
+                        t.ok
+                    } else if run {
+                        t.accent
+                    } else {
+                        t.ink3
+                    },
+                    t.font_mini,
+                    if run { W_STRONG } else { W_BODY },
+                    false,
+                );
             }
             y += sc(3 * 44) + sc(6);
             widgets::progress(c, t, &rc(lx, y, lw, sc(7)), pct, t.accent);
@@ -1161,7 +1673,11 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             let text_l = format!(
                 "{} / {}",
                 bytes_text(bytes),
-                if total > 0 { bytes_text(total) } else { "—".into() }
+                if total > 0 {
+                    bytes_text(total)
+                } else {
+                    "—".into()
+                }
             );
             let eta = if speed > 0 && total > bytes {
                 let left = (total - bytes) / speed.max(1);
@@ -1177,12 +1693,26 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             widgets::badge(c, t, lx, y + sc(10), "期间不要拔出 U 盘", BadgeKind::Bad);
             y += sc(22);
             let cancelled = app.pe_ctl.as_ref().is_some_and(|c| c.is_cancelled());
-            let label = if cancelled { "正在取消写入…" } else { "取消写入" };
+            let label = if cancelled {
+                "正在取消写入…"
+            } else {
+                "取消写入"
+            };
             let lw2 = c.measure(label, t.font_mini, W_STRONG).cx + sc(6);
             if cancelled {
                 c.text(lx + lw - lw2, y, label, t.ink3, t.font_mini, W_STRONG);
             } else {
-                st_link(app, c, t, lx + lw - lw2, y, label, false, &sc, Action::StCancelWriteRun);
+                st_link(
+                    app,
+                    c,
+                    t,
+                    lx + lw - lw2,
+                    y,
+                    label,
+                    false,
+                    &sc,
+                    Action::StCancelWriteRun,
+                );
             }
         }
         ST_DONE => {
@@ -1192,8 +1722,20 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             let box_h = sc(36);
             let dot = sc(18);
             let th = c.measure("写入完成", t.font_body, W_STRONG).cy;
-            c.round_rect(&rc(lx + sc(12), y + (box_h - dot) / 2, dot, dot), t.ok, t.ok, dot / 2);
-            c.text(lx + sc(38), y + (box_h - th) / 2, "写入完成", t.ok, t.font_body, W_STRONG);
+            c.round_rect(
+                &rc(lx + sc(12), y + (box_h - dot) / 2, dot, dot),
+                t.ok,
+                t.ok,
+                dot / 2,
+            );
+            c.text(
+                lx + sc(38),
+                y + (box_h - th) / 2,
+                "写入完成",
+                t.ok,
+                t.font_body,
+                W_STRONG,
+            );
             y += sc(36) + sc(14);
             let v = app.pe_sel();
             let fs_label = if app.pe_data_fs == 1 { "exFAT" } else { "NTFS" };
@@ -1208,13 +1750,44 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                     c.line(lx, y, lx + lw, y, 0x00F0_F1F3, 1);
                 }
                 c.text(lx, y + sc(8), k, t.ink3, t.font_mini, W_BODY);
-                c.text_ellipsis(&rc(lx + sc(56), y + sc(7), lw - sc(56), sc(20)), val, t.ink, t.font_caption, W_STRONG, false);
+                c.text_ellipsis(
+                    &rc(lx + sc(56), y + sc(7), lw - sc(56), sc(20)),
+                    val,
+                    t.ink,
+                    t.font_caption,
+                    W_STRONG,
+                    false,
+                );
                 y += sc(28);
             }
             y += sc(12);
-            st_wide_btn(app, c, t, lx, y, lw, sc(43), "下一步：重启并选择 U 盘", BtnVariant::Primary, true, Action::StToReboot);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(43),
+                "下一步：重启并选择 U 盘",
+                BtnVariant::Primary,
+                true,
+                Action::StToReboot,
+            );
             y += sc(43) + sc(10);
-            st_wide_btn(app, c, t, lx, y, lw, sc(40), "先不重启", BtnVariant::Ghost, true, Action::StReset);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(40),
+                "先不重启",
+                BtnVariant::Ghost,
+                true,
+                Action::StReset,
+            );
         }
         ST_REBOOT => {
             y += sc(22);
@@ -1228,14 +1801,45 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 c.round_rect(&rc(lx, cy, sc(21), sc(21)), t.card, t.line_strong, sc(11));
                 let s = (i + 1).to_string();
                 let sz = c.measure(&s, t.font_mini, W_STRONG);
-                c.text(lx + (sc(21) - sz.cx) / 2, cy + sc(3), &s, t.ink2, t.font_mini, W_STRONG);
+                c.text(
+                    lx + (sc(21) - sz.cx) / 2,
+                    cy + sc(3),
+                    &s,
+                    t.ink2,
+                    t.font_mini,
+                    W_STRONG,
+                );
                 c.text(lx + sc(30), cy, name, t.ink, t.font_body, W_STRONG);
                 c.text(lx + sc(30), cy + sc(20), sub, t.ink2, t.font_mini, W_BODY);
             }
             y += sc(3 * 52) + sc(14);
-            st_wide_btn(app, c, t, lx, y, lw, sc(43), "立即重启", BtnVariant::Primary, true, Action::RestartNow);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(43),
+                "立即重启",
+                BtnVariant::Primary,
+                true,
+                Action::RestartNow,
+            );
             y += sc(43) + sc(10);
-            st_wide_btn(app, c, t, lx, y, lw, sc(40), "稍后自己重启", BtnVariant::Ghost, true, Action::StReset);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(40),
+                "稍后自己重启",
+                BtnVariant::Ghost,
+                true,
+                Action::StReset,
+            );
         }
         ST_WERR => {
             let pct = app.st_wr.as_ref().map(|p| p.pct).unwrap_or(0.0);
@@ -1243,7 +1847,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             y += sc(18);
             let r = rc(lx, y, lw, sc(70));
             c.round_rect(&r, t.danger_soft, t.danger_line, sc(6));
-            c.text(lx + sc(14), y + sc(10), "写入中断", t.danger, t.font_caption, W_STRONG);
+            c.text(
+                lx + sc(14),
+                y + sc(10),
+                "写入中断",
+                t.danger,
+                t.font_caption,
+                W_STRONG,
+            );
             c.text_ellipsis(
                 &rc(lx + sc(14), y + sc(30), lw - sc(28), sc(18)),
                 &err,
@@ -1261,11 +1872,43 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 W_BODY,
             );
             y += sc(70) + sc(14);
-            st_note(c, t, lx, y, lw, "U 盘可能停在「写了一半」的状态，重新写入会从第 0 扇区覆盖，无需手动格式化。", false);
+            st_note(
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                "U 盘可能停在「写了一半」的状态，重新写入会从第 0 扇区覆盖，无需手动格式化。",
+                false,
+            );
             y += sc(40) + sc(18);
-            st_wide_btn(app, c, t, lx, y, lw, sc(43), "重试写入", BtnVariant::Primary, true, Action::StRetryWrite);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(43),
+                "重试写入",
+                BtnVariant::Primary,
+                true,
+                Action::StRetryWrite,
+            );
             y += sc(43) + sc(10);
-            st_wide_btn(app, c, t, lx, y, lw, sc(40), "换个 U 盘", BtnVariant::Ghost, true, Action::StReset);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(40),
+                "换个 U 盘",
+                BtnVariant::Ghost,
+                true,
+                Action::StReset,
+            );
         }
         ST_DLERR => {
             let live = app.st_dl_snap().unwrap_or_default();
@@ -1291,7 +1934,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             } else {
                 "已下载的部分保留在本地。".to_string()
             };
-            c.text(lx + sc(14), y + sc(30), &kept, 0x0055_2A2A, t.font_mini, W_BODY);
+            c.text(
+                lx + sc(14),
+                y + sc(30),
+                &kept,
+                0x0055_2A2A,
+                t.font_mini,
+                W_BODY,
+            );
             y += sc(70) + sc(16);
             widgets::progress(c, t, &rc(lx, y, lw, sc(7)), pct, t.danger);
             y += sc(7) + sc(8);
@@ -1306,16 +1956,43 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 )
             } else if v.mb > 0.0 {
                 let got = (pct / 100.0 * v.mb) as i32;
-                (format!("{got} / {}", v.size), format!("还剩 {} MB", (v.mb as i32 - got).max(0)))
+                (
+                    format!("{got} / {}", v.size),
+                    format!("还剩 {} MB", (v.mb as i32 - got).max(0)),
+                )
             } else {
                 ("—".to_string(), "—".to_string())
             };
             c.mono_text(lx, y, &bytes_s, t.ink3, t.font_mini, W_BODY);
             c.text_right(lx + lw, y, &left_s, t.ink3, t.font_mini, W_BODY, false);
             y += sc(16) + sc(18);
-            st_wide_btn(app, c, t, lx, y, lw, sc(43), "继续下载", BtnVariant::Primary, true, Action::StRetryDl);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(43),
+                "继续下载",
+                BtnVariant::Primary,
+                true,
+                Action::StRetryDl,
+            );
             y += sc(43) + sc(10);
-            st_wide_btn(app, c, t, lx, y, lw, sc(40), "重新开始", BtnVariant::Ghost, true, Action::StCancelDl);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(40),
+                "重新开始",
+                BtnVariant::Ghost,
+                true,
+                Action::StCancelDl,
+            );
         }
         ST_RSPACE => {
             y += sc(4);
@@ -1329,7 +2006,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 } else {
                     "需要管理员权限才能读取磁盘"
                 };
-                c.text(lx + sc(14), y + sc(10), t1, t.warn, t.font_caption, W_STRONG);
+                c.text(
+                    lx + sc(14),
+                    y + sc(10),
+                    t1,
+                    t.warn,
+                    t.font_caption,
+                    W_STRONG,
+                );
                 let t2 = if admin {
                     "插好 U 盘后点「重新扫描」，或换一个 USB 接口。"
                 } else {
@@ -1338,9 +2022,33 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 c.text(lx + sc(14), y + sc(30), t2, t.ink2, t.font_mini, W_BODY);
                 y += sc(64) + sc(12);
                 if admin {
-                    st_wide_btn(app, c, t, lx, y, sc(140), sc(40), "重新扫描", BtnVariant::Ghost, true, Action::StRescan);
+                    st_wide_btn(
+                        app,
+                        c,
+                        t,
+                        lx,
+                        y,
+                        sc(140),
+                        sc(40),
+                        "重新扫描",
+                        BtnVariant::Ghost,
+                        true,
+                        Action::StRescan,
+                    );
                 } else {
-                    st_wide_btn(app, c, t, lx, y, sc(180), sc(40), "以管理员身份重启", BtnVariant::Primary, true, Action::StElevate);
+                    st_wide_btn(
+                        app,
+                        c,
+                        t,
+                        lx,
+                        y,
+                        sc(180),
+                        sc(40),
+                        "以管理员身份重启",
+                        BtnVariant::Primary,
+                        true,
+                        Action::StElevate,
+                    );
                 }
                 y += sc(40) + sc(16);
                 st_link(app, c, t, lx, y, "返回", true, &sc, Action::StRestoreClose);
@@ -1349,14 +2057,24 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 c.text(lx, y + sc(1), "USB 驱动器", t.ink, t.font_body, W_STRONG);
                 let nw = c.measure("USB 驱动器", t.font_body, W_STRONG).cx;
                 let label = pe_disk_label(app);
-                c.text(lx + nw + sc(10), y + sc(3), &label, t.ink2, t.font_mini, W_BODY);
+                c.text(
+                    lx + nw + sc(10),
+                    y + sc(3),
+                    &label,
+                    t.ink2,
+                    t.font_mini,
+                    W_BODY,
+                );
                 let bw = c.measure("整盘抹除", t.font_mini, W_STRONG).cx + 14;
                 widgets::badge(c, t, lx + lw - bw, y, "整盘抹除", BadgeKind::Bad);
                 // 磁盘超过 2 块时，把「还有几块」压进这行副标题，避免列表把面板撑爆
                 let disks = app.pe_disks.clone().unwrap_or_default();
                 let extra = disks.len().saturating_sub(2);
                 let sub = if extra > 0 {
-                    format!("{} · 还有 {extra} 块未列出，先拔掉多余再还原", pe_disk_sub(app))
+                    format!(
+                        "{} · 还有 {extra} 块未列出，先拔掉多余再还原",
+                        pe_disk_sub(app)
+                    )
                 } else {
                     pe_disk_sub(app)
                 };
@@ -1381,7 +2099,12 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                         let id = app.elems.len();
                         let on = app.pe_disk == i;
                         if on || app.hover == Some(id) {
-                            c.round_rect(&r, t.accent_soft, if on { t.accent_line } else { t.accent_soft }, sc(5));
+                            c.round_rect(
+                                &r,
+                                t.accent_soft,
+                                if on { t.accent_line } else { t.accent_soft },
+                                sc(5),
+                            );
                         }
                         widgets::radio(c, t, r.left + sc(8), r.top + sc(7), on);
                         c.text(
@@ -1424,7 +2147,12 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                         t.font_mini,
                         weight,
                     );
-                    app.push(ElemKind::Act(Action::StRestorePickFs(i as u8)), r, true, true);
+                    app.push(
+                        ElemKind::Act(Action::StRestorePickFs(i as u8)),
+                        r,
+                        true,
+                        true,
+                    );
                 }
                 y += sc(32) + sc(10);
 
@@ -1452,7 +2180,16 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 // 危险确认勾选（和写盘确认页同一个式样）
                 let row = rc(lx, y, lw, sc(40));
                 let id = app.elems.len();
-                c.round_rect(&row, t.card, if app.hover == Some(id) { t.danger } else { t.line }, sc(6));
+                c.round_rect(
+                    &row,
+                    t.card,
+                    if app.hover == Some(id) {
+                        t.danger
+                    } else {
+                        t.line
+                    },
+                    sc(6),
+                );
                 let chk = t.px(18);
                 let row_cy = y + sc(40) / 2;
                 let th = c.measure("汉", t.font_mini, W_BODY).cy;
@@ -1478,7 +2215,11 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                     sc(160),
                     sc(43),
                     "还原为普通 U 盘",
-                    if ok { BtnVariant::Danger } else { BtnVariant::Ghost },
+                    if ok {
+                        BtnVariant::Danger
+                    } else {
+                        BtnVariant::Ghost
+                    },
                     ok,
                     Action::StRestoreStart,
                 );
@@ -1491,11 +2232,28 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 };
                 if !hint.is_empty() {
                     let hy = y + (sc(43) - c.measure("汉", t.font_mini, W_BODY).cy) / 2;
-                    c.text(lx + sc(160) + sc(10), hy, hint, t.danger, t.font_mini, W_BODY);
+                    c.text(
+                        lx + sc(160) + sc(10),
+                        hy,
+                        hint,
+                        t.danger,
+                        t.font_mini,
+                        W_BODY,
+                    );
                 }
                 let by = y + (sc(43) - sc(18)) / 2;
                 let back_w = c.measure("返回", t.font_mini, W_STRONG).cx + sc(10) + sc(6);
-                st_link(app, c, t, lx + lw - back_w, by, "返回", true, &sc, Action::StRestoreClose);
+                st_link(
+                    app,
+                    c,
+                    t,
+                    lx + lw - back_w,
+                    by,
+                    "返回",
+                    true,
+                    &sc,
+                    Action::StRestoreClose,
+                );
             }
         }
         ST_RSPACE_RUN => {
@@ -1525,12 +2283,26 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             );
             y += sc(26);
             let cancelled = app.st_r_ctl.as_ref().is_some_and(|c| c.is_cancelled());
-            let label = if cancelled { "正在取消还原…" } else { "取消还原" };
+            let label = if cancelled {
+                "正在取消还原…"
+            } else {
+                "取消还原"
+            };
             let lw2 = c.measure(label, t.font_mini, W_STRONG).cx + sc(6);
             if cancelled {
                 c.text(lx + lw - lw2, y, label, t.ink3, t.font_mini, W_STRONG);
             } else {
-                st_link(app, c, t, lx + lw - lw2, y, label, false, &sc, Action::StCancelRestoreRun);
+                st_link(
+                    app,
+                    c,
+                    t,
+                    lx + lw - lw2,
+                    y,
+                    label,
+                    false,
+                    &sc,
+                    Action::StCancelRestoreRun,
+                );
             }
         }
         ST_RSPACE_DONE => {
@@ -1540,8 +2312,20 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             c.round_rect(&r, t.ok_soft, t.ok_soft, sc(6));
             let dot = sc(18);
             let th = c.measure("还原完成", t.font_body, W_STRONG).cy;
-            c.round_rect(&rc(lx + sc(12), y + (box_h - dot) / 2, dot, dot), t.ok, t.ok, dot / 2);
-            c.text(lx + sc(38), y + (box_h - th) / 2, "还原完成", t.ok, t.font_body, W_STRONG);
+            c.round_rect(
+                &rc(lx + sc(12), y + (box_h - dot) / 2, dot, dot),
+                t.ok,
+                t.ok,
+                dot / 2,
+            );
+            c.text(
+                lx + sc(38),
+                y + (box_h - th) / 2,
+                "还原完成",
+                t.ok,
+                t.font_body,
+                W_STRONG,
+            );
             y += box_h + sc(14);
             let fs_label = if app.st_r_fs == 1 { "exFAT" } else { "NTFS" };
             let rows: [(&str, String); 3] = [
@@ -1575,7 +2359,19 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 y += sc(28);
             }
             y += sc(12);
-            st_wide_btn(app, c, t, lx, y, lw, sc(43), "完成", BtnVariant::Primary, true, Action::StRestoreClose);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(43),
+                "完成",
+                BtnVariant::Primary,
+                true,
+                Action::StRestoreClose,
+            );
             y += sc(43) + sc(10);
             st_note(
                 c,
@@ -1591,7 +2387,14 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             y += sc(18);
             let r = rc(lx, y, lw, sc(70));
             c.round_rect(&r, t.danger_soft, t.danger_line, sc(6));
-            c.text(lx + sc(14), y + sc(10), "还原中断", t.danger, t.font_caption, W_STRONG);
+            c.text(
+                lx + sc(14),
+                y + sc(10),
+                "还原中断",
+                t.danger,
+                t.font_caption,
+                W_STRONG,
+            );
             let err = app
                 .st_r_err
                 .clone()
@@ -1617,9 +2420,33 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             y += sc(40) + sc(18);
             // 盘不在就点不动：否则「重试」看着能按、其实什么都不做
             let can = app.st_r_ok && pe_has_disk(app);
-            st_wide_btn(app, c, t, lx, y, lw, sc(43), "重试还原", BtnVariant::Primary, can, Action::StRestoreStart);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(43),
+                "重试还原",
+                BtnVariant::Primary,
+                can,
+                Action::StRestoreStart,
+            );
             y += sc(43) + sc(10);
-            st_wide_btn(app, c, t, lx, y, lw, sc(40), "返回", BtnVariant::Ghost, true, Action::StRestoreClose);
+            st_wide_btn(
+                app,
+                c,
+                t,
+                lx,
+                y,
+                lw,
+                sc(40),
+                "返回",
+                BtnVariant::Ghost,
+                true,
+                Action::StRestoreClose,
+            );
         }
         _ => {}
     }
@@ -1637,7 +2464,10 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
         ST_RSPACE_ERR => 8,
         _ => 0,
     };
-    let pct = if matches!(kind, ST_RSPACE | ST_RSPACE_RUN | ST_RSPACE_DONE | ST_RSPACE_ERR) {
+    let pct = if matches!(
+        kind,
+        ST_RSPACE | ST_RSPACE_RUN | ST_RSPACE_DONE | ST_RSPACE_ERR
+    ) {
         app.st_r.as_ref().map(|p| p.pct).unwrap_or(0.0)
     } else {
         app.st_wr.as_ref().map(|p| p.pct).unwrap_or(0.0)
@@ -1646,7 +2476,10 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
 
     // 型号 + 状态
     let cap_y = dev_y + dev_h + sc(10);
-    let model = if matches!(kind, ST_RSPACE | ST_RSPACE_RUN | ST_RSPACE_DONE | ST_RSPACE_ERR) {
+    let model = if matches!(
+        kind,
+        ST_RSPACE | ST_RSPACE_RUN | ST_RSPACE_DONE | ST_RSPACE_ERR
+    ) {
         app.st_r_target
             .clone()
             .unwrap_or_else(|| pe_disk_label(app))
@@ -1674,8 +2507,22 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
         .min((dev_w - sc(8) - cw - sc(10)).max(sc(40)));
     let total = mw.max(0) + sc(10) + cw;
     let cx0 = dev_x + (dev_w - total) / 2;
-    c.text_ellipsis(&rc(cx0, cap_y, mw.max(sc(40)), sc(18)), &model, t.ink2, t.font_mini, W_BODY, false);
-    widgets::badge(c, t, cx0 + mw.max(sc(40)) + sc(10), cap_y - sc(4), chip, chip_kind);
+    c.text_ellipsis(
+        &rc(cx0, cap_y, mw.max(sc(40)), sc(18)),
+        &model,
+        t.ink2,
+        t.font_mini,
+        W_BODY,
+        false,
+    );
+    widgets::badge(
+        c,
+        t,
+        cx0 + mw.max(sc(40)) + sc(10),
+        cap_y - sc(4),
+        chip,
+        chip_kind,
+    );
 
     // 结束切屏偏移
     c.set_origin(old_org.x, old_org.y);
@@ -1693,10 +2540,13 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     let dy = py + ph - sc(15) - d;
     for i in 0..3u8 {
         let x = px + pw / 2 - tw / 2 + i as i32 * (d + gap);
-        let col = if i + 1 == step { t.accent } else { t.line_strong };
+        let col = if i + 1 == step {
+            t.accent
+        } else {
+            t.line_strong
+        };
         c.round_rect(&rc(x, dy, d, d), col, col, d / 2);
     }
 
     h_avail
 }
-

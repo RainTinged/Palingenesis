@@ -14,7 +14,11 @@ pub(crate) struct BoundedCache<K, V> {
 impl<K: Eq + Hash + Clone, V> BoundedCache<K, V> {
     pub(crate) fn new(limit: usize) -> Self {
         assert!(limit > 0, "bounded cache limit must be positive");
-        Self { map: HashMap::new(), order: VecDeque::new(), limit }
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            limit,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {

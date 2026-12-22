@@ -19,7 +19,12 @@ use crate::cache::BoundedCache;
 
 /// 字体族：与 `text.rs` 的 Role 映射配合使用。
 /// 中文用 `Microsoft YaHei UI`（系统界面同款），不是印刷版 `Microsoft YaHei`。
-pub const FAMILIES: [&str; 4] = ["Segoe UI", "Consolas", "Microsoft YaHei UI", "Segoe UI Symbol"];
+pub const FAMILIES: [&str; 4] = [
+    "Segoe UI",
+    "Consolas",
+    "Microsoft YaHei UI",
+    "Segoe UI Symbol",
+];
 pub const FAM_SEGOE: u8 = 0;
 pub const FAM_CONSOLAS: u8 = 1;
 pub const FAM_YAHEI: u8 = 2;
@@ -140,7 +145,9 @@ impl Gdi {
         // 先按 FIFO 淘汰一个 HFONT。若它正是当前选中的对象，不能立刻
         // DeleteObject（GDI 不允许删除选入 DC 的对象），等 select 成功换字体后清理。
         while self.fonts.len() >= FONT_CACHE_LIMIT {
-            let Some((old_key, old_hf)) = self.fonts.pop_oldest() else { break };
+            let Some((old_key, old_hf)) = self.fonts.pop_oldest() else {
+                break;
+            };
             if self.cur == Some(old_key) {
                 self.retired_fonts.push(old_hf);
             } else {
@@ -425,35 +432,49 @@ mod tests {
 
     #[test]
     fn high_dpi_glyph_raster_grows_dib_instead_of_clipping() {
-            let Some(mut g) = Gdi::new() else { return };
-            assert_eq!((g.dib_w, g.dib_h), (DIB_W, DIB_H));
-            // 120px 的 W：旧固定 192×160 DIB 的 y1 只有 160，下半会被裁掉。
-            let Some(m) = g.raster(FAM_SEGOE, 400, 120, 'W') else { return };
-            assert!(
-                g.dib_w > DIB_W || g.dib_h > DIB_H,
-                "大字号必须按需扩大离屏 DIB，而不是继续用初始 192×160"
-            );
-            assert!(m.w > 20 && m.h > 20, "墨迹包围盒应包含完整字形: {}×{}", m.w, m.h);
-            assert_eq!(m.data.len(), (m.w as usize) * (m.h as usize) * 4);
-            assert!(m.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-            assert!(m.top >= 0, "墨迹应在基线之上（top={}）", m.top);
-            // 连续字号仍复用同一 DIB（只增不减），小字号不再重建。
-            let grown = (g.dib_w, g.dib_h);
-            let _ = g.raster(FAM_SEGOE, 400, 24, 'W');
-            assert_eq!((g.dib_w, g.dib_h), grown, "小字号不应缩小/重建已扩大的 DIB");
+        let Some(mut g) = Gdi::new() else { return };
+        assert_eq!((g.dib_w, g.dib_h), (DIB_W, DIB_H));
+        // 120px 的 W：旧固定 192×160 DIB 的 y1 只有 160，下半会被裁掉。
+        let Some(m) = g.raster(FAM_SEGOE, 400, 120, 'W') else {
+            return;
+        };
+        assert!(
+            g.dib_w > DIB_W || g.dib_h > DIB_H,
+            "大字号必须按需扩大离屏 DIB，而不是继续用初始 192×160"
+        );
+        assert!(
+            m.w > 20 && m.h > 20,
+            "墨迹包围盒应包含完整字形: {}×{}",
+            m.w,
+            m.h
+        );
+        assert_eq!(m.data.len(), (m.w as usize) * (m.h as usize) * 4);
+        assert!(m.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert!(m.top >= 0, "墨迹应在基线之上（top={}）", m.top);
+        // 连续字号仍复用同一 DIB（只增不减），小字号不再重建。
+        let grown = (g.dib_w, g.dib_h);
+        let _ = g.raster(FAM_SEGOE, 400, 24, 'W');
+        assert_eq!((g.dib_w, g.dib_h), grown, "小字号不应缩小/重建已扩大的 DIB");
     }
 
     #[test]
     fn gdi_metrics_and_advances_come_from_the_selected_font() {
         unsafe {
             let Some(mut g) = Gdi::new() else { return };
-            let Some((asc, desc)) = g.metrics(FAM_SEGOE, 400, 24) else { return };
-            assert!(asc > 5.0 && desc > 0.0, "24px Segoe 度量应有效: {asc}/{desc}");
+            let Some((asc, desc)) = g.metrics(FAM_SEGOE, 400, 24) else {
+                return;
+            };
+            assert!(
+                asc > 5.0 && desc > 0.0,
+                "24px Segoe 度量应有效: {asc}/{desc}"
+            );
             let old = (g.ascent, g.descent, g.cur);
             // 同一 key 不重复 SelectObject；失败的 glyph 查询不应把 cur/度量写坏。
             assert!(g.select(FAM_SEGOE, 400, 24));
             assert_eq!((g.ascent, g.descent, g.cur), old);
-            let Some(has) = g.has_glyph(FAM_SEGOE, 400, 'A') else { return };
+            let Some(has) = g.has_glyph(FAM_SEGOE, 400, 'A') else {
+                return;
+            };
             assert!(has);
             let adv = g.advance(FAM_SEGOE, 400, 24, 'M').unwrap_or(0.0);
             assert!(adv > 5.0, "M 的整像素步进应有效: {adv}");
@@ -482,7 +503,10 @@ mod tests {
         }
 
         assert_eq!(g.fonts.len(), FONT_CACHE_LIMIT);
-        assert!(g.retired_fonts.is_empty(), "成功换字体后退役 HFONT 应已释放");
+        assert!(
+            g.retired_fonts.is_empty(),
+            "成功换字体后退役 HFONT 应已释放"
+        );
         assert_eq!(g.cur, Some((FAM_SEGOE, 400, newest)));
         assert!(g.fonts.get(&(FAM_SEGOE, 400, oldest)).is_none());
         assert!(g.advance(FAM_SEGOE, 400, newest, 'M').is_some());

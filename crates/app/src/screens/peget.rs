@@ -153,7 +153,9 @@ unsafe fn draw_pe_get(
         } else {
             ex_rows.len() as i32 * px(33) + (ex_rows.len() as i32 - 1) * gap + px(10)
         };
-        ex_h = pad + px(25) + px(6)
+        ex_h = pad
+            + px(25)
+            + px(6)
             + if ex_sub_lines.is_empty() {
                 0
             } else {
@@ -184,7 +186,11 @@ unsafe fn draw_pe_get(
         + sub_lines.len() as i32 * lh_sub
         + after_sub
         + err_h
-        + if v.progress.is_some() { pct_h + px(10) } else { 0 }
+        + if v.progress.is_some() {
+            pct_h + px(10)
+        } else {
+            0
+        }
         + if !v.progress_meta.is_empty() {
             lh_mini + px(8)
         } else {
@@ -225,7 +231,12 @@ unsafe fn draw_pe_get(
 
     if !v.error.is_empty() {
         let eh = err_lines.len() as i32 * err_lh + px(16);
-        c.round_rect(&rc(pad, cy, inner_w, eh), t.danger_soft, t.danger_line, t.radius_md);
+        c.round_rect(
+            &rc(pad, cy, inner_w, eh),
+            t.danger_soft,
+            t.danger_line,
+            t.radius_md,
+        );
         let mut ey = cy + px(8);
         for ln in &err_lines {
             c.text(pad + px(12), ey, ln, t.danger, t.font_caption, W_STRONG);
@@ -320,16 +331,7 @@ unsafe fn draw_pe_get(
             let b = &items[i];
             let bw = btn_w(c, t, &b.label, false);
             btn(
-                app,
-                c,
-                t,
-                bx,
-                cy,
-                &b.label,
-                b.variant,
-                b.enabled,
-                b.action,
-                false,
+                app, c, t, bx, cy, &b.label, b.variant, b.enabled, b.action, false,
             );
             bx += bw + gap;
         }
@@ -369,16 +371,7 @@ unsafe fn draw_pe_get(
                 let b = &ex_items[i];
                 let bw = btn_w(c, t, &b.label, false);
                 btn(
-                    app,
-                    c,
-                    t,
-                    bx,
-                    ey,
-                    &b.label,
-                    b.variant,
-                    b.enabled,
-                    b.action,
-                    false,
+                    app, c, t, bx, ey, &b.label, b.variant, b.enabled, b.action, false,
                 );
                 bx += bw + gap;
             }
@@ -568,7 +561,11 @@ fn pe_get_view(app: &AppState) -> PeGetView {
                     sub,
                     badge: Some(("可用".into(), BadgeKind::Good)),
                     buttons: vec![peget_btn(
-                        if names.len() == 1 { "查看并选用…" } else { "选择 PE 文件夹中的 PE…" },
+                        if names.len() == 1 {
+                            "查看并选用…"
+                        } else {
+                            "选择 PE 文件夹中的 PE…"
+                        },
                         BtnVariant::Primary,
                         true,
                         Action::PeGetChoose,
@@ -586,4 +583,3 @@ fn pe_get_view(app: &AppState) -> PeGetView {
     }
     v
 }
-

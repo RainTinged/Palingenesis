@@ -202,7 +202,10 @@ pub fn init() {
     }
     drop(g);
     if removed > 0 {
-        info("log", &format!("清理过期日志 {removed} 个（保留 {KEEP_DAYS} 天）"));
+        info(
+            "log",
+            &format!("清理过期日志 {removed} 个（保留 {KEEP_DAYS} 天）"),
+        );
     }
 }
 
@@ -477,8 +480,7 @@ mod tests {
 
     #[test]
     fn log_line_format_and_truncation_are_stable() {
-        let (day, line) =
-            format_line(Level::Info, "tag", "hello", (2026, 1, 2, 3, 4), 56_006);
+        let (day, line) = format_line(Level::Info, "tag", "hello", (2026, 1, 2, 3, 4), 56_006);
         assert_eq!(day, "20260102");
         assert_eq!(line, "2026-01-02 03:04:56.006 [INFO ] [tag] hello");
         let (_, warn) = format_line(Level::Warn, "t", "m", (2026, 12, 31, 23, 59), 0);
@@ -500,10 +502,8 @@ mod tests {
     /// 新滚动文件只写一次 BOM，后续行继续追加。
     #[test]
     fn sink_caches_length_and_rolls_over_at_limit() {
-        let dir = std::env::temp_dir().join(format!(
-            "palingenesis-log-sink-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("palingenesis-log-sink-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let day = "20990103";
@@ -544,7 +544,8 @@ mod tests {
 
     #[test]
     fn prune_keeps_recent_and_removes_expired_mirror_logs() {
-        let dir = std::env::temp_dir().join(format!("palingenesis-log-prune-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("palingenesis-log-prune-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (y, m, d, _, _) = crate::now_local();
@@ -560,7 +561,11 @@ mod tests {
         for p in [&old, &old_rot, &fresh, &other] {
             std::fs::write(p, b"x").unwrap();
         }
-        assert_eq!(prune(&dir, KEEP_DAYS), 2, "只清过期的 app-*.log（含滚动文件）");
+        assert_eq!(
+            prune(&dir, KEEP_DAYS),
+            2,
+            "只清过期的 app-*.log（含滚动文件）"
+        );
         assert!(!old.exists() && !old_rot.exists());
         assert!(fresh.exists(), "当天日志保留");
         assert!(other.exists(), "非 app- 命名的 session 日志不归这里管");

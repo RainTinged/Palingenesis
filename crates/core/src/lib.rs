@@ -90,9 +90,11 @@ pub fn enable_privilege(name: &str) -> Result<(), String> {
         .map_err(|e| format!("打开进程令牌失败：{e}"))?;
         let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         let mut luid = LUID::default();
-        if let Err(e) =
-            LookupPrivilegeValueW(windows::core::PCWSTR::null(), windows::core::PCWSTR(w.as_ptr()), &mut luid)
-        {
+        if let Err(e) = LookupPrivilegeValueW(
+            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR(w.as_ptr()),
+            &mut luid,
+        ) {
             let _ = CloseHandle(token);
             return Err(format!("查找特权 {name} 失败：{e}"));
         }
@@ -204,10 +206,7 @@ pub fn decode_console(bytes: &[u8]) -> String {
         let le: Vec<u16> = units.iter().map(|c| u16::from_le_bytes(*c)).collect();
         let be: Vec<u16> = units.iter().map(|c| u16::from_be_bytes(*c)).collect();
         let mut best16: Option<(i32, String)> = None;
-        for s in [
-            String::from_utf16_lossy(&le),
-            String::from_utf16_lossy(&be),
-        ] {
+        for s in [String::from_utf16_lossy(&le), String::from_utf16_lossy(&be)] {
             let sc = text_score(&s);
             if best16.as_ref().is_none_or(|(best, _)| sc > *best) {
                 best16 = Some((sc, s));
@@ -335,11 +334,19 @@ pub fn system32(name: &str) -> String {
 /// 微软的系统工具不可再分发：本程序只「调用」系统目录里的那一份，
 /// 绝不复制到程序目录、绝不随安装包分发。PE 自己的 `X:\Windows\System32`
 /// 里这四个工具都是齐的，所以也没有复制的必要。
-pub const REQUIRED_TOOLS: [&str; 5] = ["bcdedit.exe", "bcdboot.exe", "bootsect.exe", "diskpart.exe", "format.com"];
+pub const REQUIRED_TOOLS: [&str; 5] = [
+    "bcdedit.exe",
+    "bcdboot.exe",
+    "bootsect.exe",
+    "diskpart.exe",
+    "format.com",
+];
 
 /// R-05：随包 wimlib 私有二进制的固定 SHA-256；加载/启动前必须匹配。
-pub(crate) const WIMLIB_DLL_SHA256: &str = "ba853ee1e3fc5f5798581f02e8e066ba07a0a2375f0bf444fe981431fd508495";
-pub(crate) const WIMLIB_EXE_SHA256: &str = "34c0c4165591ad1f592837ed99d08273c58d6ed3fe0ed6360cf34e7b0739b353";
+pub(crate) const WIMLIB_DLL_SHA256: &str =
+    "7ac29989299f434854b393662b7e4c5cb4e38e41ce56239ec6d3a2a4698edb2c";
+pub(crate) const WIMLIB_EXE_SHA256: &str =
+    "36a95dbfe6401365a733046596f467175cf510574bc00f905574a51a24a9e949";
 
 /// 逐个确认部署工具可用（只读）。返回 (名字, 路径, 是否找到)。
 /// 缺失的会记一条 WARN，界面上显示「缺失」，而不是等到部署时才悄悄失败。
@@ -378,7 +385,11 @@ pub fn resolve_tool(name: &str) -> String {
 pub fn sibling_file(name: &str) -> Option<std::path::PathBuf> {
     let mut d = std::path::PathBuf::from(exe_dir().trim_end_matches('\\'));
     for _ in 0..4 {
-        for p in [d.join(name), d.join("Tools").join(name), d.join("tools").join(name)] {
+        for p in [
+            d.join(name),
+            d.join("Tools").join(name),
+            d.join("tools").join(name),
+        ] {
             if p.is_file() {
                 return Some(p);
             }
@@ -461,8 +472,19 @@ pub fn cmd_error(program: &str, args: &[&str], code: i32, text: &str, raw: &[u8]
     // bcdboot 这类工具失败时会先打一屏用法帮助，真正的错误在最后几行；
     // 优先挑「像错误的那一行」，挑不到才退回最后一行。
     let keys = [
-        "拒绝访问", "系统找不到", "参数", "无效", "失败", "错误", "无法", "denied", "error",
-        "invalid", "failed", "cannot", "not found",
+        "拒绝访问",
+        "系统找不到",
+        "参数",
+        "无效",
+        "失败",
+        "错误",
+        "无法",
+        "denied",
+        "error",
+        "invalid",
+        "failed",
+        "cannot",
+        "not found",
     ];
     let picked = lines
         .iter()
@@ -549,7 +571,10 @@ mod tests {
         assert!((2020..=9999).contains(&y), "year {y}");
         assert!((1..=12).contains(&mo), "month {mo}");
         assert!((1..=31).contains(&d), "day {d}");
-        assert!(h < 24 && mi < 60 && sec < 60 && ms < 1000, "{h}:{mi}:{sec}.{ms}");
+        assert!(
+            h < 24 && mi < 60 && sec < 60 && ms < 1000,
+            "{h}:{mi}:{sec}.{ms}"
+        );
         let (y2, mo2, d2, h2, mi2) = super::now_local();
         assert!(y2 >= y.saturating_sub(1) && mo2 <= 12 && d2 <= 31 && h2 < 24 && mi2 < 60);
     }
@@ -565,8 +590,14 @@ mod tests {
     #[test]
     fn resolve_tool_never_falls_back_to_a_bare_name() {
         let p = super::resolve_tool("palingenesis-no-such-tool-12345.exe");
-        assert!(std::path::Path::new(&p).is_absolute(), "must be absolute: {p}");
-        assert!(p.to_ascii_lowercase().contains("\\system32\\"), "unexpected: {p}");
+        assert!(
+            std::path::Path::new(&p).is_absolute(),
+            "must be absolute: {p}"
+        );
+        assert!(
+            p.to_ascii_lowercase().contains("\\system32\\"),
+            "unexpected: {p}"
+        );
     }
 
     #[test]
@@ -576,6 +607,25 @@ mod tests {
         }
         if let Some(p) = crate::dl::exe_path() {
             assert!(p.is_absolute(), "aria2: {}", p.display());
+        }
+    }
+
+    #[test]
+    fn bundled_wimlib_hashes_match_pins() {
+        // vendor 里的 wimlib 一换，加载白名单必须同步更新；否则运行时会被拒绝加载。
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/wimlib");
+        for (name, want) in [
+            ("libwim-15.dll", super::WIMLIB_DLL_SHA256),
+            ("wimlib-imagex.exe", super::WIMLIB_EXE_SHA256),
+        ] {
+            let path = dir.join(name);
+            let got = crate::images::sha256_file(&path.to_string_lossy(), None)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(
+                got.eq_ignore_ascii_case(want),
+                "{} 的 SHA-256 与加载白名单不一致：got={got} want={want}",
+                path.display()
+            );
         }
     }
     #[test]
@@ -635,8 +685,8 @@ mod tests {
     fn gbk_bytes_never_decoded_as_utf16() {
         // 之前的零字节启发式会让 GBK 走到 UTF-16 分支，界面上一屏豆腐块
         let gbk = [
-            0xB4, 0xE6, 0xB4, 0xA2, 0xB5, 0xBC, 0xB3, 0xF6, 0xB2, 0xD9, 0xD7, 0xF7, 0xA1, 0xA3, 0x0D,
-            0x0A, 0xBE, 0xDC, 0xBE, 0xF8, 0xB7, 0xC3, 0xCE, 0xCA, 0xA1, 0xA3, 0x0D, 0x0A,
+            0xB4, 0xE6, 0xB4, 0xA2, 0xB5, 0xBC, 0xB3, 0xF6, 0xB2, 0xD9, 0xD7, 0xF7, 0xA1, 0xA3,
+            0x0D, 0x0A, 0xBE, 0xDC, 0xBE, 0xF8, 0xB7, 0xC3, 0xCE, 0xCA, 0xA1, 0xA3, 0x0D, 0x0A,
         ];
         let out = decode_console(&gbk);
         assert!(out.contains("拒绝访问"), "实际解码：{out}");

@@ -20,13 +20,63 @@ struct Spec {
 fn specs() -> Vec<Spec> {
     vec![
         // shadow-1 = 0 1px 2px rgba(0,0,0,.05)
-        Spec { name: "card", radius: 8.0, fill: (0xFF, 0xFF, 0xFF), border: Some((0xE5, 0xE6, 0xE8)), shadow: true, bleed: 8.0, blur: 2.5, alpha: 0.07, dy: 1.0 },
-        Spec { name: "card_sel", radius: 8.0, fill: (0xFF, 0xFF, 0xFF), border: Some((0xB9, 0xD7, 0xF0)), shadow: true, bleed: 8.0, blur: 2.5, alpha: 0.07, dy: 1.0 },
-        Spec { name: "nav_hover", radius: 7.0, fill: (0xFF, 0xFF, 0xFF), border: Some((0xE5, 0xE6, 0xE8)), shadow: true, bleed: 8.0, blur: 2.5, alpha: 0.07, dy: 1.0 },
+        Spec {
+            name: "card",
+            radius: 8.0,
+            fill: (0xFF, 0xFF, 0xFF),
+            border: Some((0xE5, 0xE6, 0xE8)),
+            shadow: true,
+            bleed: 8.0,
+            blur: 2.5,
+            alpha: 0.07,
+            dy: 1.0,
+        },
+        Spec {
+            name: "card_sel",
+            radius: 8.0,
+            fill: (0xFF, 0xFF, 0xFF),
+            border: Some((0xB9, 0xD7, 0xF0)),
+            shadow: true,
+            bleed: 8.0,
+            blur: 2.5,
+            alpha: 0.07,
+            dy: 1.0,
+        },
+        Spec {
+            name: "nav_hover",
+            radius: 7.0,
+            fill: (0xFF, 0xFF, 0xFF),
+            border: Some((0xE5, 0xE6, 0xE8)),
+            shadow: true,
+            bleed: 8.0,
+            blur: 2.5,
+            alpha: 0.07,
+            dy: 1.0,
+        },
         // 悬浮底栏：0 10px 30px rgba(16,24,40,.10) + 1px 描边
-        Spec { name: "bar", radius: 12.0, fill: (0xFF, 0xFF, 0xFF), border: Some((0xDD, 0xE1, 0xE7)), shadow: true, bleed: 26.0, blur: 9.0, alpha: 0.10, dy: 5.0 },
+        Spec {
+            name: "bar",
+            radius: 12.0,
+            fill: (0xFF, 0xFF, 0xFF),
+            border: Some((0xDD, 0xE1, 0xE7)),
+            shadow: true,
+            bleed: 26.0,
+            blur: 9.0,
+            alpha: 0.10,
+            dy: 5.0,
+        },
         // 硬件页深色主机卡：沿用同一圆角 / 阴影，仅换底色与描边（全站同一张 Card 的深色变体）。
-        Spec { name: "card_dark", radius: 8.0, fill: (0x10, 0x26, 0x3C), border: Some((0x10, 0x26, 0x3C)), shadow: true, bleed: 8.0, blur: 2.5, alpha: 0.09, dy: 1.0 },
+        Spec {
+            name: "card_dark",
+            radius: 8.0,
+            fill: (0x10, 0x26, 0x3C),
+            border: Some((0x10, 0x26, 0x3C)),
+            shadow: true,
+            bleed: 8.0,
+            blur: 2.5,
+            alpha: 0.09,
+            dy: 1.0,
+        },
     ]
 }
 
@@ -47,7 +97,11 @@ fn rounded_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> tiny_skia::Path {
 }
 
 fn paint(c: (u8, u8, u8), a: u8) -> Paint<'static> {
-    Paint { shader: Shader::SolidColor(Color::from_rgba8(c.0, c.1, c.2, a)), anti_alias: true, ..Default::default() }
+    Paint {
+        shader: Shader::SolidColor(Color::from_rgba8(c.0, c.1, c.2, a)),
+        anti_alias: true,
+        ..Default::default()
+    }
 }
 
 /// 三次盒式模糊近似高斯（仅 alpha 通道）。
@@ -92,10 +146,27 @@ fn bake(spec: &Spec, scale: f32, dir: &str, tier: usize) {
 
     if spec.shadow {
         let mut mask = Pixmap::new(w, h).unwrap();
-        let sp = rounded_path(bleed, bleed + spec.dy * scale, inner, inner, spec.radius * scale);
-        mask.fill_path(&sp, &paint((0, 0, 0), 255), FillRule::Winding, Transform::identity(), None);
+        let sp = rounded_path(
+            bleed,
+            bleed + spec.dy * scale,
+            inner,
+            inner,
+            spec.radius * scale,
+        );
+        mask.fill_path(
+            &sp,
+            &paint((0, 0, 0), 255),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
         let mut alpha: Vec<u8> = mask.data().chunks(4).map(|p| p[3]).collect();
-        box_blur(&mut alpha, w as usize, h as usize, (spec.blur * scale).round() as usize);
+        box_blur(
+            &mut alpha,
+            w as usize,
+            h as usize,
+            (spec.blur * scale).round() as usize,
+        );
         let data = pm.data_mut();
         for (i, a) in alpha.iter().enumerate() {
             let a = (*a as f32 * spec.alpha) as u8;
@@ -104,9 +175,24 @@ fn bake(spec: &Spec, scale: f32, dir: &str, tier: usize) {
     }
 
     let path = rounded_path(bleed, bleed, inner, inner, spec.radius * scale);
-    pm.fill_path(&path, &paint(spec.fill, 255), FillRule::Winding, Transform::identity(), None);
+    pm.fill_path(
+        &path,
+        &paint(spec.fill, 255),
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
     if let Some(b) = spec.border {
-        pm.stroke_path(&path, &paint(b, 255), &Stroke { width: 1.0 * scale, ..Default::default() }, Transform::identity(), None);
+        pm.stroke_path(
+            &path,
+            &paint(b, 255),
+            &Stroke {
+                width: 1.0 * scale,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
     }
 
     let mut out = Vec::with_capacity(16 + (w * h * 4) as usize);

@@ -6,10 +6,23 @@ use super::*;
 // ============ 第 4 步 · 确认 ============
 
 /// 键值行：标签与值**共用同一条基线**（不同字号各按顶部排会错 1–2px）。
-pub(super) unsafe fn sum_row(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, key: &str, val: &str, mono: bool) -> i32 {
+pub(super) unsafe fn sum_row(
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    w: i32,
+    key: &str,
+    val: &str,
+    mono: bool,
+) -> i32 {
     let row_h = t.px(26);
     let lh = c.measure("汉", t.font_body, W_BODY).cy;
-    let base = c.baseline_of(c.vcenter_y(y, row_h, t.font_body, W_BODY, false), t.font_body, W_BODY);
+    let base = c.baseline_of(
+        c.vcenter_y(y, row_h, t.font_body, W_BODY, false),
+        t.font_body,
+        W_BODY,
+    );
     c.text_baseline(x, base, key, t.ink3, t.font_caption, W_BODY, false);
     let vx = x + t.px(84);
     let r = rc(vx, base - lh, w - vx - 15, lh);
@@ -23,7 +36,13 @@ pub(super) unsafe fn sum_row(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, key:
 
 /// 第 4 步：确认。摘要两栏（含 PE 来源 / PE 状态）→ 删除警告 → 检查 → 过程描述 → 备份建议。
 /// 勾选与按钮在页脚（`footer`），未勾选时「开始部署」不可点。
-pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mut y: i32) -> i32 {
+pub(super) unsafe fn step4_confirm(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    w: i32,
+    mut y: i32,
+) -> i32 {
     let px = |v: i32| t.px(v);
     let Some(p) = app.parts.get(app.part_sel).cloned() else {
         return scan_card(app, c, t, w, y, "还没有可用的安装分区", None, None, &[]);
@@ -33,7 +52,10 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
     let (img_path, os_label) = match (app.img_moved_to, app.selected_source()) {
         (Some(i), Some(s)) => {
             let vol = app.parts.get(i).map(|p| p.vol.clone()).unwrap_or_default();
-            (format!("{}\\Palingenesis\\ISO\\{}", vol, s.file_name), s.os_label.clone())
+            (
+                format!("{}\\Palingenesis\\ISO\\{}", vol, s.file_name),
+                s.os_label.clone(),
+            )
         }
         (None, Some(s)) => (s.path.clone(), s.os_label.clone()),
         _ => ("—".to_string(), None),
@@ -73,7 +95,14 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
         false,
     );
     ly += lh_big + px(4);
-    c.text_ellipsis(&rc(pad, ly, col_w, lh_mini), &img_path, t.ink3, t.font_mini, W_BODY, true);
+    c.text_ellipsis(
+        &rc(pad, ly, col_w, lh_mini),
+        &img_path,
+        t.ink3,
+        t.font_mini,
+        W_BODY,
+        true,
+    );
     ly += lh_mini + px(10);
     let ver = os_label.unwrap_or_else(|| format!("Windows {}", os.num()));
     c.text(pad, ly, "版本号", t.ink3, t.font_mini, W_BODY);
@@ -108,9 +137,20 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
         "{} · {}（{}）",
         p.disk_name,
         p.vol,
-        if p.current { "当前系统" } else { p.status.as_str() }
+        if p.current {
+            "当前系统"
+        } else {
+            p.status.as_str()
+        }
     );
-    c.text_ellipsis(&rc(rx, ty, rw, lh_big), &target, t.ink, t.font_body + 4, W_STRONG, false);
+    c.text_ellipsis(
+        &rc(rx, ty, rw, lh_big),
+        &target,
+        t.ink,
+        t.font_body + 4,
+        W_STRONG,
+        false,
+    );
     ty += lh_big + px(4);
     let policy = if app.opt_format_partition {
         "仅格式化目标分区"
@@ -151,7 +191,12 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
     };
     let dh = px(62);
     c.round_rect(&rc(0, y, w, dh), box_bg, box_line, t.radius_lg);
-    c.round_rect(&rc(px(14), y + px(14), px(4), dh - px(28)), box_ink, box_ink, px(2));
+    c.round_rect(
+        &rc(px(14), y + px(14), px(4), dh - px(28)),
+        box_ink,
+        box_ink,
+        px(2),
+    );
     let title = if destructive {
         if app.opt_add_boot {
             format!("会删除：{} 上的全部数据", p.vol)
@@ -167,7 +212,10 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
     let note = match (destructive, app.opt_add_boot) {
         (true, true) => {
             if used.is_empty() {
-                format!("{} 将被格式化，其上数据无法恢复；其余分区与恢复分区不动。", p.vol)
+                format!(
+                    "{} 将被格式化，其上数据无法恢复；其余分区与恢复分区不动。",
+                    p.vol
+                )
             } else {
                 format!(
                     "{} 上的{}数据（系统、软件、桌面与文档）将无法恢复；其余分区与恢复分区不动。",
@@ -261,7 +309,14 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
         }
         let card = rc(0, y, w, title_h + body_h + 6);
         c.sprite(SpriteId::Card, &card);
-        c.text(16, y + 9, "部署前检查 · 全部通过才能开始", t.ink3, t.font_caption, W_STRONG);
+        c.text(
+            16,
+            y + 9,
+            "部署前检查 · 全部通过才能开始",
+            t.ink3,
+            t.font_caption,
+            W_STRONG,
+        );
         c.fill(&rc(1, y + title_h - 1, w - 2, 1), t.line);
         let mut ry = y + title_h;
         let badge_w = t.px(112);
@@ -269,14 +324,25 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
         for chk in checks.iter() {
             let lines = widgets::wrap_lines(c, &chk.note, t.font_mini, W_BODY, note_w);
             let rh = (lines.len() as i32 * lh + 12).max(t.px(30));
-            c.text_ellipsis(&rc(16, ry + 6, name_w, rh - 12), chk.title, t.ink, t.font_body, W_MEDIUM, false);
+            c.text_ellipsis(
+                &rc(16, ry + 6, name_w, rh - 12),
+                chk.title,
+                t.ink,
+                t.font_body,
+                W_MEDIUM,
+                false,
+            );
             let bx = 16 + name_w + 14;
             widgets::badge_fixed(
                 c,
                 t,
                 &rc(bx, ry + 5, badge_w, 22),
                 if chk.ok { "通过" } else { "阻止" },
-                if chk.ok { BadgeKind::Good } else { BadgeKind::Bad },
+                if chk.ok {
+                    BadgeKind::Good
+                } else {
+                    BadgeKind::Bad
+                },
             );
             let nx = bx + badge_w + 14;
             let mut ny = ry + 7;
@@ -354,15 +420,37 @@ pub(super) unsafe fn step4_confirm(app: &mut AppState, c: &Canvas, t: &Theme, w:
         c.round_rect(&rc(sx, y, cw, sh), bg, border, t.radius_md);
         let ck = px(20);
         let cyy = y + (sh - ck) / 2;
-        let (nb, nf) = if *hot { (t.danger, t.card) } else { (t.bg, t.ink2) };
+        let (nb, nf) = if *hot {
+            (t.danger, t.card)
+        } else {
+            (t.bg, t.ink2)
+        };
         c.round_rect(&rc(sx + px(10), cyy, ck, ck), nb, nb, px(10));
-        c.text_center(&rc(sx + px(10), cyy, ck, ck), n, nf, t.font_mini - 1, W_STRONG);
+        c.text_center(
+            &rc(sx + px(10), cyy, ck, ck),
+            n,
+            nf,
+            t.font_mini - 1,
+            W_STRONG,
+        );
         let tx = sx + px(10) + ck + px(8);
         let tw = c.measure(title, t.font_mini, W_STRONG).cx;
-        c.text(tx, y + (sh - lh_mini) / 2, title, ink, t.font_mini, W_STRONG);
+        c.text(
+            tx,
+            y + (sh - lh_mini) / 2,
+            title,
+            ink,
+            t.font_mini,
+            W_STRONG,
+        );
         let avail = sx + cw - px(10) - (tx + tw) - px(6);
         c.text_ellipsis(
-            &rc(tx + tw + px(6), y + (sh - lh_mini) / 2, avail.max(0), lh_mini),
+            &rc(
+                tx + tw + px(6),
+                y + (sh - lh_mini) / 2,
+                avail.max(0),
+                lh_mini,
+            ),
             sub,
             if *hot { t.danger } else { t.ink3 },
             t.font_mini,
@@ -414,20 +502,64 @@ unsafe fn move_bar(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y: i32) ->
     if let Some(m) = &app.img_move {
         let to = parts.get(m.to).map(|p| p.vol.clone()).unwrap_or_default();
         let label = format!("复制 → {to}\\Palingenesis\\ISO\\");
-        c.text_ellipsis(&rc(16, y + 6, w * 40 / 100, h - 12), &label, t.ink2, t.font_caption, W_BODY, false);
+        c.text_ellipsis(
+            &rc(16, y + 6, w * 40 / 100, h - 12),
+            &label,
+            t.ink2,
+            t.font_caption,
+            W_BODY,
+            false,
+        );
         let tx = 16 + w * 42 / 100;
         let track = rc(tx, y + h / 2 - 3, w - tx - 150, 6);
         widgets::progress(c, t, &track, m.pct, t.accent);
-        c.text_right(w - 100, y + h / 2 - 8, &format!("{}%", m.pct as i32), t.ink, t.font_caption, W_STRONG, true);
-        c.text_ellipsis(&rc(w - 92, y + h / 2 - 8, 84, 18), "校验通过后删除原件", t.ink3, t.px(11), W_BODY, false);
+        c.text_right(
+            w - 100,
+            y + h / 2 - 8,
+            &format!("{}%", m.pct as i32),
+            t.ink,
+            t.font_caption,
+            W_STRONG,
+            true,
+        );
+        c.text_ellipsis(
+            &rc(w - 92, y + h / 2 - 8, 84, 18),
+            "校验通过后删除原件",
+            t.ink3,
+            t.px(11),
+            W_BODY,
+            false,
+        );
     } else if let Some(pick) = app.move_pick {
         let vol = parts.get(pick).map(|p| p.vol.clone()).unwrap_or_default();
         let label = format!("复制后删除原件，确认移到 {}\\？", vol);
         c.text(16, y + (h - 18) / 2, &label, t.ink2, t.font_caption, W_BODY);
         let w2 = btn_w(c, t, "取消", true);
         let w1 = btn_w(c, t, "确认移动", true);
-        btn(app, c, t, w - 16 - w2, cy, "取消", BtnVariant::Ghost, true, Action::CancelMovePick, true);
-        btn(app, c, t, w - 16 - w2 - t.sp2 - w1, cy, "确认移动", BtnVariant::Primary, true, Action::ConfirmMove, true);
+        btn(
+            app,
+            c,
+            t,
+            w - 16 - w2,
+            cy,
+            "取消",
+            BtnVariant::Ghost,
+            true,
+            Action::CancelMovePick,
+            true,
+        );
+        btn(
+            app,
+            c,
+            t,
+            w - 16 - w2 - t.sp2 - w1,
+            cy,
+            "确认移动",
+            BtnVariant::Primary,
+            true,
+            Action::ConfirmMove,
+            true,
+        );
     } else {
         // 下拉选目标
         let cands = palingenesis_core::target::move_candidates(&parts, app.part_sel);
@@ -437,9 +569,20 @@ unsafe fn move_bar(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y: i32) ->
         let r = rc(16, cy, bw, t.btn_h);
         let id = app.elems.len();
         let hovered = app.hover == Some(id);
-        let border = if hovered || app.move_menu { t.accent_line } else { t.line_strong };
+        let border = if hovered || app.move_menu {
+            t.accent_line
+        } else {
+            t.line_strong
+        };
         c.round_rect(&r, t.card, border, t.radius_md);
-        c.text(27, cy + (t.btn_h - 17) / 2, label, t.ink, t.font_caption, W_BODY);
+        c.text(
+            27,
+            cy + (t.btn_h - 17) / 2,
+            label,
+            t.ink,
+            t.font_caption,
+            W_BODY,
+        );
         app.push(ElemKind::MoveBtn, r, true, true);
         if app.move_menu {
             app.menu = Some(MenuDraw {
@@ -455,29 +598,61 @@ unsafe fn move_bar(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y: i32) ->
     h
 }
 
-unsafe fn correct_bar(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y: i32, label: &str, btn_label: &str, action: Action) -> i32 {
+unsafe fn correct_bar(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    w: i32,
+    y: i32,
+    label: &str,
+    btn_label: &str,
+    action: Action,
+) -> i32 {
     let h = t.px(44);
     c.fill(&rc(1, y, w - 2, h), t.bg);
     c.fill(&rc(1, y, w - 2, 1), t.line);
     let cy = y + (h - t.px(30)) / 2;
     let bw = btn_w(c, t, btn_label, true);
     let rw = btn_w(c, t, "重新检查", true);
-    c.text_ellipsis(&rc(16, y + 6, w - bw - rw - 60, h - 12), label, t.ink2, t.font_caption, W_BODY, false);
-    btn(app, c, t, w - 16 - rw, cy, "重新检查", BtnVariant::Primary, true, Action::GotoStep(4), true);
-    btn(app, c, t, w - 16 - rw - t.sp2 - bw, cy, btn_label, BtnVariant::Ghost, true, action, true);
+    c.text_ellipsis(
+        &rc(16, y + 6, w - bw - rw - 60, h - 12),
+        label,
+        t.ink2,
+        t.font_caption,
+        W_BODY,
+        false,
+    );
+    btn(
+        app,
+        c,
+        t,
+        w - 16 - rw,
+        cy,
+        "重新检查",
+        BtnVariant::Primary,
+        true,
+        Action::GotoStep(4),
+        true,
+    );
+    btn(
+        app,
+        c,
+        t,
+        w - 16 - rw - t.sp2 - bw,
+        cy,
+        btn_label,
+        BtnVariant::Ghost,
+        true,
+        action,
+        true,
+    );
     h
 }
 
 // ============ 第 5 步 · 部署 ============
 
 /// PE 桌面态部署进度（直接写选中分区，不经过 task.json）。
-unsafe fn pe_direct_step(
-    app: &mut AppState,
-    c: &Canvas,
-    t: &Theme,
-    w: i32,
-    mut y: i32,
-) -> i32 {
+unsafe fn pe_direct_step(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mut y: i32) -> i32 {
     let p = app.pe_prog_view().unwrap_or_default();
     let failed = p.failed();
     let done = p.done;
@@ -636,7 +811,11 @@ unsafe fn pe_direct_step(
     let cw = c.measure(chip, t.font_mini, W_STRONG).cx + 14;
     widgets::badge(c, t, w - pad - cw, cy - 2, chip, kind);
     //「展开日志 / 收起日志」：和桌面→PE 流程一样能看实时输出
-    let log_link = if log_open { "收起日志" } else { "展开日志" };
+    let log_link = if log_open {
+        "收起日志"
+    } else {
+        "展开日志"
+    };
     let llw = c.measure(log_link, t.font_mini, W_STRONG).cx;
     let llx = w - pad - cw - t.px(10) - llw;
     c.text(llx, cy, log_link, t.accent, t.font_mini, W_STRONG);
@@ -712,7 +891,14 @@ unsafe fn pe_direct_step(
             .collect();
         let mut ly = lbox.top + log_pad;
         if lines.is_empty() {
-            c.text(lbox.left + log_pad, ly, "· 等待输出…", t.ink3, t.font_mini, W_BODY);
+            c.text(
+                lbox.left + log_pad,
+                ly,
+                "· 等待输出…",
+                t.ink3,
+                t.font_mini,
+                W_BODY,
+            );
         } else {
             for ln in lines {
                 c.text_ellipsis(
@@ -766,7 +952,14 @@ unsafe fn process_log_card(
     if !open && log_count > 0 {
         let cnt = format!("{} 条", log_count);
         let lw = c.measure("日志", t.font_caption, W_STRONG).cx;
-        c.text(px(16) + lw + px(8), hcy + px(1), &cnt, t.ink3, t.font_mini, W_BODY);
+        c.text(
+            px(16) + lw + px(8),
+            hcy + px(1),
+            &cnt,
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+        );
     }
     let tl = if open { "收起" } else { "展开" };
     let tw = c.measure(tl, t.font_mini, W_MEDIUM).cx;
@@ -798,7 +991,12 @@ unsafe fn process_log_card(
         );
     }
     // 命中区为整行标题（点击任意位置切换展开/收起）
-    app.push(ElemKind::Act(Action::PeLogToggle), rc(0, y, w, head_h), true, true);
+    app.push(
+        ElemKind::Act(Action::PeLogToggle),
+        rc(0, y, w, head_h),
+        true,
+        true,
+    );
     if open {
         let box_top = y + head_h + px(8);
         let lbox = rc(px(16), box_top, w - px(32), box_h);
@@ -814,13 +1012,25 @@ pub(super) fn deploy_restarting(app: &AppState) -> bool {
 }
 
 /// 第 5 步三行阶段状态：直接映射 CONTRACT §4.2 `deploy_row_states()`。
-fn deploy_row_view(state: u8, idx: usize, ready: bool, restarting: bool) -> (PhaseState, &'static str) {
+fn deploy_row_view(
+    state: u8,
+    idx: usize,
+    ready: bool,
+    restarting: bool,
+) -> (PhaseState, &'static str) {
     match state {
         DEPLOY_ROW_DONE => (PhaseState::Done, "完成"),
         DEPLOY_ROW_FAIL => (PhaseState::Fail, "失败"),
         DEPLOY_ROW_RUN => {
             if idx == 2 && (ready || restarting) {
-                (PhaseState::Run, if restarting { "正在重启" } else { "等待重启" })
+                (
+                    PhaseState::Run,
+                    if restarting {
+                        "正在重启"
+                    } else {
+                        "等待重启"
+                    },
+                )
             } else {
                 (PhaseState::Run, "进行中")
             }
@@ -865,7 +1075,13 @@ pub(super) fn flash_phase_text(phase: Option<UsbPhase>) -> &'static str {
 
 /// 第 5 步：部署（写 PE 负载与任务 → 注册一次性引导 → 等待重启）。
 /// 三行阶段只显示标题；摘要卡 + 常驻「日志」卡；失败/就绪/撤销与底栏规则按预演。
-pub(super) unsafe fn step5_deploy(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mut y: i32) -> i32 {
+pub(super) unsafe fn step5_deploy(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    w: i32,
+    mut y: i32,
+) -> i32 {
     let Some(p) = app.parts.get(app.part_sel).cloned() else {
         return scan_card(app, c, t, w, y, "还没有可用的安装分区", None, None, &[]);
     };
@@ -884,7 +1100,11 @@ pub(super) unsafe fn step5_deploy(app: &mut AppState, c: &Canvas, t: &Theme, w: 
             let err = dv.err.clone();
             format!(
                 "准备失败：{} · 修正后点「重新准备」；现在重启不会部署",
-                if err.is_empty() { "未知错误".into() } else { err }
+                if err.is_empty() {
+                    "未知错误".into()
+                } else {
+                    err
+                }
             )
         } else if restarting {
             "正在重启进入 Palingenesis PE…".to_string()
@@ -912,7 +1132,11 @@ pub(super) unsafe fn step5_deploy(app: &mut AppState, c: &Canvas, t: &Theme, w: 
 
         let storage = dv.storage.clone();
         let guid = dv.guid.clone();
-        let verify = if dv.verify.is_empty() { "暂无".to_string() } else { dv.verify.clone() };
+        let verify = if dv.verify.is_empty() {
+            "暂无".to_string()
+        } else {
+            dv.verify.clone()
+        };
         let target = dv.target.clone();
         let target = if app.pe_revoked || target.is_empty() || target == "—" {
             // 撤销后摘要存储/引导/校验为「—」，目标保留（与预演 emptySummary 一致）
@@ -963,7 +1187,16 @@ pub(super) unsafe fn step5_deploy(app: &mut AppState, c: &Canvas, t: &Theme, w: 
     let card = rc(0, y, w, card_h);
     c.sprite(SpriteId::Card, &card);
     let mut ry = y + 12;
-    ry += sum_row(c, t, 15, ry, w, "目标", &format!("{} · {}", p.disk_name, p.vol), false);
+    ry += sum_row(
+        c,
+        t,
+        15,
+        ry,
+        w,
+        "目标",
+        &format!("{} · {}", p.disk_name, p.vol),
+        false,
+    );
     ry += sum_row(
         c,
         t,
@@ -971,10 +1204,23 @@ pub(super) unsafe fn step5_deploy(app: &mut AppState, c: &Canvas, t: &Theme, w: 
         ry,
         w,
         "分区状态",
-        if p.current { "当前系统" } else { "非当前系统" },
+        if p.current {
+            "当前系统"
+        } else {
+            "非当前系统"
+        },
         false,
     );
-    sum_row(c, t, 15, ry, w, "可用方式", "仅「当前系统」分区可一键重装", false);
+    sum_row(
+        c,
+        t,
+        15,
+        ry,
+        w,
+        "可用方式",
+        "仅「当前系统」分区可一键重装",
+        false,
+    );
     y += card_h + t.sp3;
     let r = rc(0, y, w, 0);
     y += widgets::sysnote(
@@ -985,4 +1231,3 @@ pub(super) unsafe fn step5_deploy(app: &mut AppState, c: &Canvas, t: &Theme, w: 
     ) + t.sp4;
     y
 }
-

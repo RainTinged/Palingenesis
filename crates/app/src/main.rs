@@ -11,32 +11,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod brand;
+#[cfg(debug_assertions)]
+mod debug_hooks;
 mod format;
 mod hardware;
 mod screens;
 mod sem;
 mod state;
-#[cfg(debug_assertions)]
-mod debug_hooks;
 
 use palingenesis_core::mock::Ctx;
 use palingenesis_ui::canvas::Canvas;
-use palingenesis_ui::theme::{self, Theme, W_BODY, W_STRONG};
 use palingenesis_ui::icons;
-use state::{AppState, ElemKind, Action, PAGE_INSTALL, PAGE_PEWRITE, PAGES};
+use palingenesis_ui::theme::{self, Theme, W_BODY, W_STRONG};
+use state::{Action, AppState, ElemKind, PAGES, PAGE_INSTALL, PAGE_PEWRITE};
 use windows::core::{s, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, HDROP, IFileOpenDialog,
-    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-    SIGDN_FILESYSPATH, ShellExecuteW,
+    DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, IFileOpenDialog, ShellExecuteW,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
+    FOS_PICKFOLDERS, HDROP, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -95,6 +95,10 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--apply-update") {
         std::process::exit(platform::update::apply_update_from_args());
     }
+    // 新版更新助手：独立窗口显示解压 / 备份 / 替换进度，再启动新版。
+    if args.get(1).map(String::as_str) == Some("--apply-update-ui") {
+        std::process::exit(platform::update::run_update_helper_ui());
+    }
     // 真实环境由 MiniNT 检测决定；--pe / --pe-task 不再是绕过门禁的演示开关。
     let winpe = palingenesis_core::env::is_winpe();
     #[cfg(debug_assertions)]
@@ -142,7 +146,10 @@ fn main() {
     // 不复制到程序目录、不随安装包分发（见 UI-DESIGN-HANDOFF §17.35）。
     palingenesis_core::log::init();
     palingenesis_core::log::install_panic_hook();
-    palingenesis_core::log::info("log", &format!("目录 = {}", palingenesis_core::log::local_dir()));
+    palingenesis_core::log::info(
+        "log",
+        &format!("目录 = {}", palingenesis_core::log::local_dir()),
+    );
     palingenesis_core::log::info(
         "app",
         &format!(
@@ -170,7 +177,11 @@ fn main() {
             "app",
             &format!(
                 "DPI 感知 = {aware}（启动时强制设置={}）",
-                if dpi_aware_set { "是，此前未设置" } else { "否，已由 manifest 设置" }
+                if dpi_aware_set {
+                    "是，此前未设置"
+                } else {
+                    "否，已由 manifest 设置"
+                }
             ),
         );
     }
@@ -194,10 +205,16 @@ fn main() {
             .and_then(|f| f.images.into_iter().find(|i| i.index == idx))
             .and_then(|i| i.bytes)
             .unwrap_or(0);
-        let r = palingenesis_core::wim::extract_image_counted(&wim, idx, &dir, total, |pct, done, t| {
-            n += 1;
-            dump.push_str(&format!("pct={pct:.1}% {done}/{t}\n"));
-        });
+        let r = palingenesis_core::wim::extract_image_counted(
+            &wim,
+            idx,
+            &dir,
+            total,
+            |pct, done, t| {
+                n += 1;
+                dump.push_str(&format!("pct={pct:.1}% {done}/{t}\n"));
+            },
+        );
         dump.push_str(&format!("result = {r:?} callbacks={n} total={total}\n"));
         if let Some(path) = args.get(pos + 4) {
             let _ = std::fs::write(path, &dump);
@@ -338,7 +355,11 @@ fn main() {
         let steps = palingenesis_core::peboot::bcd_probe(&work);
         let mut text = String::new();
         for s in &steps {
-            text.push_str(&format!("[{}] {}\n", if s.ok { "OK" } else { "FAIL" }, s.name));
+            text.push_str(&format!(
+                "[{}] {}\n",
+                if s.ok { "OK" } else { "FAIL" },
+                s.name
+            ));
             for line in s.detail.lines() {
                 text.push_str(&format!("      {line}\n"));
             }
@@ -414,7 +435,18 @@ fn main() {
                 .any(|c| low.contains(c));
             if head_blocked || !low.contains("http/") {
                 used_get = true;
-                out = run(&["-sS", "-L", "-r", "0-0", "-o", "NUL", "-D", "-", "--max-time", "25"]);
+                out = run(&[
+                    "-sS",
+                    "-L",
+                    "-r",
+                    "0-0",
+                    "-o",
+                    "NUL",
+                    "-D",
+                    "-",
+                    "--max-time",
+                    "25",
+                ]);
             }
         }
         match out {
@@ -459,8 +491,19 @@ fn main() {
                 println!("status      = {status}");
                 println!("content-type= {ctype}");
                 let bytes: f64 = len.parse().unwrap_or(0.0);
-                println!("length      = {len}  ({:.2} GB / {:.0} MB)", bytes / 1073741824.0, bytes / 1048576.0);
-                println!("range       = {}  （yes = 支持断点续传）", if ranges.is_empty() { "-".into() } else { ranges });
+                println!(
+                    "length      = {len}  ({:.2} GB / {:.0} MB)",
+                    bytes / 1073741824.0,
+                    bytes / 1048576.0
+                );
+                println!(
+                    "range       = {}  （yes = 支持断点续传）",
+                    if ranges.is_empty() {
+                        "-".into()
+                    } else {
+                        ranges
+                    }
+                );
                 if !final_url.is_empty() {
                     println!("location    = {final_url}");
                 }
@@ -503,12 +546,18 @@ fn main() {
                 let ip = pct as i32;
                 if ip != last {
                     last = ip;
-                    println!("{ip}%  {:?}/{:?}  {:?}B/s  eta={:?}", p.done_bytes, p.total_bytes, p.speed_bps, p.eta);
+                    println!(
+                        "{ip}%  {:?}/{:?}  {:?}B/s  eta={:?}",
+                        p.done_bytes, p.total_bytes, p.speed_bps, p.eta
+                    );
                 }
             }
         });
         if let Some(n) = name.as_deref() {
-            println!("resumable_after={}", palingenesis_core::dl::resumable(&dir, n));
+            println!(
+                "resumable_after={}",
+                palingenesis_core::dl::resumable(&dir, n)
+            );
         }
         println!("result={r:?}");
         return;
@@ -572,8 +621,12 @@ fn main() {
             class,
             w!("Palingenesis"),
             WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX,
-            x, y, w, h,
-            None, None,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
             HINSTANCE(hinstance.0),
             None,
         );
@@ -589,7 +642,7 @@ fn main() {
         };
 
         // 窗口/任务栏图标：exe 里嵌了 RT_GROUP_ICON（资源 id 1），这里显式设一下，
-// 保证 Alt+Tab / 任务栏 / PE 里显示的都是应用图标而不是默认图标。
+        // 保证 Alt+Tab / 任务栏 / PE 里显示的都是应用图标而不是默认图标。
         {
             use windows::Win32::UI::WindowsAndMessaging::{
                 LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
@@ -612,7 +665,12 @@ fn main() {
                     sz,
                     LR_DEFAULTCOLOR,
                 ) {
-                    SendMessageW(hwnd, WM_SETICON, WPARAM(which as usize), LPARAM(hi.0 as isize));
+                    SendMessageW(
+                        hwnd,
+                        WM_SETICON,
+                        WPARAM(which as usize),
+                        LPARAM(hi.0 as isize),
+                    );
                 }
             }
         }
@@ -622,7 +680,8 @@ fn main() {
         let dwm_path = wide_null(&palingenesis_core::system32("dwmapi.dll"));
         let dwm = LoadLibraryW(windows::core::PCWSTR(dwm_path.as_ptr())).unwrap_or_default();
         if let Some(f) = GetProcAddress(dwm, s!("DwmSetWindowAttribute")) {
-            let f: unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32 = std::mem::transmute(f);
+            let f: unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32 =
+                std::mem::transmute(f);
             let pref: u32 = 2;
             let _ = f(hwnd, 33, &pref as *const u32 as *const std::ffi::c_void, 4);
         }
@@ -630,15 +689,26 @@ fn main() {
         // 缩放命中仍由 WM_NCHITTEST 提供。PE 无 dwmapi 时自动跳过。
         if let Some(f) = GetProcAddress(dwm, s!("DwmExtendFrameIntoClientArea")) {
             #[repr(C)]
-            struct Margins { l: i32, r: i32, t: i32, b: i32 }
+            struct Margins {
+                l: i32,
+                r: i32,
+                t: i32,
+                b: i32,
+            }
             let f: unsafe extern "system" fn(HWND, *const Margins) -> i32 = std::mem::transmute(f);
-            let m = Margins { l: 0, r: 0, t: 0, b: 0 };
+            let m = Margins {
+                l: 0,
+                r: 0,
+                t: 0,
+                b: 0,
+            };
             let _ = f(hwnd, &m);
         }
         // 边框色设为 NONE（DWMWA_BORDER_COLOR=34, DWMWA_COLOR_NONE=0xFFFFFFFE），
         // 消除深色主题下 DWM 合成的深色外框；Win11 22000+ 支持，旧系统忽略。
         if let Some(f) = GetProcAddress(dwm, s!("DwmSetWindowAttribute")) {
-            let f: unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32 = std::mem::transmute(f);
+            let f: unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32 =
+                std::mem::transmute(f);
             let none: u32 = 0xFFFF_FFFE;
             let _ = f(hwnd, 34, &none as *const u32 as *const std::ffi::c_void, 4);
         }
@@ -761,7 +831,10 @@ mod launch_tests {
         let (ctx, qa) = decide_launch(&a, false, true, true).unwrap();
         assert!(matches!(ctx, Ctx::PeTask) && qa, "QA 钩子只进入视觉模拟");
         let (ctx, qa) = decide_launch(&a, true, false, false).unwrap();
-        assert!(matches!(ctx, Ctx::PeTask) && !qa, "真实 WinPE 才允许真实部署");
+        assert!(
+            matches!(ctx, Ctx::PeTask) && !qa,
+            "真实 WinPE 才允许真实部署"
+        );
         let b = args(&["palingenesis.exe", "--pe-task"]);
         assert!(decide_launch(&b, false, false, false).is_err());
     }
@@ -783,8 +856,14 @@ mod launch_tests {
             "release 桌面不允许 --pe 模拟"
         );
         let (ctx, qa) = decide_launch(&a, false, true, false).unwrap();
-        assert!(matches!(ctx, Ctx::PeFresh) && qa, "debug --pe 只能是 QA 模拟（不写盘）");
+        assert!(
+            matches!(ctx, Ctx::PeFresh) && qa,
+            "debug --pe 只能是 QA 模拟（不写盘）"
+        );
         let (ctx, qa) = decide_launch(&a, true, false, false).unwrap();
-        assert!(matches!(ctx, Ctx::PeFresh) && !qa, "真实 WinPE 才是真实上下文");
+        assert!(
+            matches!(ctx, Ctx::PeFresh) && !qa,
+            "真实 WinPE 才是真实上下文"
+        );
     }
 }

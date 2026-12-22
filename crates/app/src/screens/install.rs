@@ -132,7 +132,17 @@ pub(crate) unsafe fn step1(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y:
     let top = y;
 
     // 左栏：镜像列表 +（可用的）版本列表
-    let mut yl = image_list(app, c, t, y, wl, views.as_slice(), app.img_sel, false, img_max);
+    let mut yl = image_list(
+        app,
+        c,
+        t,
+        y,
+        wl,
+        views.as_slice(),
+        app.img_sel,
+        false,
+        img_max,
+    );
     // 损坏镜像错误卡
     if let Some(bi) = app.broken_view {
         if let Some(s) = list.get(bi) {
@@ -143,12 +153,37 @@ pub(crate) unsafe fn step1(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y:
             let r = rc(0, yl, wl, 0);
             let h = widgets::danger_card(c, t, &r, "该文件无法作为安装源", &bullets);
             let by = yl + h + t.sp2;
-            let w1 = btn(app, c, t, 0, by, "从列表改选其他镜像", BtnVariant::Ghost, true, Action::GotoStep(1), true);
-            btn(app, c, t, w1 + t.sp2, by, "打开所在文件夹", BtnVariant::Ghost, true, Action::OpenImageDir(bi), true);
+            let w1 = btn(
+                app,
+                c,
+                t,
+                0,
+                by,
+                "从列表改选其他镜像",
+                BtnVariant::Ghost,
+                true,
+                Action::GotoStep(1),
+                true,
+            );
+            btn(
+                app,
+                c,
+                t,
+                w1 + t.sp2,
+                by,
+                "打开所在文件夹",
+                BtnVariant::Ghost,
+                true,
+                Action::OpenImageDir(bi),
+                true,
+            );
             yl = by + t.px(30) + t.sp3;
         }
     }
-    let imgs = list.get(app.img_sel).map(|s| s.images.as_slice()).unwrap_or(&[]);
+    let imgs = list
+        .get(app.img_sel)
+        .map(|s| s.images.as_slice())
+        .unwrap_or(&[]);
     let any_ok = list.iter().any(|s| s.ok());
     if any_ok {
         // 版本列表（与镜像列表同一套「容器 + 行块」语言），数据来自所选 WIM 的镜像元数据
@@ -185,7 +220,14 @@ pub(crate) unsafe fn step1(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y:
 
 /// 第 1 步右栏「选项」卡：格式化分区 / 添加引导。
 /// 标题就叫「选项」，不放「更多」；两项是方形勾选，默认都开。
-pub(crate) unsafe fn install_options(app: &mut AppState, c: &Canvas, t: &Theme, x: i32, y0: i32, w: i32) -> i32 {
+pub(crate) unsafe fn install_options(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y0: i32,
+    w: i32,
+) -> i32 {
     let px = |v: i32| t.px(v);
     let pad = px(14);
     let header_h = px(30);
@@ -215,7 +257,11 @@ pub(crate) unsafe fn install_options(app: &mut AppState, c: &Canvas, t: &Theme, 
 
     let row = |app: &mut AppState, y: i32, label: &str, on: bool, act: Action| {
         c.fill(&rc(line_x, y, line_w, 1), t.line);
-        let b = c.baseline_of(c.vcenter_y(y, row_h, t.font_body, W_BODY, false), t.font_body, W_BODY);
+        let b = c.baseline_of(
+            c.vcenter_y(y, row_h, t.font_body, W_BODY, false),
+            t.font_body,
+            W_BODY,
+        );
         c.text_baseline(tx, b, label, t.ink, t.font_body, W_STRONG, false);
         widgets::checkbox(c, t, cb_x, y + (row_h - cb) / 2, on, false);
         app.push(ElemKind::Act(act), rc(x, y, w, row_h), true, true);
@@ -232,15 +278,32 @@ pub(crate) unsafe fn install_options(app: &mut AppState, c: &Canvas, t: &Theme, 
     c.fill(&rc(line_x, ry, line_w, 1), t.line);
     let adv_id = app.elems.len();
     let hov = app.hover == Some(adv_id);
-    let base = c.baseline_of(c.vcenter_y(ry, adv_h, t.font_body, W_STRONG, false), t.font_body, W_STRONG);
+    let base = c.baseline_of(
+        c.vcenter_y(ry, adv_h, t.font_body, W_STRONG, false),
+        t.font_body,
+        W_STRONG,
+    );
     let adv_label = "高级选项…";
-    c.text_baseline(line_x, base, adv_label, if hov { t.accent } else { t.ink }, t.font_body, W_STRONG, false);
+    c.text_baseline(
+        line_x,
+        base,
+        adv_label,
+        if hov { t.accent } else { t.ink },
+        t.font_body,
+        W_STRONG,
+        false,
+    );
     let adv_sz = c.measure(adv_label, t.font_body, W_STRONG);
     let (_, beta_h) = chip_size(c, t, "Beta");
     let beta_x = line_x + adv_sz.cx + px(6);
     let beta_y = ry + (adv_h - beta_h) / 2;
     let _ = chip(c, t, beta_x, beta_y, "Beta", 4);
-    app.push(ElemKind::Act(Action::OpenAdvanced), rc(x, ry, w, adv_h), true, true);
+    app.push(
+        ElemKind::Act(Action::OpenAdvanced),
+        rc(x, ry, w, adv_h),
+        true,
+        true,
+    );
 
     // 这是右栏最后一个元素：返回卡片底边，不再追加段后间距。
     y0 + card_h
@@ -273,12 +336,18 @@ pub(crate) unsafe fn version_details(
     };
     let rows: Vec<(&str, String)> = vec![
         ("映像名称", im.name.clone().unwrap_or_else(|| "—".into())),
-        ("显示名称", im.display_name.clone().unwrap_or_else(|| "—".into())),
+        (
+            "显示名称",
+            im.display_name.clone().unwrap_or_else(|| "—".into()),
+        ),
         ("映像标志", im.edition.clone().unwrap_or_else(|| "—".into())),
         ("系统体系", arch),
         ("系统版本", im.version.clone().unwrap_or_else(|| "—".into())),
         ("创建日期", im.created.clone().unwrap_or_else(|| "—".into())),
-        ("展开空间", im.bytes.map(file_size_text).unwrap_or_else(|| "—".into())),
+        (
+            "展开空间",
+            im.bytes.map(file_size_text).unwrap_or_else(|| "—".into()),
+        ),
     ];
     let row_h = t.px(26);
     let pad = t.px(12);
@@ -342,8 +411,18 @@ pub(crate) unsafe fn scan_card(
     let iy = y0 + pad;
     c.round_rect(&rc(pad, iy, ic, ic), t.accent_soft, t.accent_line, px(10));
     let (cx, cy) = (pad + ic / 2, iy + ic / 2);
-    c.round_rect(&rc(cx - px(9), cy - px(5), px(18), px(11)), t.accent, t.accent, px(2));
-    c.round_rect(&rc(cx - px(9), cy - px(8), px(8), px(4)), t.accent, t.accent, px(2));
+    c.round_rect(
+        &rc(cx - px(9), cy - px(5), px(18), px(11)),
+        t.accent,
+        t.accent,
+        px(2),
+    );
+    c.round_rect(
+        &rc(cx - px(9), cy - px(8), px(8), px(4)),
+        t.accent,
+        t.accent,
+        px(2),
+    );
 
     // 标题 + 说明：与图标右缘对齐
     let b1 = y0 + pad + a_t.round() as i32;
@@ -352,7 +431,15 @@ pub(crate) unsafe fn scan_card(
     if !lines.is_empty() {
         ty += px(4);
         for line in &lines {
-            c.text_baseline(tx, ty + a_b.round() as i32, line, t.ink3, t.font_caption, W_BODY, false);
+            c.text_baseline(
+                tx,
+                ty + a_b.round() as i32,
+                line,
+                t.ink3,
+                t.font_caption,
+                W_BODY,
+                false,
+            );
             ty += lh_b;
         }
     }
@@ -379,13 +466,35 @@ pub(crate) unsafe fn scan_card(
         let label = "扫描目录";
         let lw = c.measure(label, px(11), W_BODY).cx;
         let ly = ry + (row3_h - lh_b) / 2;
-        c.text_baseline(tx, ly + a_b.round() as i32, label, t.ink3, px(11), W_BODY, false);
+        c.text_baseline(
+            tx,
+            ly + a_b.round() as i32,
+            label,
+            t.ink3,
+            px(11),
+            W_BODY,
+            false,
+        );
         let cap_left = tx + lw + px(10);
-        let cap = rc(cap_left, ry + (row3_h - path_h) / 2, (cap_right - cap_left).max(px(120)), path_h);
+        let cap = rc(
+            cap_left,
+            ry + (row3_h - path_h) / 2,
+            (cap_right - cap_left).max(px(120)),
+            path_h,
+        );
         c.round_rect(&cap, t.bg, t.line, px(6));
-        let base = c.baseline_of_mono(c.vcenter_y(cap.top, path_h, px(11), W_BODY, true), px(11), W_BODY);
+        let base = c.baseline_of_mono(
+            c.vcenter_y(cap.top, path_h, px(11), W_BODY, true),
+            px(11),
+            W_BODY,
+        );
         c.text_baseline_ellipsis(
-            &rc(cap.left + px(8), cap.top, cap.right - cap.left - px(16), path_h),
+            &rc(
+                cap.left + px(8),
+                cap.top,
+                cap.right - cap.left - px(16),
+                path_h,
+            ),
             base,
             p,
             t.ink2,
@@ -447,7 +556,11 @@ pub(crate) unsafe fn dl_bridge(app: &mut AppState, c: &Canvas, t: &Theme, w: i32
             .and_then(|s| s.versions.get(pick))
             .map(|v| v.size.to_string())
             .unwrap_or_default();
-        let got = if bytes >= 1 << 30 { gib1(bytes) } else { cap_text(bytes) };
+        let got = if bytes >= 1 << 30 {
+            gib1(bytes)
+        } else {
+            cap_text(bytes)
+        };
         if paused {
             title = format!("已暂停 · {name} · {pct:.0}%");
             meta = format!("{got} / {size} · 继续后从断点接着下");
@@ -457,7 +570,10 @@ pub(crate) unsafe fn dl_bridge(app: &mut AppState, c: &Canvas, t: &Theme, w: i32
             meta = format!("正在连接下载服务器 · {size}");
             extra.push(("暂停", Action::DlQueuePause(i)));
         } else {
-            let left = eta.as_deref().map(eta_text).unwrap_or_else(|| "—".to_string());
+            let left = eta
+                .as_deref()
+                .map(eta_text)
+                .unwrap_or_else(|| "—".to_string());
             title = format!("正在下载 {name} · {pct:.0}%");
             meta = format!("{got} / {size} · {} · 剩 {left}", speed_text(speed));
             extra.push(("暂停", Action::DlQueuePause(i)));
@@ -504,7 +620,13 @@ pub(crate) unsafe fn dl_bridge(app: &mut AppState, c: &Canvas, t: &Theme, w: i32
     c.round_rect(&rc(pad, iy, ic, ic), ibg, ibd, pxv(t, 10));
     if bad {
         let cy = iy + ic / 2;
-        c.text_center(&rc(pad, cy - px(9), ic, px(18)), "!", ifg, t.font_body, W_STRONG);
+        c.text_center(
+            &rc(pad, cy - px(9), ic, px(18)),
+            "!",
+            ifg,
+            t.font_body,
+            W_STRONG,
+        );
     } else {
         dl_glyph(c, t, 0, pad + ic / 2, iy + ic / 2 - pxv(t, 2), ifg, 1.25);
     }
@@ -527,17 +649,42 @@ pub(crate) unsafe fn dl_bridge(app: &mut AppState, c: &Canvas, t: &Theme, w: i32
     if tall {
         let b1 = y0 + px(25);
         let b2 = y0 + px(46);
-        c.text_baseline_ellipsis(&rc(tx, y0, tw, px(30)), b1, &title, t.ink, t.font_strong, W_STRONG, false);
-        c.text_baseline_ellipsis(&rc(tx, y0, tw, px(30)), b2, &meta, t.ink3, t.font_caption, W_BODY, false);
+        c.text_baseline_ellipsis(
+            &rc(tx, y0, tw, px(30)),
+            b1,
+            &title,
+            t.ink,
+            t.font_strong,
+            W_STRONG,
+            false,
+        );
+        c.text_baseline_ellipsis(
+            &rc(tx, y0, tw, px(30)),
+            b2,
+            &meta,
+            t.ink3,
+            t.font_caption,
+            W_BODY,
+            false,
+        );
         if let Some(p) = prog {
             // 进度条铺满文字列（到按钮左侧），不让中间留一大块空白
             let bw = tw;
             let bar_y = y0 + px(57);
             let bh_ = px(6);
-            c.round_rect(&rc(tx, bar_y, bw, bh_), t.line_strong, t.line_strong, bh_ / 2);
+            c.round_rect(
+                &rc(tx, bar_y, bw, bh_),
+                t.line_strong,
+                t.line_strong,
+                bh_ / 2,
+            );
             let fl = (bw as f32 * (p / 100.0).clamp(0.0, 1.0)).round() as i32;
             if fl > 0 {
-                let fg = if app.dl_queue.iter().any(|x| !x.done && !x.failed && x.paused) {
+                let fg = if app
+                    .dl_queue
+                    .iter()
+                    .any(|x| !x.done && !x.failed && x.paused)
+                {
                     t.warn
                 } else {
                     t.accent
@@ -547,17 +694,25 @@ pub(crate) unsafe fn dl_bridge(app: &mut AppState, c: &Canvas, t: &Theme, w: i32
         }
     } else {
         // 两行：标题 + 说明共用基线，整块在 78 高里垂直居中（与图标、按钮同轴）
-        let (b1, b2) = two_line_baselines(
-            c,
-            y0,
-            h,
+        let (b1, b2) = two_line_baselines(c, y0, h, t.font_strong, W_STRONG, px(4), t.font_caption);
+        c.text_baseline_ellipsis(
+            &rc(tx, y0, tw, h),
+            b1,
+            &title,
+            t.ink,
             t.font_strong,
             W_STRONG,
-            px(4),
-            t.font_caption,
+            false,
         );
-        c.text_baseline_ellipsis(&rc(tx, y0, tw, h), b1, &title, t.ink, t.font_strong, W_STRONG, false);
-        c.text_baseline_ellipsis(&rc(tx, y0, tw, h), b2, &meta, t.ink3, t.font_caption, W_BODY, false);
+        c.text_baseline_ellipsis(
+            &rc(tx, y0, tw, h),
+            b2,
+            &meta,
+            t.ink3,
+            t.font_caption,
+            W_BODY,
+            false,
+        );
     }
 
     // 整条可点（先登记整条，再画按钮 → 按钮后登记，命中优先）
@@ -588,7 +743,9 @@ pub(crate) fn aria_eta_text(s: &str) -> String {
     let mut any = false;
     for ch in s.chars() {
         if ch.is_ascii_digit() {
-            cur = cur.saturating_mul(10).saturating_add(ch as u64 - b'0' as u64);
+            cur = cur
+                .saturating_mul(10)
+                .saturating_add(ch as u64 - b'0' as u64);
         } else {
             let mult: u64 = match ch {
                 'h' => 3600,
@@ -643,11 +800,19 @@ pub(crate) unsafe fn edition_list(
     // 「推荐」= EditionID 为 Professional（或名字带「专业版」）的第一个版本
     let rec = imgs.iter().position(|im| {
         im.edition.as_deref() == Some("Professional")
-            || im.display_name.as_deref().map(|s| s.contains("专业版")).unwrap_or(false)
+            || im
+                .display_name
+                .as_deref()
+                .map(|s| s.contains("专业版"))
+                .unwrap_or(false)
     });
     let (rec_w, rec_h) = chip_size(c, t, "推荐");
     let lh = c.measure("汉", t.font_body, W_STRONG).cy;
-    let clip = if l.max_scroll > 0 { Some(c.clip(&l.view)) } else { None };
+    let clip = if l.max_scroll > 0 {
+        Some(c.clip(&l.view))
+    } else {
+        None
+    };
     for (i, im) in imgs.iter().enumerate() {
         let rt = l.row_top(i as i32);
         if rt + row_h <= l.view.top || rt >= l.view.bottom {
@@ -657,7 +822,12 @@ pub(crate) unsafe fn edition_list(
         let selected = i == app.edition;
         let vt = rt.max(l.view.top);
         let vb = (rt + row_h).min(l.view.bottom);
-        let id = app.push(ElemKind::EdRow(i), rc(r.left, vt, r.right - r.left, vb - vt), true, true);
+        let id = app.push(
+            ElemKind::EdRow(i),
+            rc(r.left, vt, r.right - r.left, vb - vt),
+            true,
+            true,
+        );
         let hovered = app.hover == Some(id);
         if selected {
             // 和镜像下载页版本列表统一：浅蓝底 + 左侧 accent 竖条，不再叠外圈描边和单选圆点。
@@ -672,15 +842,34 @@ pub(crate) unsafe fn edition_list(
             .clone()
             .or_else(|| im.name.clone())
             .unwrap_or_else(|| format!("镜像 {}", im.index));
-        let size = im.bytes.map(file_size_text).unwrap_or_else(|| "—".to_string());
+        let size = im
+            .bytes
+            .map(file_size_text)
+            .unwrap_or_else(|| "—".to_string());
         let size_w = c.measure(&size, t.font_mini, W_BODY).cx;
         let name_right = size_right - size_w - t.sp3;
-        c.text_baseline_ellipsis(&rc(tx, base - lh, (name_right - tx).max(0), lh), base, &name, t.ink, t.font_body, W_STRONG, false);
+        c.text_baseline_ellipsis(
+            &rc(tx, base - lh, (name_right - tx).max(0), lh),
+            base,
+            &name,
+            t.ink,
+            t.font_body,
+            W_STRONG,
+            false,
+        );
         let nw = c.measure(&name, t.font_body, W_STRONG).cx;
         if rec == Some(i) && tx + nw + t.sp2 + rec_w < name_right {
             chip(c, t, tx + nw + t.sp2, rt + (row_h - rec_h) / 2, "推荐", 4);
         }
-        c.text_baseline(size_right - size_w, base, &size, t.ink3, t.font_mini, W_BODY, false);
+        c.text_baseline(
+            size_right - size_w,
+            base,
+            &size,
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+            false,
+        );
     }
     if let Some(cl) = clip {
         c.restore_clip(cl);
@@ -845,7 +1034,15 @@ pub(crate) unsafe fn step2(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mu
                 ("可安装", t.ink3, W_BODY)
             };
             let tw = c.measure(tag, t.font_mini, weight).cx;
-            c.text_baseline(left_w - px(12) - tw, base, tag, color, t.font_mini, weight, false);
+            c.text_baseline(
+                left_w - px(12) - tw,
+                base,
+                tag,
+                color,
+                t.font_mini,
+                weight,
+                false,
+            );
             app.push(ElemKind::PartRow(i), row, lock.is_none(), true);
             gy += row_h + px(4);
         }
@@ -883,7 +1080,14 @@ pub(crate) unsafe fn step2(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mu
                 "未加密"
             }
         );
-        c.text_ellipsis(&rc(rx, dy, rw, lh_mini), &sub, t.ink3, t.font_mini, W_BODY, false);
+        c.text_ellipsis(
+            &rc(rx, dy, rw, lh_mini),
+            &sub,
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+            false,
+        );
         dy += lh_mini + px(10);
         let boot = if !app.opt_add_boot {
             "不添加引导（按选项）".to_string()
@@ -934,13 +1138,19 @@ pub(crate) unsafe fn step2(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mu
             } else {
                 "不格式化：原有文件保留；Windows 与系统目录会被覆盖".to_string()
             };
-            c.round_rect(&rc(rx - px(2), dy, rw + px(4), fh), box_bg, box_line, t.radius_md);
+            c.round_rect(
+                &rc(rx - px(2), dy, rw + px(4), fh),
+                box_bg,
+                box_line,
+                t.radius_md,
+            );
             // 固定高度的提示条：内容按**实际行数**在条内垂直居中；
             // 只有 1 行时不再贴着顶部（原来按 2 行的最坏情况预留高度，短文案会偏上）。
-            let note_lines: Vec<String> = widgets::wrap_lines(c, &note, t.font_mini, W_BODY, rw - px(16))
-                .into_iter()
-                .take(2)
-                .collect();
+            let note_lines: Vec<String> =
+                widgets::wrap_lines(c, &note, t.font_mini, W_BODY, rw - px(16))
+                    .into_iter()
+                    .take(2)
+                    .collect();
             let n = note_lines.len() as i32;
             let block_h = px(17) + n * lh_mini;
             let top = dy + ((fh - block_h) / 2).max(px(6));
@@ -1007,7 +1217,12 @@ pub(crate) unsafe fn step2(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mu
             )
         };
         let bh = px(52);
-        c.round_rect(&rc(rx - px(2), dy, rw + px(4), bh), box_bg, box_line, t.radius_md);
+        c.round_rect(
+            &rc(rx - px(2), dy, rw + px(4), bh),
+            box_bg,
+            box_line,
+            t.radius_md,
+        );
         // 同理：按实际行数在 52 高的条内垂直居中，单行文案不会悬在顶部。
         let msg_lines: Vec<String> = widgets::wrap_lines(c, &msg, t.font_mini, W_BODY, rw - px(16))
             .into_iter()
@@ -1027,7 +1242,14 @@ pub(crate) unsafe fn step2(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mu
             );
         }
     } else {
-        c.text(rx, y + px(14), "没有可用的分区", t.ink3, t.font_mini, W_BODY);
+        c.text(
+            rx,
+            y + px(14),
+            "没有可用的分区",
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+        );
     }
     y += dh + t.sp2;
     y
@@ -1045,28 +1267,66 @@ pub(crate) unsafe fn dd_w(c: &Canvas, t: &Theme, k: u8) -> i32 {
 }
 
 /// 右对齐下拉：宽度取「内容宽度 / 最小宽度」的较大值，保证设置页控件列齐平。
-pub(crate) unsafe fn dropdown_right(app: &mut AppState, c: &Canvas, t: &Theme, right: i32, y: i32, k: u8, min_w: i32) -> i32 {
+pub(crate) unsafe fn dropdown_right(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    right: i32,
+    y: i32,
+    k: u8,
+    min_w: i32,
+) -> i32 {
     let bw = dd_w(c, t, k).max(min_w);
     dropdown_at(app, c, t, right - bw, y, bw, k)
 }
 
-pub(crate) unsafe fn dropdown_at(app: &mut AppState, c: &Canvas, t: &Theme, x: i32, y: i32, bw: i32, k: u8) -> i32 {
+pub(crate) unsafe fn dropdown_at(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    bw: i32,
+    k: u8,
+) -> i32 {
     let opts = dd_options(k);
     let sel = app.dd_sel[k as usize].min(opts.len() - 1);
     let label = &opts[sel];
     let r = rc(x, y, bw, t.btn_h);
     let id = app.elems.len();
     let hovered = app.hover == Some(id);
-    let border = if hovered || app.dd_open == Some(k) { t.accent_line } else { t.line_strong };
+    let border = if hovered || app.dd_open == Some(k) {
+        t.accent_line
+    } else {
+        t.line_strong
+    };
     c.round_rect(&r, t.card, border, t.radius_md);
-    c.text_ellipsis(&rc(x + 11, y, (bw - 11 * 2 - 10).max(8), t.btn_h), label, t.ink, t.font_caption, W_BODY, false);
+    c.text_ellipsis(
+        &rc(x + 11, y, (bw - 11 * 2 - 10).max(8), t.btn_h),
+        label,
+        t.ink,
+        t.font_caption,
+        W_BODY,
+        false,
+    );
     // chevron
     let cx0 = r.right - 18;
     let cy0 = y + t.btn_h / 2 - 2;
-    c.polyline(&[(cx0, cy0), (cx0 + 5, cy0 + 5), (cx0 + 10, cy0)], t.ink2, 1);
+    c.polyline(
+        &[(cx0, cy0), (cx0 + 5, cy0 + 5), (cx0 + 10, cy0)],
+        t.ink2,
+        1,
+    );
     app.push(ElemKind::DdBtn(k), r, true, true);
     if app.dd_open == Some(k) {
-        app.menu = Some(MenuDraw { anchor: r, items: opts, sel, kind: MenuKind::Dd(k), indices: vec![], up: false });
+        app.menu = Some(MenuDraw {
+            anchor: r,
+            items: opts,
+            sel,
+            kind: MenuKind::Dd(k),
+            indices: vec![],
+            up: false,
+        });
     }
     bw
 }
@@ -1080,7 +1340,11 @@ pub unsafe fn draw_menu(app: &mut AppState, c: &Canvas, t: &Theme) {
         max_w = max_w.max(c.measure(it, t.font_caption, W_BODY).cx + 24);
     }
     let h = m.items.len() as i32 * item_h + 8;
-    let top = if m.up { m.anchor.top - h - 4 } else { m.anchor.bottom + 4 };
+    let top = if m.up {
+        m.anchor.top - h - 4
+    } else {
+        m.anchor.bottom + 4
+    };
     // 右边界钳制：菜单不能被窗口右侧截断
     let right_limit = app.viewport.right - app.origin_x - t.content_side;
     let left = m.anchor.left.min((right_limit - max_w).max(0));
@@ -1089,7 +1353,12 @@ pub unsafe fn draw_menu(app: &mut AppState, c: &Canvas, t: &Theme) {
     // 弹层背景吞掉点击，避免点穿到后面的控件
     app.push(ElemKind::Blank, panel, true, true);
     for (i, it) in m.items.iter().enumerate() {
-        let r = rc(panel.left + 4, panel.top + 4 + i as i32 * item_h, max_w - 8, item_h);
+        let r = rc(
+            panel.left + 4,
+            panel.top + 4 + i as i32 * item_h,
+            max_w - 8,
+            item_h,
+        );
         let id = app.elems.len();
         let selected = i == m.sel;
         let hovered = app.hover == Some(id);
@@ -1098,7 +1367,14 @@ pub unsafe fn draw_menu(app: &mut AppState, c: &Canvas, t: &Theme) {
         }
         let color = if selected || hovered { t.accent } else { t.ink };
         let weight = if selected { W_STRONG } else { W_BODY };
-        c.text(r.left + 12, r.top + (item_h - c.measure(it, t.font_caption, weight).cy) / 2, it, color, t.font_caption, weight);
+        c.text(
+            r.left + 12,
+            r.top + (item_h - c.measure(it, t.font_caption, weight).cy) / 2,
+            it,
+            color,
+            t.font_caption,
+            weight,
+        );
         let kind = match m.kind {
             MenuKind::Dd(k) => ElemKind::DdItem(k, i),
             MenuKind::Move => ElemKind::MoveItem(m.indices[i]),
@@ -1106,4 +1382,3 @@ pub unsafe fn draw_menu(app: &mut AppState, c: &Canvas, t: &Theme) {
         app.push(kind, r, true, true);
     }
 }
-

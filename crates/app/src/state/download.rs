@@ -24,8 +24,13 @@ impl AppState {
         job.name = Some(v.file.to_string());
         job.connections = conn;
         job.split = conn;
-        self.st_dl = Some(Prog { pct: 0.0, done: false });
-        self.st_dl_live = Some(std::sync::Arc::new(std::sync::Mutex::new(DlLive::default())));
+        self.st_dl = Some(Prog {
+            pct: 0.0,
+            done: false,
+        });
+        self.st_dl_live = Some(std::sync::Arc::new(
+            std::sync::Mutex::new(DlLive::default()),
+        ));
         self.st_dl_job = Some(job);
         self.st_dl_sha = v.sha256.to_string();
         self.st_dl_verified = None;
@@ -46,9 +51,7 @@ impl AppState {
         };
         let name = job.name.clone().unwrap_or_default();
         self.st_dl_cancel = Some(palingenesis_core::dl::Cancel::new());
-        self.st_dl_pid = Some(std::sync::Arc::new(
-            std::sync::atomic::AtomicU32::new(0),
-        ));
+        self.st_dl_pid = Some(std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)));
         self.st_dl_req = Some(DlReq {
             url: job.url,
             dir: job.dir,
@@ -144,15 +147,10 @@ impl AppState {
                 == ts
         };
         let idle = || {
-            self.dl_retiring
-                .iter()
-                .filter(|r| same(r))
-                .all(|r| {
-                    r.pid.load(Ordering::SeqCst) == 0
-                        && r.worker
-                            .as_ref()
-                            .is_none_or(|w| !w.load(Ordering::SeqCst))
-                })
+            self.dl_retiring.iter().filter(|r| same(r)).all(|r| {
+                r.pid.load(Ordering::SeqCst) == 0
+                    && r.worker.as_ref().is_none_or(|w| !w.load(Ordering::SeqCst))
+            })
         };
         let ok = wait_until(idle, std::time::Duration::from_secs(5));
         if ok {
@@ -201,5 +199,4 @@ impl AppState {
         }
         Ok(())
     }
-
 }

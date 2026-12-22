@@ -55,6 +55,13 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "找不到构建产物：$exe。请先运行 cargo build --release -p palingenesis，或去掉 -SkipBuild。"
 }
 
+Write-Host "[1.5/6] 校验运行库自包含（主程序 + wimlib）"
+& (Join-Path $PSScriptRoot "check-runtime-deps.ps1") -Path @(
+    $exe,
+    (Join-Path $root "vendor\wimlib\libwim-15.dll"),
+    (Join-Path $root "vendor\wimlib\wimlib-imagex.exe")
+)
+
 $date = Get-Date -Format "yyyyMMdd"
 $sha = ""
 try {

@@ -8,9 +8,7 @@ use windows::Win32::Foundation::RECT;
 
 use crate::format::{cap_text, gib1};
 
-use palingenesis_core::hw::{
-    CpuInfo, MemoryInfo, PartInfo, PartKind, PartStyle, Snapshot,
-};
+use palingenesis_core::hw::{CpuInfo, MemoryInfo, PartInfo, PartKind, PartStyle, Snapshot};
 use palingenesis_ui::canvas::Canvas;
 use palingenesis_ui::sprites::SpriteId;
 use palingenesis_ui::theme::{brighten, rgb, Theme, W_BODY, W_MEDIUM, W_STRONG, W_TITLE};
@@ -78,7 +76,12 @@ const GI: f64 = 1024.0 * 1024.0 * 1024.0;
 const SCAN_MS: f32 = 1180.0;
 
 fn rc(x: i32, y: i32, w: i32, h: i32) -> RECT {
-    RECT { left: x, top: y, right: x + w, bottom: y + h }
+    RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
 }
 
 #[inline]
@@ -95,7 +98,11 @@ fn ease(p: f32) -> f32 {
 fn nonempty(s: Option<String>) -> Option<String> {
     s.and_then(|v| {
         let v = v.trim().to_string();
-        if v.is_empty() { None } else { Some(v) }
+        if v.is_empty() {
+            None
+        } else {
+            Some(v)
+        }
     })
 }
 
@@ -192,15 +199,44 @@ fn icon(c: &Canvas, kind: Icon, x: i32, y: i32, s: i32, color: u32) {
     let mid = s / 2;
     match kind {
         Icon::Monitor => {
-            let body = rc(x + s * 7 / 100, y + s * 10 / 100, s * 86 / 100, s * 60 / 100);
+            let body = rc(
+                x + s * 7 / 100,
+                y + s * 10 / 100,
+                s * 86 / 100,
+                s * 60 / 100,
+            );
             c.round_stroke(&body, color, (s / 7).max(2), lw);
-            c.line(x + mid, y + s * 70 / 100, x + mid, y + s * 86 / 100, color, lw);
-            c.line(x + s * 32 / 100, y + s * 86 / 100, x + s * 68 / 100, y + s * 86 / 100, color, lw);
+            c.line(
+                x + mid,
+                y + s * 70 / 100,
+                x + mid,
+                y + s * 86 / 100,
+                color,
+                lw,
+            );
+            c.line(
+                x + s * 32 / 100,
+                y + s * 86 / 100,
+                x + s * 68 / 100,
+                y + s * 86 / 100,
+                color,
+                lw,
+            );
         }
         Icon::Chip => {
-            let body = rc(x + s * 26 / 100, y + s * 26 / 100, s * 48 / 100, s * 48 / 100);
+            let body = rc(
+                x + s * 26 / 100,
+                y + s * 26 / 100,
+                s * 48 / 100,
+                s * 48 / 100,
+            );
             c.round_stroke(&body, color, (s / 7).max(2), lw);
-            let inner = rc(x + s * 40 / 100, y + s * 40 / 100, s * 20 / 100, s * 20 / 100);
+            let inner = rc(
+                x + s * 40 / 100,
+                y + s * 40 / 100,
+                s * 20 / 100,
+                s * 20 / 100,
+            );
             c.round_stroke(&inner, color, (s / 10).max(1), lw);
             for k in [35, 50, 65] {
                 let p = s * k / 100;
@@ -237,7 +273,12 @@ fn icon(c: &Canvas, kind: Icon, x: i32, y: i32, s: i32, color: u32) {
             );
         }
         Icon::Memory => {
-            let body = rc(x + s * 8 / 100, y + s * 30 / 100, s * 84 / 100, s * 40 / 100);
+            let body = rc(
+                x + s * 8 / 100,
+                y + s * 30 / 100,
+                s * 84 / 100,
+                s * 40 / 100,
+            );
             c.round_stroke(&body, color, (s / 9).max(2), lw);
             for k in [25, 50, 75] {
                 let p = s * k / 100;
@@ -251,35 +292,112 @@ fn icon(c: &Canvas, kind: Icon, x: i32, y: i32, s: i32, color: u32) {
         }
         Icon::Stack => {
             for k in [16, 42, 68] {
-                let r = rc(x + s * 13 / 100, y + s * k / 100, s * 74 / 100, s * 17 / 100);
+                let r = rc(
+                    x + s * 13 / 100,
+                    y + s * k / 100,
+                    s * 74 / 100,
+                    s * 17 / 100,
+                );
                 c.round_stroke(&r, color, (s / 9).max(2), lw);
-                c.line(x + s * 24 / 100, y + s * (k + 8) / 100, x + s * 29 / 100, y + s * (k + 8) / 100, color, lw);
+                c.line(
+                    x + s * 24 / 100,
+                    y + s * (k + 8) / 100,
+                    x + s * 29 / 100,
+                    y + s * (k + 8) / 100,
+                    color,
+                    lw,
+                );
             }
         }
         Icon::Drive => {
-            let body = rc(x + s * 10 / 100, y + s * 22 / 100, s * 80 / 100, s * 56 / 100);
+            let body = rc(
+                x + s * 10 / 100,
+                y + s * 22 / 100,
+                s * 80 / 100,
+                s * 56 / 100,
+            );
             c.round_stroke(&body, color, (s / 8).max(2), lw);
-            c.line(x + s * 10 / 100, y + s * 62 / 100, x + s * 90 / 100, y + s * 62 / 100, color, lw);
-            c.line(x + s * 24 / 100, y + s * 75 / 100, x + s * 33 / 100, y + s * 75 / 100, color, lw);
-            c.line(x + s * 50 / 100, y + s * 38 / 100, x + s * 72 / 100, y + s * 38 / 100, color, lw);
-            c.line(x + s * 38 / 100, y + s * 48 / 100, x + s * 72 / 100, y + s * 48 / 100, color, lw);
+            c.line(
+                x + s * 10 / 100,
+                y + s * 62 / 100,
+                x + s * 90 / 100,
+                y + s * 62 / 100,
+                color,
+                lw,
+            );
+            c.line(
+                x + s * 24 / 100,
+                y + s * 75 / 100,
+                x + s * 33 / 100,
+                y + s * 75 / 100,
+                color,
+                lw,
+            );
+            c.line(
+                x + s * 50 / 100,
+                y + s * 38 / 100,
+                x + s * 72 / 100,
+                y + s * 38 / 100,
+                color,
+                lw,
+            );
+            c.line(
+                x + s * 38 / 100,
+                y + s * 48 / 100,
+                x + s * 72 / 100,
+                y + s * 48 / 100,
+                color,
+                lw,
+            );
         }
         Icon::Check => {
             c.polyline(
-                &[(x + s * 18 / 100, y + s * 52 / 100), (x + s * 40 / 100, y + s * 74 / 100), (x + s * 82 / 100, y + s * 25 / 100)],
+                &[
+                    (x + s * 18 / 100, y + s * 52 / 100),
+                    (x + s * 40 / 100, y + s * 74 / 100),
+                    (x + s * 82 / 100, y + s * 25 / 100),
+                ],
                 color,
                 lw,
             );
         }
         Icon::LockOpen => {
-            let body = rc(x + s * 20 / 100, y + s * 43 / 100, s * 60 / 100, s * 40 / 100);
+            let body = rc(
+                x + s * 20 / 100,
+                y + s * 43 / 100,
+                s * 60 / 100,
+                s * 40 / 100,
+            );
             c.round_stroke(&body, color, (s / 8).max(2), lw);
-            c.arc(x + s * 50 / 100, y + s * 42 / 100, s * 24 / 100, lw as f32, 180.0, 150.0, color, 255);
+            c.arc(
+                x + s * 50 / 100,
+                y + s * 42 / 100,
+                s * 24 / 100,
+                lw as f32,
+                180.0,
+                150.0,
+                color,
+                255,
+            );
         }
         Icon::LockClosed => {
-            let body = rc(x + s * 20 / 100, y + s * 43 / 100, s * 60 / 100, s * 40 / 100);
+            let body = rc(
+                x + s * 20 / 100,
+                y + s * 43 / 100,
+                s * 60 / 100,
+                s * 40 / 100,
+            );
             c.round_stroke(&body, color, (s / 8).max(2), lw);
-            c.arc(x + s * 50 / 100, y + s * 43 / 100, s * 21 / 100, lw as f32, 180.0, 180.0, color, 255);
+            c.arc(
+                x + s * 50 / 100,
+                y + s * 43 / 100,
+                s * 21 / 100,
+                lw as f32,
+                180.0,
+                180.0,
+                color,
+                255,
+            );
         }
     }
 }
@@ -295,7 +413,15 @@ fn draw_refresh(c: &Canvas, cx: i32, cy: i32, s: i32, color: u32, angle: f32) {
     let len = s * 24 / 100;
     let tx = ex as i32 - (len as f32 * tail.cos()) as i32;
     let ty = ey as i32 - (len as f32 * tail.sin()) as i32;
-    c.polyline(&[(tx, ty), (ex as i32, ey as i32), (tx + s * 18 / 100, ty + s * 10 / 100)], color, (s * 10 / 100).max(1));
+    c.polyline(
+        &[
+            (tx, ty),
+            (ex as i32, ey as i32),
+            (tx + s * 18 / 100, ty + s * 10 / 100),
+        ],
+        color,
+        (s * 10 / 100).max(1),
+    );
 }
 
 // ---------- 页头：状态胶囊 + 重新扫描 ----------
@@ -313,7 +439,11 @@ unsafe fn draw_scan_cluster(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, t
         })
         .unwrap_or(false);
     let (main_txt, meta_txt, dot_col) = if busy {
-        ("正在读取…", if limited { "只读探测" } else { "请稍候" }, t.warn)
+        (
+            "正在读取…",
+            if limited { "只读探测" } else { "请稍候" },
+            t.warn,
+        )
     } else if limited {
         ("部分信息不可用", "PE 精简环境", t.warn)
     } else {
@@ -350,7 +480,15 @@ unsafe fn draw_scan_cluster(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, t
     // 状态文案
     let main_x = x + pad_l + dot + gap;
     let base = box_base(c, top, h, fm, W_STRONG, false);
-    c.text_baseline(main_x, base, main_txt, if busy || limited { t.ink2 } else { t.ink }, fm, W_STRONG, false);
+    c.text_baseline(
+        main_x,
+        base,
+        main_txt,
+        if busy || limited { t.ink2 } else { t.ink },
+        fm,
+        W_STRONG,
+        false,
+    );
     if has_meta {
         let meta_x = main_x + main_w + z(t, 4);
         c.text_baseline(meta_x, base, meta_txt, t.ink3, fs, W_BODY, false);
@@ -366,23 +504,56 @@ unsafe fn draw_scan_cluster(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, t
     let pressed = enabled && app.pressed == Some(id);
     if hovered {
         c.round_rect(
-            &rc(btn_rc.left + z(t, 2), btn_rc.top + z(t, 1), btn_rc.right - btn_rc.left - z(t, 4), btn_rc.bottom - btn_rc.top - z(t, 2)),
-            if pressed { t.accent_line } else { t.accent_soft },
-            if pressed { t.accent_line } else { t.accent_soft },
+            &rc(
+                btn_rc.left + z(t, 2),
+                btn_rc.top + z(t, 1),
+                btn_rc.right - btn_rc.left - z(t, 4),
+                btn_rc.bottom - btn_rc.top - z(t, 2),
+            ),
+            if pressed {
+                t.accent_line
+            } else {
+                t.accent_soft
+            },
+            if pressed {
+                t.accent_line
+            } else {
+                t.accent_soft
+            },
             z(t, 6),
         );
     }
-    let fg = if enabled { if pressed { brighten(t.accent, 0.86) } else { t.accent } } else { t.ink3 };
+    let fg = if enabled {
+        if pressed {
+            brighten(t.accent, 0.86)
+        } else {
+            t.accent
+        }
+    } else {
+        t.ink3
+    };
     let icx = bx + btn_pad_l + icon_s / 2;
     let icy = top + h / 2;
     let angle = if anim_on {
         if let Some(t0) = app.hw_anim_t0 {
             (t0.elapsed().as_millis() % 650) as f32 / 650.0 * 360.0
-        } else { 0.0 }
-    } else { 0.0 };
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
     draw_refresh(c, icx, icy, icon_s, fg, angle);
     let tail_base = box_base(c, top, h, fb, W_STRONG, false);
-    c.text_baseline(icx + icon_s / 2 + btn_gap, tail_base, label, fg, fb, W_STRONG, false);
+    c.text_baseline(
+        icx + icon_s / 2 + btn_gap,
+        tail_base,
+        label,
+        fg,
+        fb,
+        W_STRONG,
+        false,
+    );
     app.push(ElemKind::Act(Action::HwRescan), btn_rc, enabled, true);
 }
 
@@ -412,7 +583,12 @@ fn bento_rects(t: &Theme, w: i32, y: i32) -> (RECT, RECT, RECT, RECT, RECT) {
 
 unsafe fn tint_card(c: &Canvas, t: &Theme, r: &RECT, color: u32, alpha: u8) {
     // 极浅的右上角 tint：用一块圆角渐隐太重，这里用低透明度叠色，保持卡片主色仍是白色。
-    let inner = rc(r.left + 1, r.top + 1, r.right - r.left - 2, r.bottom - r.top - 2);
+    let inner = rc(
+        r.left + 1,
+        r.top + 1,
+        r.right - r.left - 2,
+        r.bottom - r.top - 2,
+    );
     c.round_rect_alpha(&inner, color, t.radius_lg - 1, alpha);
 }
 
@@ -427,8 +603,20 @@ unsafe fn draw_hero(
     orbit_deg: f32,
 ) {
     c.sprite(SpriteId::CardDark, r);
-    let inner = rc(r.left + 1, r.top + 1, r.right - r.left - 2, r.bottom - r.top - 2);
-    c.round_rect_gradient(&inner, t.radius_lg.saturating_sub(1), HERO_TOP, HERO_BOTTOM, (0.0, 0.0), (1.0, 1.0));
+    let inner = rc(
+        r.left + 1,
+        r.top + 1,
+        r.right - r.left - 2,
+        r.bottom - r.top - 2,
+    );
+    c.round_rect_gradient(
+        &inner,
+        t.radius_lg.saturating_sub(1),
+        HERO_TOP,
+        HERO_BOTTOM,
+        (0.0, 0.0),
+        (1.0, 1.0),
+    );
     // 背景只使用整卡斜向渐变（左上深 -> 右下浅）。此前右侧额外叠了一块硬边半透明
     // 矩形，左缘没有羽化，看起来像把卡片切成一半，已移除。
 
@@ -440,13 +628,54 @@ unsafe fn draw_hero(
     // 角落的「硬件护照」装饰：轨道 + 芯片 + 少量点阵，全部落在右侧，不压文字。
     let ocx = r.right - z(t, 51);
     let ocy = r.top + z(t, 120);
-    c.arc(ocx, ocy, z(t, 43), z(t, 1) as f32, 0.0, 360.0, ARC_TRACK, 80);
-    c.arc(ocx, ocy, z(t, 30), z(t, 1) as f32, 12.0, 76.0, ARC_TRACK, 80);
-    c.arc(ocx, ocy, z(t, 30), z(t, 1) as f32, 192.0, 72.0, ARC_TRACK, 80);
+    c.arc(
+        ocx,
+        ocy,
+        z(t, 43),
+        z(t, 1) as f32,
+        0.0,
+        360.0,
+        ARC_TRACK,
+        80,
+    );
+    c.arc(
+        ocx,
+        ocy,
+        z(t, 30),
+        z(t, 1) as f32,
+        12.0,
+        76.0,
+        ARC_TRACK,
+        80,
+    );
+    c.arc(
+        ocx,
+        ocy,
+        z(t, 30),
+        z(t, 1) as f32,
+        192.0,
+        72.0,
+        ARC_TRACK,
+        80,
+    );
     // 高亮弧按时间持续旋转（18°/s），不再随扫描动效结束而跳回起点。
-    c.arc(ocx, ocy, z(t, 35), z(t, 2) as f32, -78.0 + orbit_deg, 206.0, ARC_CYAN, 200);
+    c.arc(
+        ocx,
+        ocy,
+        z(t, 35),
+        z(t, 2) as f32,
+        -78.0 + orbit_deg,
+        206.0,
+        ARC_CYAN,
+        200,
+    );
     let chip = rc(ocx - z(t, 8), ocy - z(t, 8), z(t, 16), z(t, 16));
-    c.round_stroke(&chip, ARC_INK, z(t, 4), (z(t, 2) as f32 / 1.5).max(1.0) as i32);
+    c.round_stroke(
+        &chip,
+        ARC_INK,
+        z(t, 4),
+        (z(t, 2) as f32 / 1.5).max(1.0) as i32,
+    );
     for u in [-4, 0, 4] {
         let dx = ocx + z(t, u);
         let dy = ocy + z(t, u);
@@ -455,16 +684,39 @@ unsafe fn draw_hero(
         c.line(ocx - z(t, 10), dy, ocx - z(t, 8), dy, ARC_INK, 1);
         c.line(ocx + z(t, 8), dy, ocx + z(t, 10), dy, ARC_INK, 1);
     }
-    c.round_rect_alpha(&rc(ocx + z(t, 34), ocy - z(t, 34), z(t, 4), z(t, 4)), ARC_CYAN, z(t, 2), 130);
-    c.round_rect_alpha(&rc(ocx - z(t, 51), ocy + z(t, 25), z(t, 3), z(t, 3)), ARC_CYAN, z(t, 2), 90);
-    c.round_rect_alpha(&rc(ocx - z(t, 39), ocy - z(t, 52), z(t, 3), z(t, 3)), ARC_CYAN, z(t, 2), 70);
+    c.round_rect_alpha(
+        &rc(ocx + z(t, 34), ocy - z(t, 34), z(t, 4), z(t, 4)),
+        ARC_CYAN,
+        z(t, 2),
+        130,
+    );
+    c.round_rect_alpha(
+        &rc(ocx - z(t, 51), ocy + z(t, 25), z(t, 3), z(t, 3)),
+        ARC_CYAN,
+        z(t, 2),
+        90,
+    );
+    c.round_rect_alpha(
+        &rc(ocx - z(t, 39), ocy - z(t, 52), z(t, 3), z(t, 3)),
+        ARC_CYAN,
+        z(t, 2),
+        70,
+    );
 
     // 标题行
     let kick_fs = z(t, 12);
     let icon_s = z(t, 15);
     icon(c, Icon::Monitor, px, top + z(t, 1), icon_s, ARC_INK);
     let base = box_base(c, top, z(t, 24), kick_fs, W_STRONG, false);
-    c.text_baseline(px + z(t, 21), base, "本机系统", HERO_KICKER, kick_fs, W_STRONG, false);
+    c.text_baseline(
+        px + z(t, 21),
+        base,
+        "本机系统",
+        HERO_KICKER,
+        kick_fs,
+        W_STRONG,
+        false,
+    );
     let arch = "64 位";
     let arch_fs = z(t, 11);
     let aw = c.measure(arch, arch_fs, W_STRONG).cx + z(t, 16);
@@ -474,22 +726,35 @@ unsafe fn draw_hero(
 
     // 主标题（两行；版本号与版名分行，窄卡片内也不挤）
     let os_title = os_title(&s.os);
-    let edition = s
-        .os
-        .edition
-        .as_ref()
-        .map(|e| edition_text(e, &os_title))
-        .filter(|e| !e.is_empty() && !os_title.eq_ignore_ascii_case(e));
+    let edition =
+        s.os.edition
+            .as_ref()
+            .map(|e| edition_text(e, &os_title))
+            .filter(|e| !e.is_empty() && !os_title.eq_ignore_ascii_case(e));
     let t1_fs = z(t, 24);
     let t2_fs = z(t, 20);
     let t1_y = top + z(t, 26);
     let t1_h = line_h(c, &os_title, t1_fs, W_TITLE);
-    c.text_ellipsis(&rc(px, t1_y, inner_w - z(t, 12), t1_h), &os_title, HERO_INK, t1_fs, W_TITLE, false);
+    c.text_ellipsis(
+        &rc(px, t1_y, inner_w - z(t, 12), t1_h),
+        &os_title,
+        HERO_INK,
+        t1_fs,
+        W_TITLE,
+        false,
+    );
     let mut after_title = t1_y + t1_h;
     if let Some(ed) = edition {
         let t2_y = after_title - z(t, 4);
         let t2_h = line_h(c, &ed, t2_fs, W_STRONG);
-        c.text_ellipsis(&rc(px, t2_y, inner_w - z(t, 12), t2_h), &ed, HERO_EDITION, t2_fs, W_STRONG, false);
+        c.text_ellipsis(
+            &rc(px, t2_y, inner_w - z(t, 12), t2_h),
+            &ed,
+            HERO_EDITION,
+            t2_fs,
+            W_STRONG,
+            false,
+        );
         after_title = t2_y + t2_h;
     }
     // 版本胶囊
@@ -524,15 +789,41 @@ unsafe fn draw_hero(
     let base1 = box_base(c, foot_top, row_h, foot_f, W_BODY, false);
     c.text_baseline(px, base1, "主板", HERO_FAINT, foot_f, W_BODY, false);
     let val_x = px + z(t, 40);
-    c.text_ellipsis(&rc(val_x, foot_top, right - val_x, row_h), &board_txt, HERO_VALUE, foot_f, W_BODY, false);
+    c.text_ellipsis(
+        &rc(val_x, foot_top, right - val_x, row_h),
+        &board_txt,
+        HERO_VALUE,
+        foot_f,
+        W_BODY,
+        false,
+    );
     let row2 = foot_top + row_h + z(t, 4);
     let base2 = box_base(c, row2, row_h, foot_f, W_BODY, false);
     c.text_baseline(px, base2, "系统盘", HERO_FAINT, foot_f, W_BODY, false);
     if !disk_txt.is_empty() {
-        c.round_rect(&rc(val_x, row2 + row_h / 2 - z(t, 2), z(t, 5), z(t, 5)), ARC_CYAN, ARC_CYAN, z(t, 2));
-        c.text_ellipsis(&rc(val_x + z(t, 11), row2, right - val_x - z(t, 11), row_h), &disk_txt, HERO_VALUE, foot_f, W_MEDIUM, false);
+        c.round_rect(
+            &rc(val_x, row2 + row_h / 2 - z(t, 2), z(t, 5), z(t, 5)),
+            ARC_CYAN,
+            ARC_CYAN,
+            z(t, 2),
+        );
+        c.text_ellipsis(
+            &rc(val_x + z(t, 11), row2, right - val_x - z(t, 11), row_h),
+            &disk_txt,
+            HERO_VALUE,
+            foot_f,
+            W_MEDIUM,
+            false,
+        );
     } else {
-        c.text_ellipsis(&rc(val_x, row2, right - val_x, row_h), "—", HERO_VALUE, foot_f, W_BODY, false);
+        c.text_ellipsis(
+            &rc(val_x, row2, right - val_x, row_h),
+            "—",
+            HERO_VALUE,
+            foot_f,
+            W_BODY,
+            false,
+        );
     }
 
     draw_sheen(c, t, r, anim, p, scan_delay, SHEEN_CYAN, 34);
@@ -548,8 +839,12 @@ fn os_title(os: &palingenesis_core::hw::OsInfo) -> String {
     let product = os.product.as_deref().unwrap_or("").trim();
     let lower = product.to_ascii_lowercase();
     let edition = os.edition.as_deref().unwrap_or("").to_ascii_lowercase();
-    let is_server = lower.contains("server") || edition.contains("server") || edition.contains("服务器");
-    let build = os.build.as_deref().and_then(|b| b.trim().parse::<u32>().ok());
+    let is_server =
+        lower.contains("server") || edition.contains("server") || edition.contains("服务器");
+    let build = os
+        .build
+        .as_deref()
+        .and_then(|b| b.trim().parse::<u32>().ok());
     if is_server {
         // 注册表 ProductName 通常带年份（Windows Server 2019 Standard / Datacenter）。
         const SERVER_VERSIONS: [&str; 8] = [
@@ -618,13 +913,21 @@ fn os_title(os: &palingenesis_core::hw::OsInfo) -> String {
 fn edition_text(raw: &str, os_title: &str) -> String {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
-    for p in [os_title, "Windows 11", "Windows 10", "Windows 8.1", "Windows 8", "Windows 7"] {
+    for p in [
+        os_title,
+        "Windows 11",
+        "Windows 10",
+        "Windows 8.1",
+        "Windows 8",
+        "Windows 7",
+    ] {
         if p.is_empty() {
             continue;
         }
         if lower.starts_with(&p.to_ascii_lowercase()) {
             let rest = &trimmed[p.len()..];
-            let rest = rest.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '-' || ch == '_');
+            let rest =
+                rest.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '-' || ch == '_');
             if !rest.is_empty() {
                 return rest.to_string();
             }
@@ -636,28 +939,46 @@ fn edition_text(raw: &str, os_title: &str) -> String {
 fn board_text(b: &palingenesis_core::hw::BoardInfo) -> String {
     let man = nonempty(b.manufacturer.clone()).map(|m| {
         let l = m.to_ascii_lowercase();
-        if l.contains("asustek") || l.contains("asus") { "ASUS".to_string() }
-        else if l.contains("micro-star") { "MSI".to_string() }
-        else if l.contains("gigabyte") { "GIGABYTE".to_string() }
-        else if l.contains("asrock") { "ASRock".to_string() }
-        else if l.contains("lenovo") { "Lenovo".to_string() }
-        else if l.contains("hewlett") || l.contains("hp") { "HP".to_string() }
-        else if l.contains("dell") { "Dell".to_string() }
-        else if l.contains("intel") { "Intel".to_string() }
-        else if l.contains("vmware") { "VMware".to_string() }
-        else if l.contains("oracle") { "Oracle".to_string() }
-        else if l.contains("microsoft") { "Microsoft".to_string() }
-        else if l.contains("parallels") { "Parallels".to_string() }
-        else if l.contains("qemu") || l.contains("red hat") { "QEMU".to_string() }
-        else { m }
+        if l.contains("asustek") || l.contains("asus") {
+            "ASUS".to_string()
+        } else if l.contains("micro-star") {
+            "MSI".to_string()
+        } else if l.contains("gigabyte") {
+            "GIGABYTE".to_string()
+        } else if l.contains("asrock") {
+            "ASRock".to_string()
+        } else if l.contains("lenovo") {
+            "Lenovo".to_string()
+        } else if l.contains("hewlett") || l.contains("hp") {
+            "HP".to_string()
+        } else if l.contains("dell") {
+            "Dell".to_string()
+        } else if l.contains("intel") {
+            "Intel".to_string()
+        } else if l.contains("vmware") {
+            "VMware".to_string()
+        } else if l.contains("oracle") {
+            "Oracle".to_string()
+        } else if l.contains("microsoft") {
+            "Microsoft".to_string()
+        } else if l.contains("parallels") {
+            "Parallels".to_string()
+        } else if l.contains("qemu") || l.contains("red hat") {
+            "QEMU".to_string()
+        } else {
+            m
+        }
     });
     // 虚拟机主板型号很长：在保持含义的前提下缩写，避免主卡底部只剩半截厂商名。
-    let prod = nonempty(b.product.clone()).map(|p| {
-        p.replace("Desktop Reference Platform", "Desktop Ref. Platform")
-    });
+    let prod = nonempty(b.product.clone())
+        .map(|p| p.replace("Desktop Reference Platform", "Desktop Ref. Platform"));
     match (man, prod) {
         (Some(m), Some(p)) => {
-            if p.to_ascii_lowercase().starts_with(&m.to_ascii_lowercase()) { p } else { format!("{m} {p}") }
+            if p.to_ascii_lowercase().starts_with(&m.to_ascii_lowercase()) {
+                p
+            } else {
+                format!("{m} {p}")
+            }
         }
         (_, Some(p)) => p,
         (Some(m), None) => m,
@@ -666,14 +987,25 @@ fn board_text(b: &palingenesis_core::hw::BoardInfo) -> String {
 }
 
 fn current_disk_text(s: &Snapshot) -> String {
-    let Some(d) = s.current_disk() else { return String::new() };
+    let Some(d) = s.current_disk() else {
+        return String::new();
+    };
     match d.parts.iter().find(|p| p.current).and_then(|p| p.letter) {
         Some(c) => format!("磁盘 {} · {c}:", d.index),
         None => format!("磁盘 {}", d.index),
     }
 }
 
-unsafe fn draw_sheen(c: &Canvas, t: &Theme, r: &RECT, anim: bool, p: f32, delay: f32, color: u32, alpha: u8) {
+unsafe fn draw_sheen(
+    c: &Canvas,
+    t: &Theme,
+    r: &RECT,
+    anim: bool,
+    p: f32,
+    delay: f32,
+    color: u32,
+    alpha: u8,
+) {
     if !anim {
         return;
     }
@@ -684,7 +1016,19 @@ unsafe fn draw_sheen(c: &Canvas, t: &Theme, r: &RECT, anim: bool, p: f32, delay:
     let band_w = z(t, 92) as f32;
     let rw = (r.right - r.left) as f32;
     let center = -band_w + (rw + band_w * 2.0) * ease(q);
-    c.round_rect_sheen(&rc(r.left + 1, r.top + 1, r.right - r.left - 2, r.bottom - r.top - 2), t.radius_lg - 1, center, band_w, color, alpha);
+    c.round_rect_sheen(
+        &rc(
+            r.left + 1,
+            r.top + 1,
+            r.right - r.left - 2,
+            r.bottom - r.top - 2,
+        ),
+        t.radius_lg - 1,
+        center,
+        band_w,
+        color,
+        alpha,
+    );
 }
 
 /// 把右对齐的 kicker 截到可用宽度内，用 … 收尾；连一个字符都放不下时返回空串，优先保住标题。
@@ -767,7 +1111,17 @@ unsafe fn fact_head(
 
 unsafe fn draw_cpu(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: f32, delay: f32) {
     c.sprite(SpriteId::Card, r);
-    fact_head(c, t, r, "处理器", &cpu_manufacturer_short(&s.cpu), rgb(0x4E, 0x89, 0xF4), CPU_BG, CPU_FG, Icon::Chip);
+    fact_head(
+        c,
+        t,
+        r,
+        "处理器",
+        &cpu_manufacturer_short(&s.cpu),
+        rgb(0x4E, 0x89, 0xF4),
+        CPU_BG,
+        CPU_FG,
+        Icon::Chip,
+    );
     let pad = z(t, 12);
     let x = r.left + pad;
     let inner = r.right - r.left - pad * 2;
@@ -782,7 +1136,11 @@ unsafe fn draw_cpu(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p:
     let foot_y = r.bottom - pad - z(t, 1) - foot_h;
     let cfs = z(t, 11);
     let core_txt = cpu_core_text(&s.cpu);
-    let pill = if s.cpu.brand.is_none() { "处理器信息未读取" } else { core_txt.as_str() };
+    let pill = if s.cpu.brand.is_none() {
+        "处理器信息未读取"
+    } else {
+        core_txt.as_str()
+    };
     let pwn = c.measure(pill, cfs, W_STRONG).cx + z(t, 16);
     let pill_rc = rc(x, foot_y, pwn, foot_h);
     if s.cpu.brand.is_none() {
@@ -810,7 +1168,17 @@ unsafe fn draw_fw(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: 
         Some(v) => format!("BIOS {v}"),
         None => "BIOS —".to_string(),
     };
-    fact_head(c, t, r, "固件与安全", &kick, rgb(0x22, 0xA1, 0x84), FW_BG, FW_FG, Icon::Shield);
+    fact_head(
+        c,
+        t,
+        r,
+        "固件与安全",
+        &kick,
+        rgb(0x22, 0xA1, 0x84),
+        FW_BG,
+        FW_FG,
+        Icon::Shield,
+    );
 
     let mode = match s.firmware.kind {
         Some(palingenesis_core::hw::FirmKind::Uefi) => "UEFI",
@@ -824,13 +1192,23 @@ unsafe fn draw_fw(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: 
     c.text_baseline(x, base, mode, t.ink, ms, W_TITLE, false);
     let mw = c.measure(mode, ms, W_TITLE).cx;
     let (sb_text, sb_fg, sb_bg, sb_border, sb_icon) = match s.firmware.secure_boot {
-        Some(true) => ("安全启动 已开启", t.ok, t.ok_soft, OK_LINE, Some(Icon::Check)),
+        Some(true) => (
+            "安全启动 已开启",
+            t.ok,
+            t.ok_soft,
+            OK_LINE,
+            Some(Icon::Check),
+        ),
         Some(false) => ("安全启动 未开启", t.warn, t.warn_soft, t.warn, None),
         None => ("安全启动 —", t.ink3, NEUTRAL_BG, t.line, None),
     };
     let sfs = z(t, 11);
     let sw_text = c.measure(sb_text, sfs, W_STRONG).cx;
-    let icon_w = if sb_icon.is_some() { z(t, 12) + z(t, 3) } else { 0 };
+    let icon_w = if sb_icon.is_some() {
+        z(t, 12) + z(t, 3)
+    } else {
+        0
+    };
     let pill_w = sw_text + icon_w + z(t, 16);
     let pill_h = z(t, 23);
     let pill_x = x + mw + z(t, 8);
@@ -851,15 +1229,20 @@ unsafe fn draw_fw(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: 
     let foot_y = r.bottom - pad - z(t, 1) - z(t, 22);
     let ffs = z(t, 11);
     let tpm = s.firmware.tpm.clone();
-    let style = s.current_disk().map(|d| match d.style {
-        PartStyle::Gpt => "GPT",
-        PartStyle::Mbr => "MBR",
-        PartStyle::Raw => "RAW",
-        PartStyle::Unknown => "—",
-    }).unwrap_or("—");
+    let style = s
+        .current_disk()
+        .map(|d| match d.style {
+            PartStyle::Gpt => "GPT",
+            PartStyle::Mbr => "MBR",
+            PartStyle::Raw => "RAW",
+            PartStyle::Unknown => "—",
+        })
+        .unwrap_or("—");
     let mut left_parts = Vec::new();
     left_parts.push(format!("TPM {}", tpm.unwrap_or_else(|| "—".to_string())));
-    if style != "—" { left_parts.push(style.to_string()); }
+    if style != "—" {
+        left_parts.push(style.to_string());
+    }
     let foot_left = left_parts.join(" · ");
     let foot_right = match nonempty(s.firmware.bios_vendor.clone()) {
         Some(v) => format!("BIOS · {}", vendor_short(&v)),
@@ -868,18 +1251,41 @@ unsafe fn draw_fw(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: 
     let fb = box_base(c, foot_y, z(t, 22), ffs, W_BODY, false);
     c.text_baseline(x, fb, &foot_left, t.ink2, ffs, W_BODY, false);
     let rw = c.measure(&foot_right, ffs, W_BODY).cx;
-    c.text_baseline(r.right - pad - rw, fb, &foot_right, t.ink3, ffs, W_BODY, false);
+    c.text_baseline(
+        r.right - pad - rw,
+        fb,
+        &foot_right,
+        t.ink3,
+        ffs,
+        W_BODY,
+        false,
+    );
     draw_sheen(c, t, r, anim, p, delay, SHEEN_BLUE, 34);
 }
 
-unsafe fn draw_memory(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: f32, delay: f32) {
+unsafe fn draw_memory(
+    c: &Canvas,
+    t: &Theme,
+    s: &Snapshot,
+    r: &RECT,
+    anim: bool,
+    p: f32,
+    delay: f32,
+) {
     c.sprite(SpriteId::Card, r);
     let m = &s.memory;
     let total = m.installed.or(m.phys_total);
     let raw_kind = if m.modules.is_empty() {
-        if total.is_some() { "容量可用".to_string() } else { "—".to_string() }
+        if total.is_some() {
+            "容量可用".to_string()
+        } else {
+            "—".to_string()
+        }
     } else {
-        m.modules.iter().find_map(|x| x.kind.clone()).unwrap_or_else(|| "内存".to_string())
+        m.modules
+            .iter()
+            .find_map(|x| x.kind.clone())
+            .unwrap_or_else(|| "内存".to_string())
     };
     // 部分虚拟机的 SMBIOS 只报通用 `Dram`，统一成 DRAM，和 DDR4 / DDR5 大小写一致。
     let base_kicker = if raw_kind.eq_ignore_ascii_case("dram") {
@@ -889,8 +1295,22 @@ unsafe fn draw_memory(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool,
     } else {
         raw_kind
     };
-    let kicker = if base_kicker == "—" { "实时".to_string() } else { format!("{base_kicker} · 实时") };
-    fact_head(c, t, r, "内存", &kicker, rgb(0x64, 0x75, 0xE8), MEM_BG, MEM_FG, Icon::Memory);
+    let kicker = if base_kicker == "—" {
+        "实时".to_string()
+    } else {
+        format!("{base_kicker} · 实时")
+    };
+    fact_head(
+        c,
+        t,
+        r,
+        "内存",
+        &kicker,
+        rgb(0x64, 0x75, 0xE8),
+        MEM_BG,
+        MEM_FG,
+        Icon::Memory,
+    );
     let pad = z(t, 12);
     let x = r.left + pad;
     let top = r.top + pad + z(t, 22);
@@ -903,12 +1323,27 @@ unsafe fn draw_memory(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool,
     c.text_baseline(x, vbase, num, t.ink, vs, W_TITLE, false);
     let nw = c.measure(num, vs, W_TITLE).cx;
     if !unit.is_empty() {
-        c.text_baseline(x + nw + z(t, 3), vbase, unit, t.ink2, z(t, 11), W_STRONG, false);
+        c.text_baseline(
+            x + nw + z(t, 3),
+            vbase,
+            unit,
+            t.ink2,
+            z(t, 11),
+            W_STRONG,
+            false,
+        );
     }
     let layout = memory_layout(m, total.is_some());
     let lfs = z(t, 11);
     let ly = value_y + vh - z(t, 2);
-    c.text_ellipsis(&rc(x, ly, r.right - x - pad - z(t, 47), z(t, 16)), &layout, t.ink2, lfs, W_BODY, false);
+    c.text_ellipsis(
+        &rc(x, ly, r.right - x - pad - z(t, 47), z(t, 16)),
+        &layout,
+        t.ink2,
+        lfs,
+        W_BODY,
+        false,
+    );
 
     // 使用率环（若已装容量与可用值都有）
     let ring_r = z(t, 18);
@@ -916,19 +1351,42 @@ unsafe fn draw_memory(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool,
     let cx = r.right - pad - z(t, 21);
     let cy = top + z(t, 23);
     let usage = total.zip(m.available).and_then(|(tot, av)| {
-        if tot > 0 { Some(((tot.saturating_sub(av.min(tot))) as f64 * 100.0 / tot as f64) as f32) } else { None }
+        if tot > 0 {
+            Some(((tot.saturating_sub(av.min(tot))) as f64 * 100.0 / tot as f64) as f32)
+        } else {
+            None
+        }
     });
     c.arc(cx, cy, ring_r, ring_w as f32, 0.0, 360.0, RING_TRACK, 255);
     let vals = if let Some(target) = usage {
         let q = if anim { ease((p - 0.12) / 0.68) } else { 1.0 };
         let sweep = target.clamp(0.0, 100.0) * 3.6 * q;
-        c.arc(cx, cy, ring_r, ring_w as f32, 0.0, sweep, if sweep > 180.0 { RING_B } else { RING_A }, 255);
+        c.arc(
+            cx,
+            cy,
+            ring_r,
+            ring_w as f32,
+            0.0,
+            sweep,
+            if sweep > 180.0 { RING_B } else { RING_A },
+            255,
+        );
         format!("{target:.0}%")
-    } else { "—".to_string() };
+    } else {
+        "—".to_string()
+    };
     let rfs = z(t, 11);
     let rw = c.measure(&vals, rfs, W_STRONG).cx;
     let rbase = box_base(c, cy - z(t, 8), z(t, 16), rfs, W_STRONG, false);
-    c.text_baseline(cx - rw / 2, rbase, &vals, rgb(0x28, 0x3F, 0x58), rfs, W_STRONG, false);
+    c.text_baseline(
+        cx - rw / 2,
+        rbase,
+        &vals,
+        rgb(0x28, 0x3F, 0x58),
+        rfs,
+        W_STRONG,
+        false,
+    );
 
     let foot_y = r.bottom - pad - z(t, 1) - z(t, 22);
     let ffs = z(t, 11);
@@ -959,7 +1417,11 @@ unsafe fn draw_memory(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool,
 
 fn memory_layout(m: &MemoryInfo, has_total: bool) -> String {
     if m.modules.is_empty() {
-        return if has_total { "模块信息不可用".to_string() } else { "—".to_string() };
+        return if has_total {
+            "模块信息不可用".to_string()
+        } else {
+            "—".to_string()
+        };
     }
     let bytes0 = m.modules[0].bytes;
     if m.modules.iter().all(|x| x.bytes == bytes0) {
@@ -969,18 +1431,40 @@ fn memory_layout(m: &MemoryInfo, has_total: bool) -> String {
     }
 }
 
-unsafe fn draw_storage(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: f32, delay: f32) {
+unsafe fn draw_storage(
+    c: &Canvas,
+    t: &Theme,
+    s: &Snapshot,
+    r: &RECT,
+    anim: bool,
+    p: f32,
+    delay: f32,
+) {
     c.sprite(SpriteId::Card, r);
     let (disk_bytes, n_disk, n_ssd, n_hdd) = s.disk_totals();
     let n_other = n_disk.saturating_sub(n_ssd + n_hdd);
     let kicker = if n_disk == 0 {
-        if s.volume_count > 0 { "按卷统计".to_string() } else { "—".to_string() }
+        if s.volume_count > 0 {
+            "按卷统计".to_string()
+        } else {
+            "—".to_string()
+        }
     } else if s.unidentified > 0 {
         format!("{n_disk} 块 · {} 未识别", s.unidentified)
     } else {
         format!("{n_disk} 块")
     };
-    fact_head(c, t, r, "磁盘", &kicker, rgb(0x4E, 0x87, 0xAC), STORAGE_BG, STORAGE_FG, Icon::Stack);
+    fact_head(
+        c,
+        t,
+        r,
+        "磁盘",
+        &kicker,
+        rgb(0x4E, 0x87, 0xAC),
+        STORAGE_BG,
+        STORAGE_FG,
+        Icon::Stack,
+    );
     let pad = z(t, 12);
     let x = r.left + pad;
     let top = r.top + pad + z(t, 22);
@@ -999,7 +1483,15 @@ unsafe fn draw_storage(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool
     c.text_baseline(x, vbase, num, t.ink, vs, W_TITLE, false);
     let nw = c.measure(num, vs, W_TITLE).cx;
     if !unit.is_empty() {
-        c.text_baseline(x + nw + z(t, 3), vbase, unit, t.ink2, z(t, 11), W_STRONG, false);
+        c.text_baseline(
+            x + nw + z(t, 3),
+            vbase,
+            unit,
+            t.ink2,
+            z(t, 11),
+            W_STRONG,
+            false,
+        );
     }
     // 右侧叠放的小磁盘：SSD 为蓝灰，HDD 为暖灰。纯图标，不表示容量比例。
     if n_disk > 0 {
@@ -1014,13 +1506,29 @@ unsafe fn draw_storage(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool
         let mut left_hdd = n_hdd;
         for i in 0..bars {
             let (a, b) = if left_ssd > 0 {
-                left_ssd -= 1; (DRIVE_BLUE_A, DRIVE_BLUE_B)
+                left_ssd -= 1;
+                (DRIVE_BLUE_A, DRIVE_BLUE_B)
             } else if left_hdd > 0 {
-                left_hdd -= 1; (DRIVE_GREY_A, DRIVE_GREY_B)
-            } else if i == 0 { (DRIVE_BLUE_A, DRIVE_BLUE_B) } else { (DRIVE_GREY_A, DRIVE_GREY_B) };
+                left_hdd -= 1;
+                (DRIVE_GREY_A, DRIVE_GREY_B)
+            } else if i == 0 {
+                (DRIVE_BLUE_A, DRIVE_BLUE_B)
+            } else {
+                (DRIVE_GREY_A, DRIVE_GREY_B)
+            };
             c.round_rect(&rc(bx, by, bw, bh), a, a, bh / 2);
-            c.round_rect(&rc(bx + z(t, 3), by, bw - z(t, 6), bh / 2), b, b, (bh / 2).max(1));
-            c.round_rect(&rc(bx + bw - z(t, 6), by + bh / 2 - z(t, 1), z(t, 2), z(t, 2)), rgb(0xDF, 0xF3, 0xF6), rgb(0xDF, 0xF3, 0xF6), 1);
+            c.round_rect(
+                &rc(bx + z(t, 3), by, bw - z(t, 6), bh / 2),
+                b,
+                b,
+                (bh / 2).max(1),
+            );
+            c.round_rect(
+                &rc(bx + bw - z(t, 6), by + bh / 2 - z(t, 1), z(t, 2), z(t, 2)),
+                rgb(0xDF, 0xF3, 0xF6),
+                rgb(0xDF, 0xF3, 0xF6),
+                1,
+            );
             by += bh + bgap;
         }
     }
@@ -1030,11 +1538,18 @@ unsafe fn draw_storage(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool
     let fb = box_base(c, foot_y, z(t, 22), ffs, W_STRONG, false);
     let mut left_parts = Vec::new();
     let mut right_parts = Vec::new();
-    if n_ssd > 0 { left_parts.push(format!("SSD × {n_ssd}")); }
-    if n_hdd > 0 { right_parts.push(format!("HDD × {n_hdd}")); }
+    if n_ssd > 0 {
+        left_parts.push(format!("SSD × {n_ssd}"));
+    }
+    if n_hdd > 0 {
+        right_parts.push(format!("HDD × {n_hdd}"));
+    }
     if n_other > 0 {
-        if left_parts.is_empty() && right_parts.is_empty() { left_parts.push(format!("未知 × {n_other}")); }
-        else { right_parts.push(format!("未知 × {n_other}")); }
+        if left_parts.is_empty() && right_parts.is_empty() {
+            left_parts.push(format!("未知 × {n_other}"));
+        } else {
+            right_parts.push(format!("未知 × {n_other}"));
+        }
     }
     if left_parts.is_empty() && right_parts.is_empty() {
         left_parts.push("—".to_string());
@@ -1044,7 +1559,15 @@ unsafe fn draw_storage(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool
     c.text_baseline(x, fb, &left_txt, t.ink2, ffs, W_STRONG, false);
     if !right_txt.is_empty() {
         let rw = c.measure(&right_txt, ffs, W_BODY).cx;
-        c.text_baseline(r.right - pad - rw, fb, &right_txt, t.ink2, ffs, W_BODY, false);
+        c.text_baseline(
+            r.right - pad - rw,
+            fb,
+            &right_txt,
+            t.ink2,
+            ffs,
+            W_BODY,
+            false,
+        );
     }
     draw_sheen(c, t, r, anim, p, delay, SHEEN_BLUE, 34);
 }
@@ -1052,14 +1575,21 @@ unsafe fn draw_storage(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool
 fn cpu_manufacturer_short(cpu: &CpuInfo) -> String {
     let m = cpu.manufacturer.clone().unwrap_or_default();
     let l = m.to_ascii_lowercase();
-    if l.contains("advanced micro devices") || l.contains("amd") { "AMD".to_string() }
-    else if l.contains("intel") { "Intel".to_string() }
-    else if m.is_empty() { "—".to_string() }
-    else { m.split_whitespace().next().unwrap_or("—").to_string() }
+    if l.contains("advanced micro devices") || l.contains("amd") {
+        "AMD".to_string()
+    } else if l.contains("intel") {
+        "Intel".to_string()
+    } else if m.is_empty() {
+        "—".to_string()
+    } else {
+        m.split_whitespace().next().unwrap_or("—").to_string()
+    }
 }
 
 fn cpu_short(cpu: &CpuInfo) -> String {
-    let Some(raw) = cpu.brand.as_ref() else { return "—".to_string() };
+    let Some(raw) = cpu.brand.as_ref() else {
+        return "—".to_string();
+    };
     let mut s = raw.trim().to_string();
     // 去掉厂商前缀；SMBIOS 的 Processor Version 常见写法是
     // "AMD Ryzen 7 3700X 8-Core Processor" 或
@@ -1083,10 +1613,16 @@ fn cpu_short(cpu: &CpuInfo) -> String {
                 break;
             }
         }
-        if !hit { break; }
+        if !hit {
+            break;
+        }
     }
-    for junk in ["(r)", "(tm)"] { s = s.replace(junk, "").replace(&junk.to_uppercase(), ""); }
-    if let Some(i) = s.find(" @ ") { s.truncate(i); }
+    for junk in ["(r)", "(tm)"] {
+        s = s.replace(junk, "").replace(&junk.to_uppercase(), "");
+    }
+    if let Some(i) = s.find(" @ ") {
+        s.truncate(i);
+    }
     for tail in [" CPU", " Processor"] {
         if s.to_ascii_lowercase().ends_with(&tail.to_ascii_lowercase()) {
             s.truncate(s.len() - tail.len());
@@ -1095,10 +1631,17 @@ fn cpu_short(cpu: &CpuInfo) -> String {
     }
     for c in [2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64] {
         let needle = format!(" {c}-Core");
-        if let Some(i) = s.find(&needle) { s.truncate(i); break; }
+        if let Some(i) = s.find(&needle) {
+            s.truncate(i);
+            break;
+        }
     }
     let s = s.trim().to_string();
-    if s.is_empty() { "—".to_string() } else { s }
+    if s.is_empty() {
+        "—".to_string()
+    } else {
+        s
+    }
 }
 
 /// CPU 卡右下角的频率文案。只显示 Windows 报告的默频（`~MHz` / WMI MaxClockSpeed 同源），
@@ -1126,18 +1669,31 @@ fn cpu_core_text(cpu: &CpuInfo) -> String {
 
 fn vendor_short(v: &str) -> String {
     let l = v.to_ascii_lowercase();
-    if l.contains("american megatrends") || l.contains("ami") { "AMI".to_string() }
-    else if l.contains("insyde") { "Insyde".to_string() }
-    else if l.contains("phoenix") { "Phoenix".to_string() }
-    else if l.contains("lenovo") { "Lenovo".to_string() }
-    else if l.contains("dell") { "Dell".to_string() }
-    else if l.contains("hp") || l.contains("hewlett") { "HP".to_string() }
-    else if l.contains("apple") { "Apple".to_string() }
-    else if l.contains("vmware") { "VMware".to_string() }
-    else if l.contains("microsoft") { "Microsoft".to_string() }
-    else if l.contains("oracle") { "Oracle".to_string() }
-    else if l.contains("qemu") || l.contains("red hat") { "QEMU".to_string() }
-    else { v.chars().take(12).collect::<String>() }
+    if l.contains("american megatrends") || l.contains("ami") {
+        "AMI".to_string()
+    } else if l.contains("insyde") {
+        "Insyde".to_string()
+    } else if l.contains("phoenix") {
+        "Phoenix".to_string()
+    } else if l.contains("lenovo") {
+        "Lenovo".to_string()
+    } else if l.contains("dell") {
+        "Dell".to_string()
+    } else if l.contains("hp") || l.contains("hewlett") {
+        "HP".to_string()
+    } else if l.contains("apple") {
+        "Apple".to_string()
+    } else if l.contains("vmware") {
+        "VMware".to_string()
+    } else if l.contains("microsoft") {
+        "Microsoft".to_string()
+    } else if l.contains("oracle") {
+        "Oracle".to_string()
+    } else if l.contains("qemu") || l.contains("red hat") {
+        "QEMU".to_string()
+    } else {
+        v.chars().take(12).collect::<String>()
+    }
 }
 
 // ---------- 磁盘与分区 ----------
@@ -1192,10 +1748,15 @@ fn disk_views(s: &Snapshot) -> Vec<DiskView> {
             PartStyle::Unknown => "—",
         };
         let is_current = Some(d.index) == current_disk;
-        let badge = if d.layout_failed { ("布局未知", 0) }
-            else if is_current { ("当前系统盘", 1) }
-            else if d.parts.is_empty() { ("空盘", 0) }
-            else { ("数据盘", 0) };
+        let badge = if d.layout_failed {
+            ("布局未知", 0)
+        } else if is_current {
+            ("当前系统盘", 1)
+        } else if d.parts.is_empty() {
+            ("空盘", 0)
+        } else {
+            ("数据盘", 0)
+        };
         let mut segs = Vec::new();
         let mut rows = Vec::new();
         for (i, p) in d.parts.iter().enumerate() {
@@ -1206,12 +1767,19 @@ fn disk_views(s: &Snapshot) -> Vec<DiskView> {
             let tag = p.label.clone().unwrap_or_default();
             let data_like = matches!(p.kind, PartKind::System | PartKind::Data);
             let low = data_like && p.free.map(|f| f < 20 * (1 << 30)).unwrap_or(false);
-            let status = if p.current { "当前系统".to_string() }
-                else if p.locked { "已锁定".to_string() }
-                else if low { "空间紧张".to_string() }
-                else if p.kind == PartKind::Recovery { "WinRE".to_string() }
-                else if p.kind == PartKind::Esp { "引导分区".to_string() }
-                else { String::new() };
+            let status = if p.current {
+                "当前系统".to_string()
+            } else if p.locked {
+                "已锁定".to_string()
+            } else if low {
+                "空间紧张".to_string()
+            } else if p.kind == PartKind::Recovery {
+                "WinRE".to_string()
+            } else if p.kind == PartKind::Esp {
+                "引导分区".to_string()
+            } else {
+                String::new()
+            };
             let (bl, bl_kind) = match p.bitlocker {
                 Some(true) => ("已加密".to_string(), 2),
                 Some(false) => ("未加密".to_string(), 1),
@@ -1280,7 +1848,9 @@ fn disk_views(s: &Snapshot) -> Vec<DiskView> {
             Some("可能为动态磁盘或存储池".to_string())
         } else if d.parts.is_empty() {
             Some("不划分区 · 需先分区请用 Windows 官方安装器".to_string())
-        } else { None };
+        } else {
+            None
+        };
         out.push(DiskView {
             index: d.index,
             model: d.model.clone().unwrap_or_else(|| "—".to_string()),
@@ -1314,14 +1884,22 @@ fn fit_gap(n: usize, total_w: i32, gap: i32) -> i32 {
 
 fn alloc_widths(segs: &[SegView], total_w: i32, gap: i32, min_w: i32) -> Vec<i32> {
     let n = segs.len();
-    if n == 0 { return Vec::new(); }
-    if total_w <= 0 { return vec![0; n]; }
-    if n == 1 { return vec![total_w.max(0)]; }
+    if n == 0 {
+        return Vec::new();
+    }
+    if total_w <= 0 {
+        return vec![0; n];
+    }
+    if n == 1 {
+        return vec![total_w.max(0)];
+    }
     let n_i = i32::try_from(n).unwrap_or(i32::MAX);
     // 先在整数域算可用宽度，避免 gap*(n-1) 溢出。gap 已由 fit_gap 保证放得下。
     let gap = fit_gap(n, total_w, gap);
     let usable = (total_w as i64 - gap as i64 * (n_i as i64 - 1)).clamp(0, total_w as i64) as i32;
-    if usable <= 0 { return vec![0; n]; }
+    if usable <= 0 {
+        return vec![0; n];
+    }
     // 像素比段数还少：给占比最大的 usable 个分段各 1px，其余 0（宽/间隙总和仍 = total_w 内）。
     if (usable as usize) < n {
         let mut widths = vec![0i32; n];
@@ -1352,14 +1930,18 @@ fn alloc_widths(segs: &[SegView], total_w: i32, gap: i32, min_w: i32) -> Vec<i32
     if flex_sum == 0 {
         // 全是极小段：把可用宽度平均分给最后一段
         let rest = (usable - fixed).max(0);
-        if let Some(last) = widths.last_mut() { *last += rest; }
+        if let Some(last) = widths.last_mut() {
+            *last += rest;
+        }
         return widths;
     }
     let rem = (usable - fixed).max(0) as u128;
     let mut used = 0i32;
     let mut last_flex = None;
     for (i, s) in segs.iter().enumerate() {
-        if flags[i] { continue; }
+        if flags[i] {
+            continue;
+        }
         let w = (rem * s.raw as u128 / flex_sum) as i32;
         widths[i] = w;
         used += w;
@@ -1371,7 +1953,14 @@ fn alloc_widths(segs: &[SegView], total_w: i32, gap: i32, min_w: i32) -> Vec<i32
     widths
 }
 
-fn role_badge(c: &Canvas, t: &Theme, right_x: i32, center_y: i32, label: &str, current: bool) -> i32 {
+fn role_badge(
+    c: &Canvas,
+    t: &Theme,
+    right_x: i32,
+    center_y: i32,
+    label: &str,
+    current: bool,
+) -> i32 {
     let fs = z(t, 12);
     let th = c.measure(label, fs, W_STRONG).cy;
     let h = z(t, 25);
@@ -1379,11 +1968,29 @@ fn role_badge(c: &Canvas, t: &Theme, right_x: i32, center_y: i32, label: &str, c
     let w = c.measure(label, fs, W_STRONG).cx + dot_gap + z(t, 19);
     let x = right_x - w;
     let y = center_y - h / 2;
-    let (bg, border, fg) = if current { (t.warn_soft, OK_LINE, t.warn) } else { (t.bg, t.line, t.ink2) };
-    c.round_rect(&rc(x, y, w, h), bg, if current { rgb(0xF0, 0xD8, 0xA7) } else { border }, z(t, 6));
+    let (bg, border, fg) = if current {
+        (t.warn_soft, OK_LINE, t.warn)
+    } else {
+        (t.bg, t.line, t.ink2)
+    };
+    c.round_rect(
+        &rc(x, y, w, h),
+        bg,
+        if current {
+            rgb(0xF0, 0xD8, 0xA7)
+        } else {
+            border
+        },
+        z(t, 6),
+    );
     let mut tx = x + z(t, 9);
     if current {
-        c.round_rect(&rc(tx, y + h / 2 - z(t, 2), z(t, 6), z(t, 6)), rgb(0xD6, 0x93, 0x2C), rgb(0xD6, 0x93, 0x2C), z(t, 3));
+        c.round_rect(
+            &rc(tx, y + h / 2 - z(t, 2), z(t, 6), z(t, 6)),
+            rgb(0xD6, 0x93, 0x2C),
+            rgb(0xD6, 0x93, 0x2C),
+            z(t, 3),
+        );
         tx += z(t, 11);
     }
     let base = box_base(c, y, h, fs, W_STRONG, false);
@@ -1392,29 +1999,68 @@ fn role_badge(c: &Canvas, t: &Theme, right_x: i32, center_y: i32, label: &str, c
     w
 }
 
-fn fill_chip(c: &Canvas, t: &Theme, x: i32, y: i32, h: i32, label: &str, fs: i32, fg: u32, bg: u32, border: u32, mono: bool) -> i32 {
-    let tw = if mono { c.measure_mono(label, fs, W_STRONG).cx } else { c.measure(label, fs, W_STRONG).cx };
+fn fill_chip(
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    h: i32,
+    label: &str,
+    fs: i32,
+    fg: u32,
+    bg: u32,
+    border: u32,
+    mono: bool,
+) -> i32 {
+    let tw = if mono {
+        c.measure_mono(label, fs, W_STRONG).cx
+    } else {
+        c.measure(label, fs, W_STRONG).cx
+    };
     let w = tw + z(t, 14);
     c.round_rect(&rc(x, y, w, h), bg, border, z(t, 4));
     let base = box_base(c, y, h, fs, W_STRONG, false);
-    if mono { c.text_baseline(x + z(t, 7), base, label, fg, fs, W_STRONG, true); }
-    else { c.text_baseline(x + z(t, 7), base, label, fg, fs, W_STRONG, false); }
+    if mono {
+        c.text_baseline(x + z(t, 7), base, label, fg, fs, W_STRONG, true);
+    } else {
+        c.text_baseline(x + z(t, 7), base, label, fg, fs, W_STRONG, false);
+    }
     w
 }
 
-fn draw_lock_chip(c: &Canvas, t: &Theme, x: i32, y: i32, h: i32, label: &str, kind: u8) -> (i32, bool) {
+fn draw_lock_chip(
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    h: i32,
+    label: &str,
+    kind: u8,
+) -> (i32, bool) {
     let fs = z(t, 12);
     if kind == 0 {
         return (0, false);
     }
-    let (fg, bg, line, ic) = if kind == 2 { (t.warn, t.warn_soft, rgb(0xF0, 0xD8, 0xA7), Icon::LockClosed) } else { (t.ok, t.ok_soft, OK_LINE, Icon::LockOpen) };
+    let (fg, bg, line, ic) = if kind == 2 {
+        (t.warn, t.warn_soft, rgb(0xF0, 0xD8, 0xA7), Icon::LockClosed)
+    } else {
+        (t.ok, t.ok_soft, OK_LINE, Icon::LockOpen)
+    };
     let text_w = c.measure(label, fs, W_STRONG).cx;
     let ic_w = z(t, 13);
     let w = z(t, 8) + ic_w + z(t, 4) + text_w + z(t, 8);
     c.round_rect(&rc(x, y, w, h), bg, line, z(t, 4));
     icon(c, ic, x + z(t, 8), y + (h - ic_w) / 2, ic_w, fg);
     let base = box_base(c, y, h, fs, W_STRONG, false);
-    c.text_baseline(x + z(t, 8) + ic_w + z(t, 4), base, label, fg, fs, W_STRONG, false);
+    c.text_baseline(
+        x + z(t, 8) + ic_w + z(t, 4),
+        base,
+        label,
+        fg,
+        fs,
+        W_STRONG,
+        false,
+    );
     (w, true)
 }
 
@@ -1434,7 +2080,12 @@ unsafe fn draw_bar(
 ) {
     let h = z(t, 13);
     let gap = fit_gap(d.segs.len(), w, z(t, 2));
-    c.round_rect(&rc(x, y, w, h), rgb(0xED, 0xF1, 0xF3), rgb(0xED, 0xF1, 0xF3), h / 2);
+    c.round_rect(
+        &rc(x, y, w, h),
+        rgb(0xED, 0xF1, 0xF3),
+        rgb(0xED, 0xF1, 0xF3),
+        h / 2,
+    );
     if d.segs.is_empty() {
         return;
     }
@@ -1452,19 +2103,41 @@ unsafe fn draw_bar(
         let q = if anim {
             let delay = 0.08 + i as f32 * 0.065;
             ease((p - delay) / 0.46)
-        } else { 1.0 };
+        } else {
+            1.0
+        };
         let aw = ((fw as f32) * q).round() as i32;
         if aw > 0 {
             let ah = if active { h + z(t, 3) } else { h };
             let ay = y - (ah - h) / 2;
-            let top = brighten(s.color, if selected { 1.20 } else if hovered { 1.18 } else { 1.13 });
-            c.round_rect_gradient(&rc(sx, ay, aw.max(1), ah), z(t, 4), top, s.color, (0.0, 0.0), (0.0, 1.0));
+            let top = brighten(
+                s.color,
+                if selected {
+                    1.20
+                } else if hovered {
+                    1.18
+                } else {
+                    1.13
+                },
+            );
+            c.round_rect_gradient(
+                &rc(sx, ay, aw.max(1), ah),
+                z(t, 4),
+                top,
+                s.color,
+                (0.0, 0.0),
+                (0.0, 1.0),
+            );
             if selected {
                 c.round_stroke(&rc(sx, ay, aw.max(1), ah), t.accent, z(t, 4), z(t, 2));
             }
         }
         if fw > 0 {
-            let tip_rc = if active { rc(sx, y - z(t, 2), fw, h + z(t, 3)) } else { full_rc };
+            let tip_rc = if active {
+                rc(sx, y - z(t, 2), fw, h + z(t, 3))
+            } else {
+                full_rc
+            };
             app.hw_hits.push(HwHit {
                 part: s.part,
                 rc: tip_rc,
@@ -1479,11 +2152,21 @@ unsafe fn draw_bar(
     }
 }
 
-fn draw_disk_head(c: &Canvas, t: &Theme, d: &DiskView, x: i32, top: i32, right: i32, head_h: i32) -> i32 {
+fn draw_disk_head(
+    c: &Canvas,
+    t: &Theme,
+    d: &DiskView,
+    x: i32,
+    top: i32,
+    right: i32,
+    head_h: i32,
+) -> i32 {
     let iconbox = z(t, 34);
     let (bg, border, fg) = if d.is_current {
         (WARM_ICON_BG, WARM_ICON_LINE, WARM_ICON_FG)
-    } else { (STORAGE_BG, STORAGE_BG, STORAGE_FG) };
+    } else {
+        (STORAGE_BG, STORAGE_BG, STORAGE_FG)
+    };
     c.round_rect(&rc(x, top, iconbox, iconbox), bg, border, z(t, 9));
     icon(c, Icon::Drive, x + z(t, 8), top + z(t, 7), z(t, 18), fg);
     let tx = x + iconbox + z(t, 10);
@@ -1500,7 +2183,9 @@ fn draw_disk_head(c: &Canvas, t: &Theme, d: &DiskView, x: i32, top: i32, right: 
     let role_label = d.badge.0;
     let _ = role_badge(c, t, right, top + head_h / 2, role_label, d.is_current);
     // 第二行：型号 · 容量 · 分区表；右侧留出角色胶囊位置
-    let role_w = c.measure(role_label, z(t, 12), W_STRONG).cx + z(t, 19) + if d.is_current { z(t, 12) } else { 0 };
+    let role_w = c.measure(role_label, z(t, 12), W_STRONG).cx
+        + z(t, 19)
+        + if d.is_current { z(t, 12) } else { 0 };
     let avail_right = right - role_w - z(t, 11);
     let spec_y = start + th - z(t, 2);
     let rest = format!(" · {} · {}", d.capacity, d.style);
@@ -1509,8 +2194,24 @@ fn draw_disk_head(c: &Canvas, t: &Theme, d: &DiskView, x: i32, top: i32, right: 
     let model_w = c.measure_mono(&d.model, sfs, W_BODY).cx.min(model_max);
     // 型号与后面的容量 / 分区表共用同一条基线，避免等宽型号与比例字体的分隔符上下错位。
     let spec_base = c.baseline_of(spec_y, sfs, W_BODY);
-    c.text_baseline_ellipsis(&rc(tx, spec_y, model_w, model_line_h), spec_base, &d.model, TABLE_CELL, sfs, W_BODY, true);
-    c.text_baseline(tx + model_w + z(t, 3), spec_base, &rest, t.ink2, sfs, W_BODY, false);
+    c.text_baseline_ellipsis(
+        &rc(tx, spec_y, model_w, model_line_h),
+        spec_base,
+        &d.model,
+        TABLE_CELL,
+        sfs,
+        W_BODY,
+        true,
+    );
+    c.text_baseline(
+        tx + model_w + z(t, 3),
+        spec_base,
+        &rest,
+        t.ink2,
+        sfs,
+        W_BODY,
+        false,
+    );
     head_h
 }
 
@@ -1520,23 +2221,39 @@ fn draw_legend(c: &Canvas, t: &Theme, d: &DiskView, x: i32, y: i32, w: i32) -> i
     let dot = z(t, 7);
     let mut lx = x;
     for s in &d.segs {
-        if s.name.is_empty() { continue; }
+        if s.name.is_empty() {
+            continue;
+        }
         let name_w = c.measure(&s.name, fs, W_STRONG).cx;
         let cap_w = c.measure(&s.cap, fs, W_BODY).cx;
         let fixed = dot + z(t, 5) + z(t, 4) + z(t, 14) + cap_w;
         // 卷标很长时按剩余宽度省略，不能撑出卡片；连省略号都放不下就停止追加图例。
         let room = w - (lx - x) - fixed;
         let ell_w = c.measure("…", fs, W_STRONG).cx;
-        if room < name_w.min(ell_w).max(1) { break; }
+        if room < name_w.min(ell_w).max(1) {
+            break;
+        }
         let name_room = name_w.min(room);
-        c.round_rect(&rc(lx, y + (h - dot) / 2, dot, dot), s.color, s.color, z(t, 2));
+        c.round_rect(
+            &rc(lx, y + (h - dot) / 2, dot, dot),
+            s.color,
+            s.color,
+            z(t, 2),
+        );
         lx += dot + z(t, 5);
         let base = c.baseline_of(y, fs, W_STRONG);
         if name_room == name_w {
             c.text_baseline(lx, base, &s.name, t.ink2, fs, W_STRONG, false);
         } else {
             let name_h = c.measure("汉", fs, W_STRONG).cy;
-            c.text_ellipsis(&rc(lx, y + (h - name_h) / 2, name_room, name_h), &s.name, t.ink2, fs, W_STRONG, false);
+            c.text_ellipsis(
+                &rc(lx, y + (h - name_h) / 2, name_room, name_h),
+                &s.name,
+                t.ink2,
+                fs,
+                W_STRONG,
+                false,
+            );
         }
         lx += name_room + z(t, 4);
         c.text_baseline(lx, base, &s.cap, t.ink3, fs, W_BODY, false);
@@ -1545,7 +2262,11 @@ fn draw_legend(c: &Canvas, t: &Theme, d: &DiskView, x: i32, y: i32, w: i32) -> i
     h
 }
 
-fn col_layout(t: &Theme, inner_x: i32, inner_w: i32) -> (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) {
+fn col_layout(
+    t: &Theme,
+    inner_x: i32,
+    inner_w: i32,
+) -> (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) {
     let size_col = z(t, 76);
     let free_col = z(t, 82);
     let fs_col = z(t, 84);
@@ -1558,7 +2279,9 @@ fn col_layout(t: &Theme, inner_x: i32, inner_w: i32) -> (i32, i32, i32, i32, i32
     let x_fs = x_free + free_col + gap;
     let x_bl = x_fs + fs_col + gap;
     let x_st = x_bl + bl_col + gap;
-    (inner_x, x_size, x_free, x_fs, x_bl, x_st, size_col, free_col, fs_col, bl_col, st_col)
+    (
+        inner_x, x_size, x_free, x_fs, x_bl, x_st, size_col, free_col, fs_col, bl_col, st_col,
+    )
 }
 
 unsafe fn draw_table(
@@ -1579,18 +2302,43 @@ unsafe fn draw_table(
     let inner_x = x + z(t, 12);
     let inner_w = w - z(t, 24);
     let col_gap = z(t, 16);
-    let (p_x, x_size, x_free, x_fs, x_bl, x_st, size_col, free_col, _fs_col, _bl_col, st_col) = col_layout(t, inner_x, inner_w);
+    let (p_x, x_size, x_free, x_fs, x_bl, x_st, size_col, free_col, _fs_col, _bl_col, st_col) =
+        col_layout(t, inner_x, inner_w);
     let hfs = z(t, 12);
     let hb = box_base(c, y, hdr_h, hfs, W_STRONG, false);
     c.text_baseline(p_x, hb, "分区", TABLE_HEAD, hfs, W_STRONG, false);
     let s = c.measure("容量", hfs, W_STRONG).cx;
-    c.text_baseline(x_size + size_col - s, hb, "容量", TABLE_HEAD, hfs, W_STRONG, false);
+    c.text_baseline(
+        x_size + size_col - s,
+        hb,
+        "容量",
+        TABLE_HEAD,
+        hfs,
+        W_STRONG,
+        false,
+    );
     let s = c.measure("可用", hfs, W_STRONG).cx;
-    c.text_baseline(x_free + free_col - s, hb, "可用", TABLE_HEAD, hfs, W_STRONG, false);
+    c.text_baseline(
+        x_free + free_col - s,
+        hb,
+        "可用",
+        TABLE_HEAD,
+        hfs,
+        W_STRONG,
+        false,
+    );
     c.text_baseline(x_fs, hb, "文件系统", TABLE_HEAD, hfs, W_STRONG, false);
     c.text_baseline(x_bl, hb, "BitLocker", TABLE_HEAD, hfs, W_STRONG, false);
     let s = c.measure("状态", hfs, W_STRONG).cx;
-    c.text_baseline(x_st + st_col - s, hb, "状态", TABLE_HEAD, hfs, W_STRONG, false);
+    c.text_baseline(
+        x_st + st_col - s,
+        hb,
+        "状态",
+        TABLE_HEAD,
+        hfs,
+        W_STRONG,
+        false,
+    );
     c.fill(&rc(x + 8, y + hdr_h - 1, w - 16, 1), TABLE_LINE);
 
     for (i, row) in d.rows.iter().enumerate() {
@@ -1602,16 +2350,41 @@ unsafe fn draw_table(
         let selected = pinned == Some(row.id);
         if selected {
             // 点击固定：整行浅蓝底 + 强调描边 + 更粗的蓝条，和普通悬停明显区分。
-            c.round_rect(&rc(x + z(t, 2), ry + 1, w - z(t, 4), row_h - 2), t.accent_soft, t.accent_line, z(t, 6));
-            c.round_rect(&rc(x + z(t, 4), ry + z(t, 5), z(t, 4), row_h - z(t, 10)), t.accent, t.accent, z(t, 2));
+            c.round_rect(
+                &rc(x + z(t, 2), ry + 1, w - z(t, 4), row_h - 2),
+                t.accent_soft,
+                t.accent_line,
+                z(t, 6),
+            );
+            c.round_rect(
+                &rc(x + z(t, 4), ry + z(t, 5), z(t, 4), row_h - z(t, 10)),
+                t.accent,
+                t.accent,
+                z(t, 2),
+            );
         } else if hovered {
-            c.round_rect(&rc(x + z(t, 2), ry + 1, w - z(t, 4), row_h - 2), t.card, t.card, z(t, 5));
-            c.round_rect(&rc(x + z(t, 2), ry + z(t, 5), z(t, 3), row_h - z(t, 10)), row.color, row.color, z(t, 2));
+            c.round_rect(
+                &rc(x + z(t, 2), ry + 1, w - z(t, 4), row_h - 2),
+                t.card,
+                t.card,
+                z(t, 5),
+            );
+            c.round_rect(
+                &rc(x + z(t, 2), ry + z(t, 5), z(t, 3), row_h - z(t, 10)),
+                row.color,
+                row.color,
+                z(t, 2),
+            );
         }
         let nfs = z(t, 13);
         let nb = box_base(c, ry, row_h, nfs, W_BODY, false);
         let dot = z(t, 8);
-        c.round_rect(&rc(p_x + z(t, 2), ry + (row_h - dot) / 2, dot, dot), row.color, row.color, dot / 2);
+        c.round_rect(
+            &rc(p_x + z(t, 2), ry + (row_h - dot) / 2, dot, dot),
+            row.color,
+            row.color,
+            dot / 2,
+        );
         let mut tx = p_x + z(t, 2) + dot + z(t, 6);
         // 分区名 + 卷标只能占当前列左侧的可用宽度，必须给容量列（以及选中时的
         // 「已固定」胶囊）留出空位。旧实现按实际字宽一路向右画，长卷标会压到容量列。
@@ -1619,12 +2392,18 @@ unsafe fn draw_table(
             let tag = "已固定";
             let tfs = z(t, 11);
             c.measure(tag, tfs, W_STRONG).cx + z(t, 14)
-        } else { 0 };
+        } else {
+            0
+        };
         let text_right = x_size - col_gap - if selected { pinned_pw + z(t, 6) } else { 0 };
         let avail_w = (text_right - tx).max(0);
         let name_w = c.measure(&row.name, nfs, W_STRONG).cx;
         let tag_fs = z(t, 12);
-        let tag_w = if row.tag.is_empty() { 0 } else { c.measure(&row.tag, tag_fs, W_BODY).cx };
+        let tag_w = if row.tag.is_empty() {
+            0
+        } else {
+            c.measure(&row.tag, tag_fs, W_BODY).cx
+        };
         let sep_total = z(t, 6) + 1 + z(t, 8); // 分隔线左距 + 线宽 + 右距
         if tag_w == 0 || name_w + sep_total + tag_w <= avail_w {
             // 整行放得下：保持原先的基线排版（不改变对齐与字重）。
@@ -1632,7 +2411,10 @@ unsafe fn draw_table(
             tx += name_w;
             if tag_w > 0 {
                 let sep_x = tx + z(t, 6);
-                c.fill(&rc(sep_x, ry + row_h / 2 - z(t, 5), 1, z(t, 11)), rgb(0xDC, 0xE5, 0xE8));
+                c.fill(
+                    &rc(sep_x, ry + row_h / 2 - z(t, 5), 1, z(t, 11)),
+                    rgb(0xDC, 0xE5, 0xE8),
+                );
                 c.text_baseline(sep_x + z(t, 8), nb, &row.tag, t.ink3, tag_fs, W_BODY, false);
             }
         } else {
@@ -1641,8 +2423,16 @@ unsafe fn draw_table(
             let name_h = c.measure("汉", nfs, W_STRONG).cy;
             let ell_w = c.measure("…", tag_fs, W_BODY).cx;
             let tag_enabled = tag_w > 0 && avail_w >= sep_total + ell_w + z(t, 24);
-            let tag_room = if tag_enabled { tag_w.min((avail_w / 3).max(ell_w)) } else { 0 };
-            let name_room = if tag_enabled { (avail_w - sep_total - tag_room).max(0) } else { avail_w };
+            let tag_room = if tag_enabled {
+                tag_w.min((avail_w / 3).max(ell_w))
+            } else {
+                0
+            };
+            let name_room = if tag_enabled {
+                (avail_w - sep_total - tag_room).max(0)
+            } else {
+                avail_w
+            };
             c.text_ellipsis(
                 &rc(tx, ry + (row_h - name_h) / 2, name_room, name_h),
                 &row.name,
@@ -1653,7 +2443,10 @@ unsafe fn draw_table(
             );
             if tag_enabled {
                 let sep_x = tx + name_room + z(t, 6);
-                c.fill(&rc(sep_x, ry + row_h / 2 - z(t, 5), 1, z(t, 11)), rgb(0xDC, 0xE5, 0xE8));
+                c.fill(
+                    &rc(sep_x, ry + row_h / 2 - z(t, 5), 1, z(t, 11)),
+                    rgb(0xDC, 0xE5, 0xE8),
+                );
                 let tag_h = c.measure("汉", tag_fs, W_BODY).cy;
                 let tag_room = (avail_w - name_room - sep_total).max(0);
                 c.text_ellipsis(
@@ -1674,21 +2467,59 @@ unsafe fn draw_table(
             let pr = rc(x_size - col_gap - pw, ry + (row_h - ph) / 2, pw, ph);
             c.round_rect(&pr, t.accent, t.accent, z(t, 6));
             let pb = box_base(c, pr.top, ph, tfs, W_STRONG, false);
-            c.text_baseline(pr.left + z(t, 7), pb, tag, t.accent_ink, tfs, W_STRONG, false);
+            c.text_baseline(
+                pr.left + z(t, 7),
+                pb,
+                tag,
+                t.accent_ink,
+                tfs,
+                W_STRONG,
+                false,
+            );
         }
         let nfs2 = z(t, 12);
         let mini_b = box_base(c, ry, row_h, nfs2, W_BODY, false);
         let sw = c.measure_mono(&row.size, nfs2, W_STRONG).cx;
-        c.text_baseline(x_size + size_col - sw, mini_b, &row.size, table_size_color(row), nfs2, W_STRONG, true);
-        let fw = c.measure_mono(&row.free, nfs2, if row.low { W_STRONG } else { W_BODY }).cx;
-        c.text_baseline(x_free + free_col - fw, mini_b, &row.free, if row.low { t.warn } else { t.ink2 }, nfs2, if row.low { W_STRONG } else { W_BODY }, true);
+        c.text_baseline(
+            x_size + size_col - sw,
+            mini_b,
+            &row.size,
+            table_size_color(row),
+            nfs2,
+            W_STRONG,
+            true,
+        );
+        let fw = c
+            .measure_mono(&row.free, nfs2, if row.low { W_STRONG } else { W_BODY })
+            .cx;
+        c.text_baseline(
+            x_free + free_col - fw,
+            mini_b,
+            &row.free,
+            if row.low { t.warn } else { t.ink2 },
+            nfs2,
+            if row.low { W_STRONG } else { W_BODY },
+            true,
+        );
         // 文件系统 chip
         let chip_h = z(t, 23);
         let chip_y = ry + (row_h - chip_h) / 2;
         if row.fs == "—" {
             c.text_baseline(x_fs, mini_b, "—", TABLE_HEAD, nfs2, W_BODY, false);
         } else {
-            fill_chip(c, t, x_fs, chip_y, chip_h, &row.fs, z(t, 12), FS_TXT, FS_BG, FS_LINE, true);
+            fill_chip(
+                c,
+                t,
+                x_fs,
+                chip_y,
+                chip_h,
+                &row.fs,
+                z(t, 12),
+                FS_TXT,
+                FS_BG,
+                FS_LINE,
+                true,
+            );
         }
         // BitLocker chip
         if row.bl_kind == 0 {
@@ -1698,10 +2529,23 @@ unsafe fn draw_table(
         }
         // 状态
         if !row.status.is_empty() {
-            let (sc, swt) = if row.status == "当前系统" { (t.accent, W_STRONG) }
-                else if row.warn { (t.warn, W_STRONG) } else { (t.ink3, W_BODY) };
+            let (sc, swt) = if row.status == "当前系统" {
+                (t.accent, W_STRONG)
+            } else if row.warn {
+                (t.warn, W_STRONG)
+            } else {
+                (t.ink3, W_BODY)
+            };
             let stw = c.measure(&row.status, z(t, 12), swt).cx;
-            c.text_baseline(x_st + st_col - stw, mini_b, &row.status, sc, z(t, 12), swt, false);
+            c.text_baseline(
+                x_st + st_col - stw,
+                mini_b,
+                &row.status,
+                sc,
+                z(t, 12),
+                swt,
+                false,
+            );
         }
         app.hw_hits.push(HwHit {
             part: row.id,
@@ -1718,7 +2562,11 @@ unsafe fn draw_table(
 }
 
 fn table_size_color(row: &PartView) -> u32 {
-    if row.low { rgb(0x99, 0x61, 0x0C) } else { rgb(0x1F, 0x35, 0x49) }
+    if row.low {
+        rgb(0x99, 0x61, 0x0C)
+    } else {
+        rgb(0x1F, 0x35, 0x49)
+    }
 }
 
 unsafe fn draw_disk_card(
@@ -1748,14 +2596,28 @@ unsafe fn draw_disk_card(
         let card_h = pad_top + head_h + z(t, 12) + note_h + pad_bottom;
         let r = rc(0, y0, w, card_h);
         c.sprite(SpriteId::Card, &r);
-        if d.is_current { c.round_stroke(&r, SYSTEM_BORDER, t.radius_lg, 1); }
+        if d.is_current {
+            c.round_stroke(&r, SYSTEM_BORDER, t.radius_lg, 1);
+        }
         draw_disk_head(c, t, d, pad_x, y0 + pad_top, w - pad_x, head_h);
         let note = d.note.clone().unwrap_or_else(|| "—".to_string());
         let nx = pad_x;
         let ny = y0 + pad_top + head_h + z(t, 12);
-        c.round_rect(&rc(nx, ny, w - pad_x * 2, note_h), TABLE_BG, TABLE_LINE, t.radius_lg);
+        c.round_rect(
+            &rc(nx, ny, w - pad_x * 2, note_h),
+            TABLE_BG,
+            TABLE_LINE,
+            t.radius_lg,
+        );
         let base = box_base(c, ny, note_h, z(t, 12), W_BODY, false);
-        c.text_ellipsis(&rc(nx + z(t, 12), ny, w - pad_x * 2 - z(t, 24), note_h), &note, t.ink2, z(t, 12), W_BODY, false);
+        c.text_ellipsis(
+            &rc(nx + z(t, 12), ny, w - pad_x * 2 - z(t, 24), note_h),
+            &note,
+            t.ink2,
+            z(t, 12),
+            W_BODY,
+            false,
+        );
         let _ = base;
         return card_h;
     }
@@ -1764,23 +2626,57 @@ unsafe fn draw_disk_card(
     let bar_y = y0 + pad_top + head_h + z(t, 12);
     let leg_y = bar_y + bar_h + leg_gap_top;
     let table_y = leg_y + leg_h + table_gap;
-    let card_h = pad_top + head_h + z(t, 12) + bar_h + leg_gap_top + leg_h + table_gap + table_h + pad_bottom;
+    let card_h = pad_top
+        + head_h
+        + z(t, 12)
+        + bar_h
+        + leg_gap_top
+        + leg_h
+        + table_gap
+        + table_h
+        + pad_bottom;
     let r = rc(0, y0, w, card_h);
     c.sprite(SpriteId::Card, &r);
     if d.is_current {
-        let inner = rc(r.left + 1, r.top + 1, r.right - r.left - 2, r.bottom - r.top - 2);
+        let inner = rc(
+            r.left + 1,
+            r.top + 1,
+            r.right - r.left - 2,
+            r.bottom - r.top - 2,
+        );
         c.round_rect_alpha(&inner, WARM_TINT, t.radius_lg - 1, 34);
         c.round_stroke(&r, SYSTEM_BORDER, t.radius_lg, 1);
     }
     draw_disk_head(c, t, d, pad_x, y0 + pad_top, w - pad_x, head_h);
-    draw_bar(app, c, t, d, pad_x, bar_y, w - pad_x * 2, anim, p, hover, pinned);
+    draw_bar(
+        app,
+        c,
+        t,
+        d,
+        pad_x,
+        bar_y,
+        w - pad_x * 2,
+        anim,
+        p,
+        hover,
+        pinned,
+    );
     draw_legend(c, t, d, pad_x, leg_y, w - pad_x * 2);
     draw_table(app, c, t, d, pad_x, table_y, w - pad_x * 2, hover, pinned);
     draw_sheen(c, t, &r, anim, p, 0.06, SHEEN_BLUE, 28);
     card_h
 }
 
-unsafe fn draw_removable(app: &mut AppState, c: &Canvas, t: &Theme, s: &Snapshot, y0: i32, w: i32, anim: bool, p: f32) -> i32 {
+unsafe fn draw_removable(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    s: &Snapshot,
+    y0: i32,
+    w: i32,
+    anim: bool,
+    p: f32,
+) -> i32 {
     let mut y = y0;
     for d in s.disks.iter().filter(|d| d.removable) {
         let pad = z(t, 14);
@@ -1788,8 +2684,20 @@ unsafe fn draw_removable(app: &mut AppState, c: &Canvas, t: &Theme, s: &Snapshot
         let r = rc(0, y, w, h);
         c.sprite(SpriteId::Card, &r);
         let iconbox = z(t, 32);
-        c.round_rect(&rc(pad, y + (h - iconbox) / 2, iconbox, iconbox), STORAGE_BG, STORAGE_BG, z(t, 7));
-        icon(c, Icon::Drive, pad + z(t, 7), y + (h - iconbox) / 2 + z(t, 6), z(t, 17), STORAGE_FG);
+        c.round_rect(
+            &rc(pad, y + (h - iconbox) / 2, iconbox, iconbox),
+            STORAGE_BG,
+            STORAGE_BG,
+            z(t, 7),
+        );
+        icon(
+            c,
+            Icon::Drive,
+            pad + z(t, 7),
+            y + (h - iconbox) / 2 + z(t, 6),
+            z(t, 17),
+            STORAGE_FG,
+        );
         let tx = pad + iconbox + z(t, 10);
         let name = match d.parts.iter().find_map(|q| q.letter) {
             Some(l) => format!("U 盘 {l}:"),
@@ -1810,7 +2718,19 @@ unsafe fn draw_removable(app: &mut AppState, c: &Canvas, t: &Theme, s: &Snapshot
             let ftxt = format!("可用 {}", cap_text(free));
             let fw = c.measure(&ftxt, mfs, W_STRONG).cx;
             let fb = c.baseline_of(y + z(t, 16), mfs, W_STRONG);
-            c.text_baseline(w - pad - bw - z(t, 10) - fw, fb, &ftxt, if free < 20 * (1 << 30) { t.warn } else { t.ink2 }, mfs, W_STRONG, false);
+            c.text_baseline(
+                w - pad - bw - z(t, 10) - fw,
+                fb,
+                &ftxt,
+                if free < 20 * (1 << 30) {
+                    t.warn
+                } else {
+                    t.ink2
+                },
+                mfs,
+                W_STRONG,
+                false,
+            );
         }
         draw_sheen(c, t, &r, anim, p, 0.08, SHEEN_BLUE, 28);
         y += h + z(t, 12);
@@ -1820,15 +2740,38 @@ unsafe fn draw_removable(app: &mut AppState, c: &Canvas, t: &Theme, s: &Snapshot
 }
 
 unsafe fn draw_empty(c: &Canvas, t: &Theme, w: i32, y0: i32, denied: bool) -> i32 {
-    let title = if denied { "无法读取磁盘与分区" } else { "未枚举到物理磁盘" };
-    let hint = if denied { "请以管理员身份重新运行本程序，才能读取磁盘与分区" } else { "可能为虚拟环境，或存储驱动 / 该盘不可用" };
+    let title = if denied {
+        "无法读取磁盘与分区"
+    } else {
+        "未枚举到物理磁盘"
+    };
+    let hint = if denied {
+        "请以管理员身份重新运行本程序，才能读取磁盘与分区"
+    } else {
+        "可能为虚拟环境，或存储驱动 / 该盘不可用"
+    };
     let pad = z(t, 16);
     let h = z(t, 80);
     let r = rc(0, y0, w, h);
     c.sprite(SpriteId::Card, &r);
     let tfs = z(t, 15);
-    c.text_baseline(pad, c.baseline_of(y0 + z(t, 17), tfs, W_STRONG), title, t.ink, tfs, W_STRONG, false);
-    c.text_ellipsis(&rc(pad, y0 + z(t, 43), w - pad * 2, z(t, 19)), hint, t.ink3, z(t, 12), W_BODY, false);
+    c.text_baseline(
+        pad,
+        c.baseline_of(y0 + z(t, 17), tfs, W_STRONG),
+        title,
+        t.ink,
+        tfs,
+        W_STRONG,
+        false,
+    );
+    c.text_ellipsis(
+        &rc(pad, y0 + z(t, 43), w - pad * 2, z(t, 19)),
+        hint,
+        t.ink3,
+        z(t, 12),
+        W_BODY,
+        false,
+    );
     h + z(t, 14)
 }
 
@@ -1850,15 +2793,27 @@ fn draw_section_head(c: &Canvas, t: &Theme, w: i32, y: i32, disks: usize, parts:
     c.text_baseline(cx + z(t, 8), cb, &count, t.ink2, cfs, W_STRONG, false);
     // 右侧四色图例
     let legend_fs = z(t, 11);
-    let items = [("系统", sem::SYS), ("数据", sem::DATA), ("恢复", sem::REC), ("引导", sem::ESP)];
+    let items = [
+        ("系统", sem::SYS),
+        ("数据", sem::DATA),
+        ("恢复", sem::REC),
+        ("引导", sem::ESP),
+    ];
     let dot = z(t, 7);
     let gap = z(t, 14);
     let mut total = 0;
-    for (name, _) in items { total += dot + z(t, 5) + c.measure(name, legend_fs, W_BODY).cx + gap; }
+    for (name, _) in items {
+        total += dot + z(t, 5) + c.measure(name, legend_fs, W_BODY).cx + gap;
+    }
     let mut lx = w - total + gap;
     let lb = box_base(c, y, h, legend_fs, W_BODY, false);
     for (name, color) in items {
-        c.round_rect(&rc(lx, y + h / 2 - dot / 2, dot, dot), color, color, dot / 2);
+        c.round_rect(
+            &rc(lx, y + h / 2 - dot / 2, dot, dot),
+            color,
+            color,
+            dot / 2,
+        );
         lx += dot + z(t, 5);
         c.text_baseline(lx, lb, name, t.ink3, legend_fs, W_BODY, false);
         lx += c.measure(name, legend_fs, W_BODY).cx + gap;
@@ -1869,22 +2824,103 @@ fn draw_section_head(c: &Canvas, t: &Theme, w: i32, y: i32, disks: usize, parts:
 unsafe fn draw_skeleton(c: &Canvas, t: &Theme, w: i32, y0: i32) -> i32 {
     let (hero, cpu, fw, mem, disk) = bento_rects(t, w, y0);
     c.sprite(SpriteId::CardDark, &hero);
-    let inner = rc(hero.left + 1, hero.top + 1, hero.right - hero.left - 2, hero.bottom - hero.top - 2);
-    c.round_rect_gradient(&inner, t.radius_lg - 1, HERO_TOP, HERO_BOTTOM, (0.0, 0.0), (1.0, 1.0));
+    let inner = rc(
+        hero.left + 1,
+        hero.top + 1,
+        hero.right - hero.left - 2,
+        hero.bottom - hero.top - 2,
+    );
+    c.round_rect_gradient(
+        &inner,
+        t.radius_lg - 1,
+        HERO_TOP,
+        HERO_BOTTOM,
+        (0.0, 0.0),
+        (1.0, 1.0),
+    );
     let ph = |c: &Canvas, x: i32, y: i32, pw: i32, phgt: i32, col: u32, rad: i32| {
         c.round_rect(&rc(x, y, pw, phgt), col, col, rad);
     };
     let dline = rgb(0x27, 0x45, 0x5C);
-    ph(c, hero.left + z(t, 13), hero.top + z(t, 16), z(t, 52), z(t, 9), dline, z(t, 3));
-    ph(c, hero.left + z(t, 13), hero.top + z(t, 46), z(t, 112), z(t, 16), rgb(0x3A, 0x57, 0x6E), z(t, 4));
-    ph(c, hero.left + z(t, 13), hero.top + z(t, 68), z(t, 96), z(t, 13), rgb(0x3A, 0x57, 0x6E), z(t, 4));
-    ph(c, hero.left + z(t, 13), hero.top + z(t, 92), z(t, 64), z(t, 13), dline, z(t, 4));
-    for (r, col) in [(cpu, CPU_BG), (fw, FW_BG), (mem, MEM_BG), (disk, STORAGE_BG)] {
+    ph(
+        c,
+        hero.left + z(t, 13),
+        hero.top + z(t, 16),
+        z(t, 52),
+        z(t, 9),
+        dline,
+        z(t, 3),
+    );
+    ph(
+        c,
+        hero.left + z(t, 13),
+        hero.top + z(t, 46),
+        z(t, 112),
+        z(t, 16),
+        rgb(0x3A, 0x57, 0x6E),
+        z(t, 4),
+    );
+    ph(
+        c,
+        hero.left + z(t, 13),
+        hero.top + z(t, 68),
+        z(t, 96),
+        z(t, 13),
+        rgb(0x3A, 0x57, 0x6E),
+        z(t, 4),
+    );
+    ph(
+        c,
+        hero.left + z(t, 13),
+        hero.top + z(t, 92),
+        z(t, 64),
+        z(t, 13),
+        dline,
+        z(t, 4),
+    );
+    for (r, col) in [
+        (cpu, CPU_BG),
+        (fw, FW_BG),
+        (mem, MEM_BG),
+        (disk, STORAGE_BG),
+    ] {
         c.sprite(SpriteId::Card, &r);
-        ph(c, r.left + z(t, 11), r.top + z(t, 11), z(t, 20), z(t, 20), col, z(t, 6));
-        ph(c, r.left + z(t, 38), r.top + z(t, 12), z(t, 44), z(t, 8), t.line, z(t, 3));
-        ph(c, r.left + z(t, 11), r.top + z(t, 40), z(t, 110), z(t, 14), t.line, z(t, 4));
-        ph(c, r.left + z(t, 11), r.top + z(t, 70), z(t, 72), z(t, 10), rgb(0xF0, 0xF2, 0xF3), z(t, 3));
+        ph(
+            c,
+            r.left + z(t, 11),
+            r.top + z(t, 11),
+            z(t, 20),
+            z(t, 20),
+            col,
+            z(t, 6),
+        );
+        ph(
+            c,
+            r.left + z(t, 38),
+            r.top + z(t, 12),
+            z(t, 44),
+            z(t, 8),
+            t.line,
+            z(t, 3),
+        );
+        ph(
+            c,
+            r.left + z(t, 11),
+            r.top + z(t, 40),
+            z(t, 110),
+            z(t, 14),
+            t.line,
+            z(t, 4),
+        );
+        ph(
+            c,
+            r.left + z(t, 11),
+            r.top + z(t, 70),
+            z(t, 72),
+            z(t, 10),
+            rgb(0xF0, 0xF2, 0xF3),
+            z(t, 3),
+        );
     }
     let mut y = y0 + hero.bottom - hero.top + z(t, 12);
     let fs = z(t, 15);
@@ -1894,10 +2930,42 @@ unsafe fn draw_skeleton(c: &Canvas, t: &Theme, w: i32, y0: i32) -> i32 {
     for i in 0..2 {
         let ch = if i == 0 { z(t, 160) } else { z(t, 230) };
         c.sprite(SpriteId::Card, &rc(0, y, w, ch));
-        ph(c, z(t, 14), y + z(t, 14), z(t, 30), z(t, 30), t.line, z(t, 8));
-        ph(c, z(t, 54), y + z(t, 17), z(t, 112), z(t, 11), t.line, z(t, 3));
-        ph(c, z(t, 14), y + z(t, 58), w - z(t, 28), z(t, 11), rgb(0xF0, 0xF2, 0xF3), z(t, 5));
-        ph(c, z(t, 14), y + z(t, 86), w - z(t, 28), z(t, 24), t.line, z(t, 4));
+        ph(
+            c,
+            z(t, 14),
+            y + z(t, 14),
+            z(t, 30),
+            z(t, 30),
+            t.line,
+            z(t, 8),
+        );
+        ph(
+            c,
+            z(t, 54),
+            y + z(t, 17),
+            z(t, 112),
+            z(t, 11),
+            t.line,
+            z(t, 3),
+        );
+        ph(
+            c,
+            z(t, 14),
+            y + z(t, 58),
+            w - z(t, 28),
+            z(t, 11),
+            rgb(0xF0, 0xF2, 0xF3),
+            z(t, 5),
+        );
+        ph(
+            c,
+            z(t, 14),
+            y + z(t, 86),
+            w - z(t, 28),
+            z(t, 24),
+            t.line,
+            z(t, 4),
+        );
         y += ch + z(t, 12);
     }
     let hint = "正在读取硬件信息…";
@@ -1910,7 +2978,18 @@ unsafe fn draw_skeleton(c: &Canvas, t: &Theme, w: i32, y0: i32) -> i32 {
 /// 浮层位置：纵向固定在分段条上方（按 `bar_top/bar_bottom`），横向以 `px` 为锚点居中。
 /// 无论鼠标移动到哪里，浮层左右都不能超出该磁盘状态条的整体范围 `[bar_left, bar_right]`；
 /// 分段条上方空间不足时翻到该条下方（仍与鼠标纵向位置无关）。
-fn tooltip_pos(px: i32, bar_left: i32, bar_right: i32, bar_top: i32, bar_bottom: i32, tw: i32, th: i32, top_edge: i32, above: i32, below: i32) -> (i32, i32) {
+fn tooltip_pos(
+    px: i32,
+    bar_left: i32,
+    bar_right: i32,
+    bar_top: i32,
+    bar_bottom: i32,
+    tw: i32,
+    th: i32,
+    top_edge: i32,
+    above: i32,
+    below: i32,
+) -> (i32, i32) {
     let max_x = (bar_right - tw).max(bar_left);
     let x = (px - tw / 2).clamp(bar_left, max_x);
     let mut y = bar_top - th - above;
@@ -1922,12 +3001,25 @@ fn tooltip_pos(px: i32, bar_left: i32, bar_right: i32, bar_top: i32, bar_bottom:
 
 /// 浮层水平锚点：悬停条形段时 = 鼠标 x；悬停明细行或点击固定时 = 分段条左缘（居中后左缘对齐）。
 fn tooltip_anchor_x(pointer_x: i32, follow_pointer: bool, seg_left: i32, tw: i32) -> i32 {
-    if follow_pointer { pointer_x } else { seg_left + tw / 2 }
+    if follow_pointer {
+        pointer_x
+    } else {
+        seg_left + tw / 2
+    }
 }
 
-unsafe fn draw_tooltip(app: &AppState, c: &Canvas, t: &Theme, _w: i32, hover: Option<u64>, pinned: Option<u64>) {
+unsafe fn draw_tooltip(
+    app: &AppState,
+    c: &Canvas,
+    t: &Theme,
+    _w: i32,
+    hover: Option<u64>,
+    pinned: Option<u64>,
+) {
     let Some(id) = pinned.or(hover) else { return };
-    let Some(h) = app.hw_hits.iter().find(|h| h.part == id) else { return };
+    let Some(h) = app.hw_hits.iter().find(|h| h.part == id) else {
+        return;
+    };
     let fs = z(t, 12);
     let title_w = c.measure(&h.title, fs, W_STRONG).cx;
     let meta_w = c.measure(&h.meta, fs, W_BODY).cx;
@@ -1937,8 +3029,13 @@ unsafe fn draw_tooltip(app: &AppState, c: &Canvas, t: &Theme, _w: i32, hover: Op
     // 普通悬停不加任何操作提示；只有真正选中固定后才显示「已固定」。
     let hint = "已固定";
     let hfs = z(t, 11);
-    let hint_w = if pinned_mode { c.measure(hint, hfs, W_STRONG).cx } else { 0 };
-    let fixed_no_text = pad * 2 + dot + z(t, 6) + z(t, 6) + if pinned_mode { z(t, 10) + hint_w } else { 0 };
+    let hint_w = if pinned_mode {
+        c.measure(hint, hfs, W_STRONG).cx
+    } else {
+        0
+    };
+    let fixed_no_text =
+        pad * 2 + dot + z(t, 6) + z(t, 6) + if pinned_mode { z(t, 10) + hint_w } else { 0 };
     let full_tw = fixed_no_text + title_w + meta_w;
     // 长卷标会拼进 tip_title：浮层最大不超过所属磁盘条宽度，标题与元信息各自省略；
     // 旧实现按全文无限加宽，tooltip 会越出卡片/视口甚至盖住相邻内容。
@@ -1968,16 +3065,53 @@ unsafe fn draw_tooltip(app: &AppState, c: &Canvas, t: &Theme, _w: i32, hover: Op
     let anchor_x = tooltip_anchor_x(px, pointer_on_bar, h.rc.left, tw);
     // 浮层与分段条贴得更近：上方 4 + 悬停段抬起的 2 逻辑 px；翻到下方时 6。
     // 横向夹紧到该磁盘状态条的左右边界，而不是整页边界。
-    let (x, y) = tooltip_pos(anchor_x, h.bar_left, h.bar_right, h.rc.top, h.rc.bottom, tw, th, z(t, 3), z(t, 4), z(t, 6));
+    let (x, y) = tooltip_pos(
+        anchor_x,
+        h.bar_left,
+        h.bar_right,
+        h.rc.top,
+        h.rc.bottom,
+        tw,
+        th,
+        z(t, 3),
+        z(t, 4),
+        z(t, 6),
+    );
     let tr = rc(x, y, tw, th);
-    c.round_rect(&tr, TIP_BG, if pinned_mode { ARC_CYAN } else { TIP_BG }, z(t, 6));
-    c.round_rect(&rc(x + pad, y + (th - dot) / 2, dot, dot), h.color, h.color, dot / 2);
+    c.round_rect(
+        &tr,
+        TIP_BG,
+        if pinned_mode { ARC_CYAN } else { TIP_BG },
+        z(t, 6),
+    );
+    c.round_rect(
+        &rc(x + pad, y + (th - dot) / 2, dot, dot),
+        h.color,
+        h.color,
+        dot / 2,
+    );
     let base = box_base(c, y, th, fs, W_STRONG, false);
     let mut tx = x + pad + dot + z(t, 6);
-    c.text_baseline_ellipsis(&rc(tx, y, title_room, th), base, &h.title, TIP_INK, fs, W_STRONG, false);
+    c.text_baseline_ellipsis(
+        &rc(tx, y, title_room, th),
+        base,
+        &h.title,
+        TIP_INK,
+        fs,
+        W_STRONG,
+        false,
+    );
     tx += title_room + z(t, 6);
     if meta_room > 0 {
-        c.text_baseline_ellipsis(&rc(tx, y, meta_room, th), base, &h.meta, TIP_META, fs, W_BODY, false);
+        c.text_baseline_ellipsis(
+            &rc(tx, y, meta_room, th),
+            base,
+            &h.meta,
+            TIP_META,
+            fs,
+            W_BODY,
+            false,
+        );
     }
     if pinned_mode {
         tx += meta_room + z(t, 10);
@@ -2009,7 +3143,9 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     let anim = app.hw_anim_t0.is_some();
     let p = if let Some(t0) = app.hw_anim_t0 {
         (t0.elapsed().as_secs_f32() * 1000.0 / SCAN_MS).clamp(0.0, 1.0)
-    } else { 1.0 };
+    } else {
+        1.0
+    };
     let orbit_deg = app
         .hw_orbit_t0
         .map(|t0| (t0.elapsed().as_secs_f32() * 18.0) % 360.0)
@@ -2081,7 +3217,11 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     if let Some(pos) = std::env::args().position(|a| a == "--hw-pointer-bar") {
         if let (Some(id), Some(edge)) = (hover, std::env::args().nth(pos + 1)) {
             if let Some(hit) = app.hw_hits.iter().find(|h| h.part == id) {
-                let px = if edge == "right" { hit.rc.right - 1 } else { hit.rc.left + 1 };
+                let px = if edge == "right" {
+                    hit.rc.right - 1
+                } else {
+                    hit.rc.left + 1
+                };
                 app.hw_pointer = (px, (hit.rc.top + hit.rc.bottom) / 2);
             }
         }
@@ -2136,13 +3276,18 @@ mod tests {
     #[test]
     fn segment_widths_never_exceed_total_for_128_parts_and_narrow_bars() {
         // 128 个分区（MBR 混合扩展分区/恢复分区也会被硬件快照列出）：Σwidth+gaps 必须仍 <= total_w。
-        let many: Vec<SegView> = (0..128u64).map(|i| seg(16 << 20 | (i * 97 + 1) << 40)).collect();
+        let many: Vec<SegView> = (0..128u64)
+            .map(|i| seg(16 << 20 | (i * 97 + 1) << 40))
+            .collect();
         for total_w in [740, 521, 300, 200, 128, 100, 40, 4, 1, 0, -20] {
             for gap in [2, 6, 24] {
                 for min_w in [4, 5, 9] {
                     let widths = alloc_widths(&many, total_w, gap, min_w);
                     assert_eq!(widths.len(), 128);
-                    assert!(widths.iter().all(|&w| w >= 0), "不应有负宽度: total={total_w} gap={gap}");
+                    assert!(
+                        widths.iter().all(|&w| w >= 0),
+                        "不应有负宽度: total={total_w} gap={gap}"
+                    );
                     let eff_gap = fit_gap(128, total_w.max(0), gap);
                     if gap as i64 * 127 <= total_w.max(0) as i64 {
                         assert_eq!(eff_gap, gap, "gap 放得下时不应被悄悄改掉");
@@ -2213,13 +3358,34 @@ mod tests {
     #[test]
     fn os_title_keeps_server_versions_out_of_client_10_11_buckets() {
         // Server 2016/2019/2022 的 Build 与 Win10 10/11 重叠，必须认产品名。
-        assert_eq!(os_title(&os("Windows Server 2016 Standard", "", "14393")), "Windows Server 2016");
-        assert_eq!(os_title(&os("Windows Server 2019 Standard", "", "17763")), "Windows Server 2019");
-        assert_eq!(os_title(&os("Windows Server 2022 Datacenter", "", "20348")), "Windows Server 2022");
-        assert_eq!(os_title(&os("Windows Server 2025 Standard", "", "26100")), "Windows Server 2025");
-        assert_eq!(os_title(&os("Windows Server 2012 R2 Standard", "", "9600")), "Windows Server 2012 R2");
-        assert_eq!(os_title(&os("Windows Server 2008 R2 Standard", "", "7601")), "Windows Server 2008 R2");
-        assert_eq!(os_title(&os("Windows Server 2008 Enterprise", "", "6002")), "Windows Server 2008");
+        assert_eq!(
+            os_title(&os("Windows Server 2016 Standard", "", "14393")),
+            "Windows Server 2016"
+        );
+        assert_eq!(
+            os_title(&os("Windows Server 2019 Standard", "", "17763")),
+            "Windows Server 2019"
+        );
+        assert_eq!(
+            os_title(&os("Windows Server 2022 Datacenter", "", "20348")),
+            "Windows Server 2022"
+        );
+        assert_eq!(
+            os_title(&os("Windows Server 2025 Standard", "", "26100")),
+            "Windows Server 2025"
+        );
+        assert_eq!(
+            os_title(&os("Windows Server 2012 R2 Standard", "", "9600")),
+            "Windows Server 2012 R2"
+        );
+        assert_eq!(
+            os_title(&os("Windows Server 2008 R2 Standard", "", "7601")),
+            "Windows Server 2008 R2"
+        );
+        assert_eq!(
+            os_title(&os("Windows Server 2008 Enterprise", "", "6002")),
+            "Windows Server 2008"
+        );
         // 产品名被本地化/丢失但版本名含 Server：退到 Build 的 Server 表，仍不写 Win10/11。
         let mut masked = os("Windows", "", "17763");
         masked.product = Some("自定义产品".into());
@@ -2244,16 +3410,30 @@ mod tests {
         assert_eq!(cpu_short(&amd), "Ryzen 7 3700X");
         // 只显示 Windows 默频；SMBIOS 的 3910 / 4400 不能作为界面的“最高”或“默频”。
         assert_eq!(cpu_clock_text(&amd), "默频 4.10 GHz");
-        let vm = CpuInfo { max_speed_mhz: Some(3910), clock_mhz: Some(4100), ..Default::default() };
+        let vm = CpuInfo {
+            max_speed_mhz: Some(3910),
+            clock_mhz: Some(4100),
+            ..Default::default()
+        };
         assert_eq!(cpu_clock_text(&vm), "默频 4.10 GHz");
-        let only_smbios = CpuInfo { max_speed_mhz: Some(4400), ..Default::default() };
+        let only_smbios = CpuInfo {
+            max_speed_mhz: Some(4400),
+            ..Default::default()
+        };
         assert_eq!(cpu_clock_text(&only_smbios), "—");
         assert_eq!(cpu_clock_text(&CpuInfo::default()), "—");
         // 6 核 6 线程也照实写全，不省略线程。
-        let six = CpuInfo { cores: Some(6), threads: Some(6), ..Default::default() };
+        let six = CpuInfo {
+            cores: Some(6),
+            threads: Some(6),
+            ..Default::default()
+        };
         assert_eq!(cpu_core_text(&six), "6 核 · 6 线程");
         assert_eq!(cpu_core_text(&amd), "8 核 · 16 线程");
-        let threads_only = CpuInfo { threads: Some(12), ..Default::default() };
+        let threads_only = CpuInfo {
+            threads: Some(12),
+            ..Default::default()
+        };
         assert_eq!(cpu_core_text(&threads_only), "12 线程");
         let intel = CpuInfo {
             manufacturer: Some("Intel".into()),
@@ -2279,7 +3459,10 @@ mod tests {
 
     #[test]
     fn vm_os_edition_does_not_repeat_windows_product_name() {
-        assert_eq!(edition_text("Windows 10 Pro for Workstations", "Windows 10"), "Pro for Workstations");
+        assert_eq!(
+            edition_text("Windows 10 Pro for Workstations", "Windows 10"),
+            "Pro for Workstations"
+        );
         assert_eq!(edition_text("专业工作站版", "Windows 11"), "专业工作站版");
         assert_eq!(edition_text("Windows 11", "Windows 11"), "Windows 11");
     }
@@ -2288,15 +3471,33 @@ mod tests {
     fn tooltip_x_follows_pointer_while_y_stays_on_bar() {
         // 参数：锚点 x、状态条左/右、条上/下、浮层宽高、顶部边距、上/下间距。
         // 鼠标在左侧：x 居中于鼠标，y 固定在分段条上方。
-        assert_eq!(tooltip_pos(140, 18, 750, 450, 463, 200, 30, 3, 4, 6), (40, 416));
+        assert_eq!(
+            tooltip_pos(140, 18, 750, 450, 463, 200, 30, 3, 4, 6),
+            (40, 416)
+        );
         // 靠左 / 靠右时只夹紧到该磁盘状态条的左右边界，不能超出条的范围。
-        assert_eq!(tooltip_pos(10, 18, 750, 450, 463, 200, 30, 3, 4, 6), (18, 416));
-        assert_eq!(tooltip_pos(760, 18, 750, 450, 463, 200, 30, 3, 4, 6), (550, 416));
+        assert_eq!(
+            tooltip_pos(10, 18, 750, 450, 463, 200, 30, 3, 4, 6),
+            (18, 416)
+        );
+        assert_eq!(
+            tooltip_pos(760, 18, 750, 450, 463, 200, 30, 3, 4, 6),
+            (550, 416)
+        );
         // 鼠标横向移动，x 跟着走；无论鼠标在哪个明细行（y 不同），浮层 y 都不变。
-        assert_eq!(tooltip_pos(250, 18, 750, 450, 463, 200, 30, 3, 4, 6), (150, 416));
-        assert_eq!(tooltip_pos(450, 18, 750, 450, 463, 200, 30, 3, 4, 6), (350, 416));
+        assert_eq!(
+            tooltip_pos(250, 18, 750, 450, 463, 200, 30, 3, 4, 6),
+            (150, 416)
+        );
+        assert_eq!(
+            tooltip_pos(450, 18, 750, 450, 463, 200, 30, 3, 4, 6),
+            (350, 416)
+        );
         // 分段条太靠上、上方放不下时，翻到该条下方，但仍与鼠标 y 无关。
-        assert_eq!(tooltip_pos(300, 18, 750, 10, 23, 200, 30, 3, 4, 6), (200, 29));
+        assert_eq!(
+            tooltip_pos(300, 18, 750, 10, 23, 200, 30, 3, 4, 6),
+            (200, 29)
+        );
     }
 
     #[test]
@@ -2306,9 +3507,15 @@ mod tests {
         assert_eq!(tooltip_pos(a, 18, 750, 450, 463, 200, 30, 3, 4, 6).0, 80);
         // 悬停明细行（不跟随）与点击固定后：都固定在分段条左缘。
         let fixed = tooltip_anchor_x(180, false, 59, 200);
-        assert_eq!(tooltip_pos(fixed, 18, 750, 450, 463, 200, 30, 3, 4, 6).0, 59);
+        assert_eq!(
+            tooltip_pos(fixed, 18, 750, 450, 463, 200, 30, 3, 4, 6).0,
+            59
+        );
         let fixed_far = tooltip_anchor_x(620, false, 59, 200);
-        assert_eq!(tooltip_pos(fixed_far, 18, 750, 450, 463, 200, 30, 3, 4, 6).0, 59);
+        assert_eq!(
+            tooltip_pos(fixed_far, 18, 750, 450, 463, 200, 30, 3, 4, 6).0,
+            59
+        );
     }
 
     #[test]
@@ -2338,7 +3545,12 @@ mod tests {
             out
         }
         unsafe {
-            let c = Canvas::begin(windows::Win32::Graphics::Gdi::HDC(std::ptr::null_mut()), 600, 40, 96);
+            let c = Canvas::begin(
+                windows::Win32::Graphics::Gdi::HDC(std::ptr::null_mut()),
+                600,
+                40,
+                96,
+            );
             let texts = [
                 "BIOS 版本 3.2.1908 / American Megatrends Inc.",
                 "Intel(R) UEFI BIOS 2025",
@@ -2348,7 +3560,22 @@ mod tests {
             for text in texts {
                 for fs in [11, 13] {
                     let total = c.measure(text, fs, W_BODY).cx;
-                    for max_w in [0, 1, 8, 16, 24, 40, 64, 96, 128, 192, 256, total - 1, total, total + 1] {
+                    for max_w in [
+                        0,
+                        1,
+                        8,
+                        16,
+                        24,
+                        40,
+                        64,
+                        96,
+                        128,
+                        192,
+                        256,
+                        total - 1,
+                        total,
+                        total + 1,
+                    ] {
                         let got = fit_text(&c, text, fs, W_BODY, max_w);
                         let want = reference(&c, text, fs, W_BODY, max_w);
                         assert_eq!(got, want, "text={text:?} fs={fs} max_w={max_w}");

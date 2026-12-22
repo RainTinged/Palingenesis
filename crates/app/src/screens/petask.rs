@@ -52,7 +52,14 @@ pub(crate) unsafe fn log_scroll_box(
     let text_w = (view.right - view.left - lane).max(1);
     let clip = c.clip(&view);
     if lines.is_empty() {
-        c.text(view.left, view.top, "· 等待输出…", t.ink3, t.font_mini, W_BODY);
+        c.text(
+            view.left,
+            view.top,
+            "· 等待输出…",
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+        );
     } else {
         for (i, s) in lines.iter().enumerate() {
             let ly = view.top - scroll + i as i32 * lh;
@@ -74,7 +81,9 @@ pub(crate) unsafe fn log_scroll_box(
 
     if max > 0 {
         let track_top = view.top;
-        let thumb_h = (view_h * view_h / (view_h + max).max(1)).max(px(24)).min(view_h);
+        let thumb_h = (view_h * view_h / (view_h + max).max(1))
+            .max(px(24))
+            .min(view_h);
         let thumb_y = track_top + (view_h - thumb_h) * scroll / max;
         let x = view.right - sbw;
         // 淡轨道 + 滑块：明确这是日志盒自己的滚动条。
@@ -168,14 +177,8 @@ pub(crate) unsafe fn pe_task(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) 
     let pad_in = px(10);
     // 只保底留 3 行可视高度；日志再多也不撑高卡片/页面，改成盒内滚动。
     let min_box_h = 3 * lh_mini + pad_in * 2;
-    let open_min_h = pad
-        + label_h
-        + (bh2 + px(6))
-        + (mh + px(16))
-        + px(18)
-        + (mh + px(12))
-        + min_box_h
-        + pad;
+    let open_min_h =
+        pad + label_h + (bh2 + px(6)) + (mh + px(16)) + px(18) + (mh + px(12)) + min_box_h + pad;
     let card_h = if open {
         (bottom - card_top).max(open_min_h)
     } else {
@@ -223,7 +226,14 @@ pub(crate) unsafe fn pe_task(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) 
         let bw = c.measure(&big, big_size, W_STRONG).cx;
         let pct_size = t.font_title * 3 / 4;
         let ph = c.measure("%", pct_size, W_STRONG).cy;
-        c.text(pad + bw + px(3), cy + bh - ph, "%", t.ink3, pct_size, W_STRONG);
+        c.text(
+            pad + bw + px(3),
+            cy + bh - ph,
+            "%",
+            t.ink3,
+            pct_size,
+            W_STRONG,
+        );
     }
     cy += bh + px(6);
 
@@ -293,13 +303,21 @@ pub(crate) unsafe fn pe_task(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) 
     let cym = cy + mh / 2;
     if open {
         c.polyline(
-            &[(cx0, cym + px(2)), (cx0 + chev / 2, cym - px(2)), (cx0 + chev, cym + px(2))],
+            &[
+                (cx0, cym + px(2)),
+                (cx0 + chev / 2, cym - px(2)),
+                (cx0 + chev, cym + px(2)),
+            ],
             t.accent,
             px(2),
         );
     } else {
         c.polyline(
-            &[(cx0, cym - px(2)), (cx0 + chev / 2, cym + px(2)), (cx0 + chev, cym - px(2))],
+            &[
+                (cx0, cym - px(2)),
+                (cx0 + chev / 2, cym + px(2)),
+                (cx0 + chev, cym - px(2)),
+            ],
             t.accent,
             px(2),
         );

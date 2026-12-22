@@ -2,13 +2,14 @@
 //! 版式取自 docs/design/previews/update-modal-round2/13-infobar.html。
 
 use super::*;
-use crate::platform::update::{CheckOutcome, UpdateChannel};
+use crate::platform::update::{CheckOutcome, UpdateChannel, UpdateConfirm};
 use palingenesis_ui::theme::{brighten, rgb};
 
 /// InfoBar 语义色：成功横幅描边（设计稿 13）。
 const OK_LINE: u32 = rgb(0xCD, 0xE7, 0xCD);
 /// InfoBar 语义色：警告横幅描边。
 const WARN_LINE: u32 = rgb(0xF0, 0xD8, 0xA7);
+const FULL_NOTES_LABEL: &str = "查看完整更新说明";
 
 enum NoticeIcon {
     Check,
@@ -42,7 +43,11 @@ fn external_arrow(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
     let gy = |v: f32| y as f32 + v * k;
     let w = (1.7 * k).max(1.0);
     c.polyline_f(
-        &[(gx(6.0), gy(3.0)), (gx(13.0), gy(3.0)), (gx(13.0), gy(10.0))],
+        &[
+            (gx(6.0), gy(3.0)),
+            (gx(13.0), gy(3.0)),
+            (gx(13.0), gy(10.0)),
+        ],
         color,
         w,
     );
@@ -64,13 +69,23 @@ fn clipped_lines(lines: Vec<String>, max: usize) -> (Vec<String>, bool) {
     (out, true)
 }
 
-pub(crate) unsafe fn update_notice_modal(
-    app: &mut AppState,
-    c: &Canvas,
-    t: &Theme,
-    area: &RECT,
-) {
-    let Some(notice) = app.update_dialog.clone() else { return };
+fn has_full_notes_link(truncated: bool, outcome: &Result<CheckOutcome, String>) -> bool {
+    truncated && matches!(outcome, Ok(CheckOutcome::Newer(_)))
+}
+
+fn truncated_notes_hint(truncated: bool, outcome: &Result<CheckOutcome, String>) -> Option<String> {
+    has_full_notes_link(truncated, outcome)
+        .then(|| format!("更新说明较长，仅显示前 6 行；完整内容见「{FULL_NOTES_LABEL}」。"))
+}
+
+pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
+    let Some(notice) = app.update_dialog.clone() else {
+        return;
+    };
+    // 二级确认打开时替换显示，不把两张模态卡片叠在一起。
+    if app.update_confirm.is_some() {
+        return;
+    }
     let px = |v: i32| t.px(v);
     c.fill_alpha(area, 0x0B0D12, 54);
 
@@ -135,7 +150,8 @@ pub(crate) unsafe fn update_notice_modal(
         }
         Ok(CheckOutcome::NoRelease) => {
             let body = if notice.channel == UpdateChannel::Stable {
-                "正式版通道还没有正式 Release。\n可以切换到测试版（Preview），或稍后再检查。".to_string()
+                "正式版通道还没有正式 Release。\n可以切换到测试版（Preview），或稍后再检查。"
+                    .to_string()
             } else {
                 "暂时还没有已发布的 Release，请稍后再检查。".to_string()
             };
@@ -149,7 +165,12 @@ pub(crate) unsafe fn update_notice_modal(
                 t.warn,
             )
         }
-        Ok(CheckOutcome::Downloading { release, downloaded, total, speed }) => {
+        Ok(CheckOutcome::Downloading {
+            release,
+            downloaded,
+            total,
+            speed,
+        }) => {
             let body = if *total > 0 {
                 let pct = (*downloaded as f64 / *total as f64 * 100.0).clamp(0.0, 100.0);
                 format!(
@@ -191,8 +212,14 @@ pub(crate) unsafe fn update_notice_modal(
         }
         Err(err) => (
             {
-                let op = ["更新包", "下载", "解压", "更新助手", "新版程序", "SHA-256"].iter().any(|k| err.contains(k));
-                if op { "更新未完成".to_string() } else { "检查更新失败".to_string() }
+                let op = ["更新包", "下载", "解压", "更新助手", "新版程序", "SHA-256"]
+                    .iter()
+                    .any(|k| err.contains(k));
+                if op {
+                    "更新未完成".to_string()
+                } else {
+                    "检查更新失败".to_string()
+                }
             },
             format!("{err}\n\n请稍后重试，或打开 GitHub Releases 页面手动查看。"),
             "打开 Releases 页面",
@@ -205,13 +232,17 @@ pub(crate) unsafe fn update_notice_modal(
 
     let busy = matches!(&notice.outcome, Ok(CheckOutcome::Downloading { .. }));
     let accept = match &notice.outcome {
-        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => "下载并校验更新",
+        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => {
+            "下载并校验更新"
+        }
         Ok(CheckOutcome::Downloading { .. }) => "正在下载…",
         Ok(CheckOutcome::DownloadReady { .. }) => "立即更新",
         _ => accept,
     };
     let primary_action = match &notice.outcome {
-        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => Action::UpdateDialogDownload,
+        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => {
+            Action::UpdateDialogDownload
+        }
         Ok(CheckOutcome::DownloadReady { .. }) => Action::UpdateDialogInstall,
         _ => Action::UpdateDialogOpen,
     };
@@ -237,19 +268,15 @@ pub(crate) unsafe fn update_notice_modal(
             if rich_w <= text_w {
                 rich = Some((tag, rest));
             } else {
-                let (lines, cut) = clipped_lines(
-                    widgets::wrap_lines(c, &body, body_size, W_BODY, text_w),
-                    6,
-                );
+                let (lines, cut) =
+                    clipped_lines(widgets::wrap_lines(c, &body, body_size, W_BODY, text_w), 6);
                 wrapped = lines;
                 truncated = cut;
             }
         }
         None => {
-            let (lines, cut) = clipped_lines(
-                widgets::wrap_lines(c, &body, body_size, W_BODY, text_w),
-                6,
-            );
+            let (lines, cut) =
+                clipped_lines(widgets::wrap_lines(c, &body, body_size, W_BODY, text_w), 6);
             wrapped = lines;
             truncated = cut;
         }
@@ -261,10 +288,17 @@ pub(crate) unsafe fn update_notice_modal(
     } else {
         wrapped
             .iter()
-            .map(|line| if line.is_empty() { para_gap } else { body_line_h })
+            .map(|line| {
+                if line.is_empty() {
+                    para_gap
+                } else {
+                    body_line_h
+                }
+            })
             .sum::<i32>()
     };
-    let hint = truncated.then(|| "更新说明较长，仅显示前 6 行；完整内容请点击下方按钮查看。".to_string());
+    let hint = truncated_notes_hint(truncated, &notice.outcome);
+    let show_full_notes = hint.is_some();
     let hint_h = if hint.is_some() {
         c.measure("汉", t.font_mini, W_BODY).cy + px(4)
     } else {
@@ -281,15 +315,7 @@ pub(crate) unsafe fn update_notice_modal(
 
     let rule_h = px(1).max(1);
     let btn_h = t.btn_h;
-    let card_h = pad_top
-        + ib_h
-        + px(16)
-        + kv_h
-        + px(16)
-        + rule_h
-        + px(14)
-        + btn_h
-        + pad_bottom;
+    let card_h = pad_top + ib_h + px(16) + kv_h + px(16) + rule_h + px(14) + btn_h + pad_bottom;
 
     let cx = (area.left + area.right) / 2;
     let cy = (area.top + area.bottom) / 2;
@@ -307,7 +333,14 @@ pub(crate) unsafe fn update_notice_modal(
     notice_icon(c, icon, ix, iy, icon_sz, ib_fg);
     let tx = ix + icon_sz + ib_gap;
     let ty = ib.top + border + ib_pad_y;
-    c.text_ellipsis(&rc(tx, ty, text_w, title_h), &heading, t.ink, title_size, W_TITLE, false);
+    c.text_ellipsis(
+        &rc(tx, ty, text_w, title_h),
+        &heading,
+        t.ink,
+        title_size,
+        W_TITLE,
+        false,
+    );
     let body_y = ty + title_h + px(5);
     if let Some((tag, rest)) = &rich {
         let base = c.baseline_of(body_y, body_size, W_BODY);
@@ -378,6 +411,25 @@ pub(crate) unsafe fn update_notice_modal(
     let open_w = open_label_w + icon_gap + arrow_sz + primary_pad * 2;
     let open = rc(card.right - pad_x - open_w, btn_y, open_w, btn_h);
     let close = rc(open.left - btn_gap - close_w, btn_y, close_w, btn_h);
+    let notes_w = c.measure(FULL_NOTES_LABEL, btn_size, W_STRONG).cx + ghost_pad * 2;
+    let notes = rc(close.left - btn_gap - notes_w, btn_y, notes_w, btn_h);
+
+    if show_full_notes {
+        let idv = app.elems.len();
+        widgets::button(
+            c,
+            t,
+            &notes,
+            FULL_NOTES_LABEL,
+            BtnVariant::Ghost,
+            BtnState {
+                hovered: app.hover == Some(idv),
+                pressed: app.pressed == Some(idv),
+                enabled: true,
+            },
+        );
+        app.push(ElemKind::Act(Action::UpdateDialogOpen), notes, true, false);
+    }
 
     let id = app.elems.len();
     widgets::button(
@@ -411,7 +463,14 @@ pub(crate) unsafe fn update_notice_modal(
     let content_w = label_sz.cx + icon_gap + arrow_sz;
     let content_x = open.left + ((open_w - content_w) / 2).max(0);
     let label_y = open.top + (btn_h - label_sz.cy) / 2;
-    c.text(content_x, label_y, accept, if busy { t.ink3 } else { t.accent_ink }, btn_size, W_STRONG);
+    c.text(
+        content_x,
+        label_y,
+        accept,
+        if busy { t.ink3 } else { t.accent_ink },
+        btn_size,
+        W_STRONG,
+    );
     let arrow_x = content_x + label_sz.cx + icon_gap;
     let arrow_y = open.top + (btn_h - arrow_sz) / 2;
     if !busy {
@@ -420,9 +479,164 @@ pub(crate) unsafe fn update_notice_modal(
     app.push(ElemKind::Act(primary_action), open, !busy, false);
 }
 
+/// 更新安装确认 / 活跃任务提示：覆盖在更新结果弹窗上的第二层自绘模态。
+/// 替代旧版系统 MessageBox 的「是 / 否」确认框，样式与更新结果弹窗一致。
+pub(crate) unsafe fn update_confirm_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
+    let Some(confirm) = app.update_confirm else {
+        return;
+    };
+    let px = |v: i32| t.px(v);
+    c.fill_alpha(area, 0x0B0D12, 54);
+
+    let card_w = px(560);
+    let pad_top = px(22);
+    let pad_x = px(24);
+    let pad_bottom = px(20);
+    let inner_w = card_w - pad_x * 2;
+    let border = px(1).max(1);
+
+    let (heading, body, accept, accept_action, accept_variant) = match confirm {
+        UpdateConfirm::Install => {
+            let tag = app
+                .update_dialog
+                .as_ref()
+                .and_then(|n| match &n.outcome {
+                    Ok(CheckOutcome::DownloadReady { release, .. }) => Some(release.tag.trim()),
+                    _ => None,
+                })
+                .filter(|tag| !tag.is_empty());
+            let heading = match tag {
+                Some(tag) => format!("确认更新到 {tag}"),
+                None => "确认更新".to_string(),
+            };
+            (
+                heading,
+                "即将关闭程序并替换当前安装目录中的程序文件。\n\n用户数据（Drivers\\User、镜像、备份等）不会删除。\n更新失败会自动尝试回滚。",
+                "更新并重启",
+                Action::UpdateDialogConfirmInstall,
+                BtnVariant::Primary,
+            )
+        }
+        UpdateConfirm::Busy => (
+            "暂时无法更新".to_string(),
+            "当前有任务正在进行，请先等待任务完成后再更新。",
+            "知道了",
+            Action::UpdateDialogConfirmCancel,
+            BtnVariant::Primary,
+        ),
+    };
+
+    let ib_pad_x = px(16);
+    let ib_pad_y = px(14);
+    let ib_gap = px(12);
+    let icon_sz = px(21);
+    let title_size = px(17);
+    let body_size = t.font_caption;
+    let text_w = (inner_w - border * 2 - ib_pad_x * 2 - icon_sz - ib_gap).max(0);
+    let title_h = c.measure("汉", title_size, W_TITLE).cy;
+    let body_line_h = c.measure("汉", body_size, W_BODY).cy;
+    let wrapped = widgets::wrap_lines(c, body, body_size, W_BODY, text_w);
+    let para_gap = px(6);
+    let body_h = wrapped
+        .iter()
+        .map(|line| {
+            if line.is_empty() {
+                para_gap
+            } else {
+                body_line_h
+            }
+        })
+        .sum::<i32>();
+    let ib_h = border * 2 + ib_pad_y * 2 + title_h + px(5) + body_h;
+
+    let btn_h = t.btn_h;
+    let rule_h = px(1).max(1);
+    let card_h = pad_top + ib_h + px(16) + rule_h + px(14) + btn_h + pad_bottom;
+
+    let cx = (area.left + area.right) / 2;
+    let cy = (area.top + area.bottom) / 2;
+    let card = rc(cx - card_w / 2, cy - card_h / 2, card_w, card_h);
+
+    // 全屏遮罩吞掉下层更新弹窗的点击；按钮最后登记，保持最高命中优先级。
+    app.push(ElemKind::Blank, *area, true, false);
+    c.sprite(SpriteId::Bar, &card);
+
+    let ib = rc(card.left + pad_x, card.top + pad_top, inner_w, ib_h);
+    c.round_rect(&ib, t.warn_soft, WARN_LINE, t.radius_lg);
+    let ix = ib.left + border + ib_pad_x;
+    let iy = ib.top + border + ib_pad_y + px(1);
+    notice_icon(c, NoticeIcon::Warn, ix, iy, icon_sz, t.warn);
+    let tx = ix + icon_sz + ib_gap;
+    let ty = ib.top + border + ib_pad_y;
+    c.text_ellipsis(
+        &rc(tx, ty, text_w, title_h),
+        &heading,
+        t.ink,
+        title_size,
+        W_TITLE,
+        false,
+    );
+    let mut by = ty + title_h + px(5);
+    for line in &wrapped {
+        if line.is_empty() {
+            by += para_gap;
+            continue;
+        }
+        c.text(tx, by, line, t.ink2, body_size, W_BODY);
+        by += body_line_h;
+    }
+
+    let btn_y = card.bottom - pad_bottom - btn_h;
+    let rule_y = btn_y - px(14) - rule_h;
+    c.fill(&rc(card.left + pad_x, rule_y, inner_w, rule_h), t.line);
+
+    let accept_w = btn_w(c, t, accept, false);
+    let accept_rect = rc(card.right - pad_x - accept_w, btn_y, accept_w, btn_h);
+    if matches!(confirm, UpdateConfirm::Install) {
+        let cancel_label = "取消";
+        let cancel_w = btn_w(c, t, cancel_label, false);
+        let cancel_rect = rc(accept_rect.left - px(10) - cancel_w, btn_y, cancel_w, btn_h);
+        let cid = app.elems.len();
+        widgets::button(
+            c,
+            t,
+            &cancel_rect,
+            cancel_label,
+            BtnVariant::Ghost,
+            BtnState {
+                hovered: app.hover == Some(cid),
+                pressed: app.pressed == Some(cid),
+                enabled: true,
+            },
+        );
+        app.push(
+            ElemKind::Act(Action::UpdateDialogConfirmCancel),
+            cancel_rect,
+            true,
+            false,
+        );
+    }
+
+    let aid = app.elems.len();
+    widgets::button(
+        c,
+        t,
+        &accept_rect,
+        accept,
+        accept_variant,
+        BtnState {
+            hovered: app.hover == Some(aid),
+            pressed: app.pressed == Some(aid),
+            enabled: true,
+        },
+    );
+    app.push(ElemKind::Act(accept_action), accept_rect, true, false);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clipped_lines;
+    use super::{clipped_lines, has_full_notes_link, truncated_notes_hint, FULL_NOTES_LABEL};
+    use crate::platform::update::{CheckOutcome, ReleaseInfo};
 
     #[test]
     fn clipped_lines_marks_cut_and_trims_trailing_blank() {
@@ -439,5 +653,21 @@ mod tests {
         assert!(cut);
         assert_eq!(lines.len(), 6);
         assert_eq!(lines.last().unwrap(), "5…");
+    }
+
+    #[test]
+    fn truncated_release_notes_point_to_named_view_button() {
+        let newer: Result<CheckOutcome, String> = Ok(CheckOutcome::Newer(ReleaseInfo::default()));
+        assert!(has_full_notes_link(true, &newer));
+        assert!(!has_full_notes_link(false, &newer));
+        assert!(!has_full_notes_link(true, &Ok(CheckOutcome::NoRelease)));
+        assert!(!has_full_notes_link(true, &Err("x".into())));
+        let hint =
+            truncated_notes_hint(true, &newer).expect("截断的 Release 说明必须给出查看入口提示");
+        assert!(
+            hint.contains(FULL_NOTES_LABEL),
+            "提示必须点名实际存在的按钮，不能引用一个不存在的按钮"
+        );
+        assert!(truncated_notes_hint(false, &newer).is_none());
     }
 }

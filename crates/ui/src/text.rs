@@ -120,37 +120,82 @@ impl TextEngine {
         // 先决定是否走 GDI：GDI 模式只用系统 GDI 字体，不再读盘加载 4 族 swash
         // TTF/TTC（几十 MB 的内存与启动 IO 全白花）。只有 GDI 创建失败才退回 swash。
         let want_gdi = std::env::var_os("PALINGENESIS_TEXT_GDI").is_some();
-        let gdi = if want_gdi { crate::gdi::Gdi::new() } else { None };
+        let gdi = if want_gdi {
+            crate::gdi::Gdi::new()
+        } else {
+            None
+        };
         let gdi_on = gdi.is_some();
         let mut faces = Vec::new();
         if !gdi_on {
             // 拉丁：Segoe UI 400 / Semibold 600 / Bold 700。
-            for (file, weight) in [("segoeui.ttf", 400), ("seguisb.ttf", 600), ("segoeuib.ttf", 700)] {
+            for (file, weight) in [
+                ("segoeui.ttf", 400),
+                ("seguisb.ttf", 600),
+                ("segoeuib.ttf", 700),
+            ] {
                 if let Some(data) = load(file) {
-                    faces.push(Face { data, index: 0, cjk: false, symbol: false, weight, mono: false });
+                    faces.push(Face {
+                        data,
+                        index: 0,
+                        cjk: false,
+                        symbol: false,
+                        weight,
+                        mono: false,
+                    });
                 }
             }
             // 等宽：Consolas 400 / 700（没有 600，Strong 会落到 700）。
             for (file, weight) in [("consola.ttf", 400), ("consolab.ttf", 700)] {
                 if let Some(data) = load(file) {
-                    faces.push(Face { data, index: 0, cjk: false, symbol: false, weight, mono: true });
+                    faces.push(Face {
+                        data,
+                        index: 0,
+                        cjk: false,
+                        symbol: false,
+                        weight,
+                        mono: true,
+                    });
                 }
             }
             // 中文：雅黑只有 Regular(400) 和 Bold(700)。
             // TTC 里 index 1 是 Microsoft YaHei UI —— 系统界面用的就是它（行距更贴 UI）；
             // index 0 是印刷版 Microsoft YaHei。优先取 1，非 TTC 文件再退回 0。
-            for (file, weight) in [("msyh.ttc", 400), ("msyhbd.ttc", 700), ("msyh.ttf", 400), ("msyhbd.ttf", 700)] {
+            for (file, weight) in [
+                ("msyh.ttc", 400),
+                ("msyhbd.ttc", 700),
+                ("msyh.ttf", 400),
+                ("msyhbd.ttf", 700),
+            ] {
                 if let Some(data) = load(file) {
                     let already = faces.iter().any(|f: &Face| f.cjk && f.weight == weight);
                     if !already {
-                        let index = if FontRef::from_index(&data, 1).is_some() { 1 } else { 0 };
-                        faces.push(Face { data, index, cjk: true, symbol: false, weight, mono: false });
+                        let index = if FontRef::from_index(&data, 1).is_some() {
+                            1
+                        } else {
+                            0
+                        };
+                        faces.push(Face {
+                            data,
+                            index,
+                            cjk: true,
+                            symbol: false,
+                            weight,
+                            mono: false,
+                        });
                     }
                 }
             }
             // 符号兜底（✓ / ✕ / ▸ 等）：雅黑与 Segoe UI 均无这些字形。
             if let Some(data) = load("seguisym.ttf") {
-                faces.push(Face { data, index: 0, cjk: false, symbol: true, weight: 400, mono: false });
+                faces.push(Face {
+                    data,
+                    index: 0,
+                    cjk: false,
+                    symbol: true,
+                    weight: 400,
+                    mono: false,
+                });
             }
         }
         let hint = !gdi_on && std::env::var_os("PALINGENESIS_TEXT_HINT").is_some();
@@ -188,7 +233,11 @@ impl TextEngine {
         const MONO_CJK_FIRST: [u8; 3] = [FAM_YAHEI, FAM_CONSOLAS, FAM_SYMBOL];
         let cjk_first = matches!(ch, '\u{00B7}' | '\u{2022}' | '\u{25CF}');
         if cjk_first {
-            return if role.mono() { &MONO_CJK_FIRST } else { &LATIN_CJK_FIRST };
+            return if role.mono() {
+                &MONO_CJK_FIRST
+            } else {
+                &LATIN_CJK_FIRST
+            };
         }
         if role.mono() {
             &MONO
@@ -512,7 +561,11 @@ impl TextEngine {
                             None
                         } else {
                             let pos = if snap { pen.round() } else { pen };
-                            let sub = if snap { 0 } else { ((pos.fract() * 4.0) as u8).min(3) };
+                            let sub = if snap {
+                                0
+                            } else {
+                                ((pos.fract() * 4.0) as u8).min(3)
+                            };
                             self.raster(face, gid, px, sub)
                         };
                         (adv, g)
@@ -570,7 +623,12 @@ impl TextEngine {
 /// `cov` 为 R/G/B 三通道覆盖率；灰阶字形三值相等。旧实现把目标当不透明、
 /// 强制 alpha=255，透明底的像素会变成「黑底彩字」/半透明底越写越不透明。
 /// 这里对颜色与 alpha 一并按同一覆盖率合成：out = src*cov + dst*(1-cov)。
-pub(crate) fn blend_pixel(dst: [u8; 4], rgb: (u8, u8, u8), cov: [u8; 3], subpixel: bool) -> [u8; 4] {
+pub(crate) fn blend_pixel(
+    dst: [u8; 4],
+    rgb: (u8, u8, u8),
+    cov: [u8; 3],
+    subpixel: bool,
+) -> [u8; 4] {
     let c = [rgb.0 as u32, rgb.1 as u32, rgb.2 as u32];
     let mix = |s: u32, a: u32, d: u32| -> u8 {
         let inv = 255 - a;
@@ -632,14 +690,32 @@ mod tests {
     #[test]
     fn gdi_fallback_order_matches_swash_rules() {
         use crate::gdi::{FAM_CONSOLAS, FAM_SEGOE, FAM_SYMBOL, FAM_YAHEI};
-        assert_eq!(TextEngine::families(Role::Body, 'A'), &[FAM_SEGOE, FAM_YAHEI, FAM_SYMBOL]);
-        assert_eq!(TextEngine::families(Role::Title, '汉'), &[FAM_SEGOE, FAM_YAHEI, FAM_SYMBOL]);
-        assert_eq!(TextEngine::families(Role::Mono, 'A'), &[FAM_CONSOLAS, FAM_YAHEI, FAM_SYMBOL]);
-        assert_eq!(TextEngine::families(Role::MonoStrong, '汉'), &[FAM_CONSOLAS, FAM_YAHEI, FAM_SYMBOL]);
+        assert_eq!(
+            TextEngine::families(Role::Body, 'A'),
+            &[FAM_SEGOE, FAM_YAHEI, FAM_SYMBOL]
+        );
+        assert_eq!(
+            TextEngine::families(Role::Title, '汉'),
+            &[FAM_SEGOE, FAM_YAHEI, FAM_SYMBOL]
+        );
+        assert_eq!(
+            TextEngine::families(Role::Mono, 'A'),
+            &[FAM_CONSOLAS, FAM_YAHEI, FAM_SYMBOL]
+        );
+        assert_eq!(
+            TextEngine::families(Role::MonoStrong, '汉'),
+            &[FAM_CONSOLAS, FAM_YAHEI, FAM_SYMBOL]
+        );
         // 中文语境点号优先中文面，与 swash pick 的 cjk_first 一致；等宽也保留符号兜底。
         for ch in ['\u{00B7}', '\u{2022}', '\u{25CF}'] {
-            assert_eq!(TextEngine::families(Role::Body, ch), &[FAM_YAHEI, FAM_SEGOE, FAM_SYMBOL]);
-            assert_eq!(TextEngine::families(Role::Mono, ch), &[FAM_YAHEI, FAM_CONSOLAS, FAM_SYMBOL]);
+            assert_eq!(
+                TextEngine::families(Role::Body, ch),
+                &[FAM_YAHEI, FAM_SEGOE, FAM_SYMBOL]
+            );
+            assert_eq!(
+                TextEngine::families(Role::Mono, ch),
+                &[FAM_YAHEI, FAM_CONSOLAS, FAM_SYMBOL]
+            );
         }
     }
 

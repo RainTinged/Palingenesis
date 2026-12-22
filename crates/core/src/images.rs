@@ -13,8 +13,8 @@ use std::sync::atomic::AtomicBool;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetFileAttributesW, GetFileSizeEx,
-    FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetFileAttributesW,
+    GetFileSizeEx, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -114,7 +114,9 @@ fn collect_sig(dir: &str, depth: u32, out: &mut Vec<(String, u64, u128)>) {
     if depth > 32 {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_lowercase();
@@ -416,7 +418,11 @@ pub fn sha256_file(path: &str, cancel: Option<&AtomicBool>) -> Result<String, St
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn walk_stream(
@@ -519,7 +525,9 @@ fn swm_base(path: &str) -> (String, u32) {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let base: String = stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+    let base: String = stem
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_string();
     let base = if base.is_empty() { stem.clone() } else { base };
     let no = stem[base.len()..].parse::<u32>().unwrap_or(1).max(1);
     (base, no)
@@ -541,11 +549,7 @@ fn read_swm(parts: &[String]) -> ImageSource {
         s.file_name = format!("{}（{} 卷）", s.file_name, parts.len());
     }
     // 卷号必须从 1 连续；缺卷时明确提示（不然 wimlib 只会报一句看不懂的错）
-    let max_no = parts
-        .iter()
-        .map(|p| swm_base(p).1)
-        .max()
-        .unwrap_or(1);
+    let max_no = parts.iter().map(|p| swm_base(p).1).max().unwrap_or(1);
     if parts.first().map(|p| swm_base(p).1) != Some(1) {
         s.error = Some("分卷不完整：缺少第 1 卷".into());
         return s;
@@ -751,11 +755,17 @@ fn friendly_error(e: &str) -> String {
         || low.contains("not a split wim")
     {
         Some("不是有效的 WIM/ESD 镜像")
-    } else if low.contains("no such file") || low.contains("cannot find") || low.contains("not found") {
+    } else if low.contains("no such file")
+        || low.contains("cannot find")
+        || low.contains("not found")
+    {
         Some("文件不存在（可能已被移动或删除）")
     } else if low.contains("access is denied") || low.contains("permission denied") {
         Some("没有读取权限")
-    } else if low.contains("sharing violation") || low.contains("being used") || low.contains("locked") {
+    } else if low.contains("sharing violation")
+        || low.contains("being used")
+        || low.contains("locked")
+    {
         Some("文件正被其他程序占用")
     } else {
         None
@@ -852,7 +862,11 @@ pub fn mount_install_iso(path: &str) -> Result<IsoImage, String> {
     let m = IsoMount::attach(path)?;
     for _ in 0..30 {
         if let Some(root) = m.windows_source_root() {
-            for f in ["sources\\install.wim", "sources\\install.esd", "sources\\install.swm"] {
+            for f in [
+                "sources\\install.wim",
+                "sources\\install.esd",
+                "sources\\install.swm",
+            ] {
                 let p = format!("{root}{f}");
                 if file_exists(&p) {
                     crate::log::info("iso", &format!("挂载成功：{p}"));
@@ -899,7 +913,11 @@ pub fn swm_parts(first: &str) -> Vec<String> {
     let base: String = stem
         .trim_end_matches(|c: char| c.is_ascii_digit())
         .to_string();
-    let base = if base.is_empty() { stem.to_string() } else { base };
+    let base = if base.is_empty() {
+        stem.to_string()
+    } else {
+        base
+    };
     let mut out = vec![first.to_string()];
     for n in 2..=99 {
         let cand = p.with_file_name(format!("{base}{n}.swm"));
@@ -1007,8 +1025,22 @@ struct OpenParams {
 }
 
 struct VdApi {
-    open: unsafe extern "system" fn(*const VirtualStorageType, PCWSTR, u32, u32, *const OpenParams, *mut HANDLE) -> i32,
-    attach: unsafe extern "system" fn(HANDLE, *const c_void, u32, u32, *const c_void, *const c_void) -> i32,
+    open: unsafe extern "system" fn(
+        *const VirtualStorageType,
+        PCWSTR,
+        u32,
+        u32,
+        *const OpenParams,
+        *mut HANDLE,
+    ) -> i32,
+    attach: unsafe extern "system" fn(
+        HANDLE,
+        *const c_void,
+        u32,
+        u32,
+        *const c_void,
+        *const c_void,
+    ) -> i32,
     detach: unsafe extern "system" fn(HANDLE, u32, u32) -> i32,
 }
 
@@ -1021,11 +1053,25 @@ fn vd_api() -> Option<&'static VdApi> {
         Some(VdApi {
             open: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
-                unsafe extern "system" fn(*const VirtualStorageType, PCWSTR, u32, u32, *const OpenParams, *mut HANDLE) -> i32,
+                unsafe extern "system" fn(
+                    *const VirtualStorageType,
+                    PCWSTR,
+                    u32,
+                    u32,
+                    *const OpenParams,
+                    *mut HANDLE,
+                ) -> i32,
             >(GetProcAddress(h, windows::core::s!("OpenVirtualDisk"))?),
             attach: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
-                unsafe extern "system" fn(HANDLE, *const c_void, u32, u32, *const c_void, *const c_void) -> i32,
+                unsafe extern "system" fn(
+                    HANDLE,
+                    *const c_void,
+                    u32,
+                    u32,
+                    *const c_void,
+                    *const c_void,
+                ) -> i32,
             >(GetProcAddress(h, windows::core::s!("AttachVirtualDisk"))?),
             detach: std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
@@ -1135,9 +1181,15 @@ mod tests {
             super::windows10_effective_build(19041, "Win10_22H2_Chinese_Simplified_x64.iso"),
             19045
         );
-        assert_eq!(super::windows10_effective_build(19041, "Win10_21H1_x64.iso"), 19043);
+        assert_eq!(
+            super::windows10_effective_build(19041, "Win10_21H1_x64.iso"),
+            19043
+        );
         assert_eq!(super::windows10_effective_build(19041, "plain.iso"), 19041);
-        assert_eq!(super::windows10_effective_build(22000, "whatever.iso"), 22000);
+        assert_eq!(
+            super::windows10_effective_build(22000, "whatever.iso"),
+            22000
+        );
     }
 
     #[test]
@@ -1153,7 +1205,10 @@ mod tests {
         let first = super::scan(&dir.to_string_lossy());
         assert_eq!(first.len(), 1);
         assert!(first[0].error.is_some(), "测试文件必须是坏镜像");
-        assert!(!cache.exists(), "暂时性探测失败不应写缓存，否则重扫也不恢复");
+        assert!(
+            !cache.exists(),
+            "暂时性探测失败不应写缓存，否则重扫也不恢复"
+        );
 
         let second = super::scan(&dir.to_string_lossy());
         assert_eq!(second.len(), 1);
@@ -1189,7 +1244,8 @@ mod tests {
         assert!(c.contains("没有读取权限") || c.contains("占用"), "{c}");
 
         // 已经翻好的中文理由原样透传
-        let d = super::friendly_error("不是 Windows 安装/PE 镜像（缺少 sources\\install.* 或 boot.*）");
+        let d =
+            super::friendly_error("不是 Windows 安装/PE 镜像（缺少 sources\\install.* 或 boot.*）");
         assert!(d.contains("不是 Windows 安装"), "{d}");
     }
 
@@ -1197,7 +1253,8 @@ mod tests {
     #[test]
     fn cache_key_uses_nanosecond_mtime_for_same_second_same_size_replacement() {
         use std::time::{Duration, UNIX_EPOCH};
-        let dir = std::env::temp_dir().join(format!("palingenesis-cache-ns-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("palingenesis-cache-ns-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("install.wim");
@@ -1230,7 +1287,11 @@ mod tests {
             },
         );
         // 相同 mtime + 相同大小：命中旧缓存（行为保持不变）。
-        let hit = super::read_cached(std::slice::from_ref(&path), super::SourceKind::Wim, &mut cache);
+        let hit = super::read_cached(
+            std::slice::from_ref(&path),
+            super::SourceKind::Wim,
+            &mut cache,
+        );
         assert_eq!(hit.path, "STALE-CACHE-ENTRY");
 
         // 同秒、同大小，但 mtime 纳秒不同：必须视为新文件并重新探测，不能返回旧缓存。
@@ -1245,7 +1306,11 @@ mod tests {
         assert_ne!(ns2, ns1);
         let sig2 = super::dir_signature(&dir.to_string_lossy());
         assert_ne!(sig1, sig2, "目录指纹也必须感知亚秒级 mtime 变化");
-        let got = super::read_cached(std::slice::from_ref(&path), super::SourceKind::Wim, &mut cache);
+        let got = super::read_cached(
+            std::slice::from_ref(&path),
+            super::SourceKind::Wim,
+            &mut cache,
+        );
         assert_ne!(got.path, "STALE-CACHE-ENTRY", "同秒同大小替换命中了旧缓存");
         assert_ne!(got.error, Some("STALE".to_string()));
 

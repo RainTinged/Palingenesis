@@ -334,7 +334,7 @@ fn path_disk_numbers(path: &str) -> Result<Vec<u32>, String> {
     // 统一转成 `\\?\Volume{GUID}\` 再打开：盘符根 / 目录挂载点 / 卷 GUID 路径都能处理。
     let mut vol_name = vec![0u16; 1024];
     unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(vol_path.as_ptr()), &mut vol_name) }
-    .map_err(|_| format!("读取路径所在卷的 GUID 失败：{}", err_text(last_err())))?;
+        .map_err(|_| format!("读取路径所在卷的 GUID 失败：{}", err_text(last_err())))?;
     let name = {
         let end = vol_name
             .iter()
@@ -548,7 +548,11 @@ pub fn flash(iso: &str, disk: u32, ctl: &Arc<Ctl>) -> Result<(), String> {
         let mut li = 0i64;
         unsafe { windows::Win32::Storage::FileSystem::GetFileSizeEx(src.raw(), &mut li) }
             .map_err(|_| format!("读取镜像大小失败：{}", err_text(last_err())))?;
-        if li <= 0 { 0 } else { li as u64 }
+        if li <= 0 {
+            0
+        } else {
+            li as u64
+        }
     };
     if size == 0 {
         return Err("镜像文件是空的".into());
@@ -636,7 +640,10 @@ pub fn flash(iso: &str, disk: u32, ctl: &Arc<Ctl>) -> Result<(), String> {
                 || put == 0
                 || put as usize != n
             {
-                return Err(format!("写入 U 盘失败（尾部补齐）：{}", err_text(last_err())));
+                return Err(format!(
+                    "写入 U 盘失败（尾部补齐）：{}",
+                    err_text(last_err())
+                ));
             }
             pad_left -= n as u64;
         }
@@ -686,7 +693,16 @@ pub fn flash(iso: &str, disk: u32, ctl: &Arc<Ctl>) -> Result<(), String> {
     }
 
     unsafe {
-        let _ = DeviceIoControl(phys.raw(), IOCTL_DISK_UPDATE_PROPERTIES, None, 0, None, 0, None, None);
+        let _ = DeviceIoControl(
+            phys.raw(),
+            IOCTL_DISK_UPDATE_PROPERTIES,
+            None,
+            0,
+            None,
+            0,
+            None,
+            None,
+        );
     }
 
     if read_back != size {
@@ -757,7 +773,9 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
     }
     // 0) 安全闸门：目标盘索引来自界面列表，可能已经过期；挂载 ISO / 清盘前先重新枚举复核。
     let target = ensure_usb_target(disk)?;
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     // ISO 可能就放在这只 U 盘上：先确认源文件所在卷的物理盘不是目标盘；确认不了（Err）也拒绝。
     let iso_disks =
         path_disk_numbers(iso).map_err(|e| format!("无法确认 ISO 所在物理盘，已拒绝写入：{e}"))?;
@@ -834,7 +852,9 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
     // 3) diskpart：清盘 → FAT32 引导区（激活）→ 数据区（NTFS/exFAT）
     //    清盘前再次走同一安全闸门：挂载 / 收集 ISO 文件期间目标盘可能被拔出、替换或变成系统盘，
     //    必须重新枚举复核，不能沿用任何缓存结果。
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     let target_now = ensure_usb_target(disk)?;
     if target_now.size != target.size || target_now.model.as_deref() != target.model.as_deref() {
         return Err("目标 U 盘在准备期间发生变化（容量或型号不同），已拒绝清盘".into());
@@ -853,7 +873,9 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
         fs.diskpart()
     );
     diskpart_run(&script)?;
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     // diskpart 自动分配盘符，按卷标 + 物理盘归属找回来
     let boot_letter = wait_for_label("PALPE", disk, 40)?;
     let _data_letter = wait_for_label("PALDATA", disk, 40)?;
@@ -880,12 +902,14 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("建目录失败 {}：{e}", parent.display()))?;
         }
-        let mut rf = std::fs::File::open(src)
-            .map_err(|e| format!("打开 {} 失败：{e}", src.display()))?;
-        let mut wf = std::fs::File::create(&dst)
-            .map_err(|e| format!("创建 {} 失败：{e}", rel.display()))?;
+        let mut rf =
+            std::fs::File::open(src).map_err(|e| format!("打开 {} 失败：{e}", src.display()))?;
+        let mut wf =
+            std::fs::File::create(&dst).map_err(|e| format!("创建 {} 失败：{e}", rel.display()))?;
         loop {
-            if ctl.is_cancelled() { return Err(cancel_error()); }
+            if ctl.is_cancelled() {
+                return Err(cancel_error());
+            }
             let n = rf
                 .read(&mut buf)
                 .map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
@@ -911,15 +935,17 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
         l.pct = 94.0;
     });
     let uefi_ok = efi_boot_present(&format!("{boot_letter}:\\"));
-    let legacy_ok = Path::new(&format!("{boot_letter}:\\bootmgr")).is_file()
-        && run_bootsect(boot_letter);
+    let legacy_ok =
+        Path::new(&format!("{boot_letter}:\\bootmgr")).is_file() && run_bootsect(boot_letter);
     if !uefi_ok && !legacy_ok {
         return Err(
             "ISO 里没有可引导文件（EFI\\BOOT\\BOOTX64.EFI 或 bootmgr），U 盘可能无法启动".into(),
         );
     }
 
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     // 6) 引导区用完就把盘符收回，只让数据区出现在资源管理器里
     let _ = diskpart_run(&format!(
         "select volume {boot_letter}\r\nremove letter={boot_letter}\r\n"
@@ -937,9 +963,7 @@ pub fn flash_pe(iso: &str, disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<(), 
 }
 
 /// ISO 挂载根下递归收集（源路径，相对路径，大小）。
-fn collect_tree(
-    root: &str,
-) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf, u64)>, String> {
+fn collect_tree(root: &str) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf, u64)>, String> {
     fn walk(
         dir: &Path,
         rel: &Path,
@@ -993,8 +1017,15 @@ fn volume_label(letter: char) -> Option<String> {
     let root = wide(&format!("{letter}:\\"));
     let mut label = vec![0u16; 128];
     unsafe {
-        GetVolumeInformationW(PCWSTR(root.as_ptr()), Some(&mut label), None, None, None, None)
-            .ok()?
+        GetVolumeInformationW(
+            PCWSTR(root.as_ptr()),
+            Some(&mut label),
+            None,
+            None,
+            None,
+            None,
+        )
+        .ok()?
     };
     let n = label.iter().position(|c| *c == 0).unwrap_or(label.len());
     Some(String::from_utf16_lossy(&label[..n]))
@@ -1062,9 +1093,13 @@ fn wait_for_label(label: &str, disk: u32, tries: usize) -> Result<char, String> 
 }
 
 fn efi_boot_present(root: &str) -> bool {
-    ["EFI\\BOOT\\BOOTX64.EFI", "EFI\\BOOT\\BOOTIA32.EFI", "EFI\\Microsoft\\Boot\\bootmgfw.efi"]
-        .iter()
-        .any(|p| Path::new(&format!("{root}{p}")).is_file())
+    [
+        "EFI\\BOOT\\BOOTX64.EFI",
+        "EFI\\BOOT\\BOOTIA32.EFI",
+        "EFI\\Microsoft\\Boot\\bootmgfw.efi",
+    ]
+    .iter()
+    .any(|p| Path::new(&format!("{root}{p}")).is_file())
 }
 
 fn run_bootsect(letter: char) -> bool {
@@ -1095,7 +1130,6 @@ fn run_bootsect(letter: char) -> bool {
     }
 }
 
-
 // ---------------------------------------------------------------- 还原空间（把启动盘恢复成普通空盘）
 
 /// 还原后的卷标：空卷标没法按卷标找回盘符，统一起个「USB」。
@@ -1116,7 +1150,9 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
     // 1) 共享安全闸门：只碰存在、USB 总线、且不含当前系统卷的盘（exe / 系统盘复核也在同一处）。
     //    （界面选的索引来自同一次枚举，但真到动手前再核一遍，避免列表过期后误清系统盘。）
     let d = ensure_usb_target(disk)?;
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     crate::log::info(
         "usb",
         &format!(
@@ -1138,7 +1174,9 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
     //    和写启动盘用的是同一套 diskpart 顺序（那条路径已经在真机上验证过），
     //    拆成两次调用反而可能撞上「磁盘还在重新枚举」的瞬时错误。
     //    分区风格沿用磁盘原有：U 盘基本都是 MBR，不做转换（转 GPT 反而可能让老 BIOS 认不到）。
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     diskpart_run(&format!(
         "select disk {disk}\r\n\
          clean\r\n\
@@ -1147,7 +1185,9 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
          assign\r\n",
         fs.diskpart()
     ))?;
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     ctl.update(|l| {
         l.phase = Some(Phase::Formatting);
         l.pct = 92.0;
@@ -1155,7 +1195,9 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
 
     // 3) 卷真的挂上了才算完成：按卷标 + 物理盘归属找回盘符（diskpart 分配盘符要一两秒）
     let letter = wait_for_label(RESTORE_LABEL, disk, 40)?;
-    if ctl.is_cancelled() { return Err(cancel_error()); }
+    if ctl.is_cancelled() {
+        return Err(cancel_error());
+    }
     ctl.update(|l| {
         l.phase = Some(Phase::Done);
         l.pct = 100.0;
@@ -1171,7 +1213,6 @@ pub fn restore_space(disk: u32, fs: DataFs, ctl: &Arc<Ctl>) -> Result<RestoreInf
     );
     Ok(RestoreInfo { letter })
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1317,7 +1358,10 @@ mod tests {
                     && now.nFileIndexLow == before.nFileIndexLow;
             }
         }
-        assert!(!still_original, "dropping OwnedHandle must close the raw handle");
+        assert!(
+            !still_original,
+            "dropping OwnedHandle must close the raw handle"
+        );
         let _ = std::fs::remove_file(&p);
     }
 }

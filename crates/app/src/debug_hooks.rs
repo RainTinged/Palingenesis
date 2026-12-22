@@ -16,48 +16,88 @@ use palingenesis_core::target::Part;
 /// 直接跳到「制作启动盘」某个状态。仅 debug 构建编译，release 不生效。
 #[cfg(debug_assertions)]
 pub fn qa_start(s: &mut AppState) {
-    let Ok(v) = std::env::var("PAL_START") else { return };
+    let Ok(v) = std::env::var("PAL_START") else {
+        return;
+    };
     // 任何 PAL_START 都是 QA 视觉模拟：倒计时只显示，不触发真实写盘 / 重启。
     s.qa_sim = true;
     match v.as_str() {
         "dl" => {
-            s.st_dl = Some(Prog { pct: 61.0, done: false });
+            s.st_dl = Some(Prog {
+                pct: 61.0,
+                done: false,
+            });
             s.st_paused = true;
         }
-        "ready" => s.st_dl = Some(Prog { pct: 100.0, done: true }),
+        "ready" => {
+            s.st_dl = Some(Prog {
+                pct: 100.0,
+                done: true,
+            })
+        }
         "confirm" => {
-            s.st_dl = Some(Prog { pct: 100.0, done: true });
+            s.st_dl = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
             s.st_step = 2;
         }
         "write" => {
-            s.st_dl = Some(Prog { pct: 100.0, done: true });
+            s.st_dl = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
             s.st_step = 2;
             s.st_ok = true;
-            s.st_wr = Some(Prog { pct: 42.0, done: false });
+            s.st_wr = Some(Prog {
+                pct: 42.0,
+                done: false,
+            });
             s.st_paused = true;
         }
         "done" => {
-            s.st_dl = Some(Prog { pct: 100.0, done: true });
+            s.st_dl = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
             s.st_step = 2;
             s.st_ok = true;
-            s.st_wr = Some(Prog { pct: 100.0, done: true });
+            s.st_wr = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
         }
         "reboot" => {
-            s.st_dl = Some(Prog { pct: 100.0, done: true });
+            s.st_dl = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
             s.st_step = 3;
             s.st_ok = true;
-            s.st_wr = Some(Prog { pct: 100.0, done: true });
+            s.st_wr = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
         }
         "werr" => {
-            s.st_dl = Some(Prog { pct: 100.0, done: true });
+            s.st_dl = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
             s.st_step = 2;
             s.st_ok = true;
-            s.st_wr = Some(Prog { pct: 42.0, done: false });
+            s.st_wr = Some(Prog {
+                pct: 42.0,
+                done: false,
+            });
             s.st_paused = true;
             s.st_err = ST_ERR_WRITE;
         }
         "dlerr" => {
-            s.st_dl = Some(Prog { pct: 61.0, done: false });
+            s.st_dl = Some(Prog {
+                pct: 61.0,
+                done: false,
+            });
             s.st_paused = true;
             s.st_err = ST_ERR_DL;
         }
@@ -94,9 +134,7 @@ pub fn qa_start(s: &mut AppState) {
                     image_name: "Windows11_Client_x64_zh-cn_26300_9457.iso".into(),
                     target: "磁盘 0 · 分区 3 · C:".into(),
                     store: "E:".into(),
-                    reboot_at: Some(
-                        std::time::Instant::now() + std::time::Duration::from_secs(60),
-                    ),
+                    reboot_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
                     ..Default::default()
                 },
             )));
@@ -198,7 +236,12 @@ pub fn qa_confirm_demo(s: &mut AppState) {
         os_label: Some("Win11 25H2 (26300)".to_string()),
         images: vec![
             mk_im(1, "Windows 11 家庭版", "Core", 24_600_000_000),
-            mk_im(2, "Windows 11 家庭单语言版", "CoreSingleLanguage", 24_600_000_000),
+            mk_im(
+                2,
+                "Windows 11 家庭单语言版",
+                "CoreSingleLanguage",
+                24_600_000_000,
+            ),
             mk_im(3, "Windows 11 教育版", "Education", 25_600_000_000),
             mk_im(4, "Windows 11 专业版", "Professional", 25_600_000_000),
         ],
@@ -213,7 +256,14 @@ pub fn qa_confirm_demo(s: &mut AppState) {
     s.img_sig = palingenesis_core::images::dir_signature(&s.scan_root);
 
     // 演示分区：`step2` = 桌面 4 个可用/不可用分区；`pe` = PE 下全部可选（一个 BitLocker 锁）
-    let mk = |vol: &str, disk: u32, gb: u64, free: u64, label: &str, current: bool, enc: bool, esp: bool| Part {
+    let mk = |vol: &str,
+              disk: u32,
+              gb: u64,
+              free: u64,
+              label: &str,
+              current: bool,
+              enc: bool,
+              esp: bool| Part {
         vol: vol.to_string(),
         letter: vol.chars().next(),
         disk_name: format!("磁盘 {disk}"),
@@ -234,7 +284,12 @@ pub fn qa_confirm_demo(s: &mut AppState) {
         disk_has_esp: esp,
         encrypted: enc,
         locked: false,
-        status: if current { "当前系统" } else { "数据分区" }.to_string(),
+        status: if current {
+            "当前系统"
+        } else {
+            "数据分区"
+        }
+        .to_string(),
         current,
         old_system: false,
         removable: false,
@@ -277,7 +332,11 @@ pub fn qa_confirm_demo(s: &mut AppState) {
             dynamic: false,
             size: "120 GB".to_string(),
             size_bytes: 120_000_000_000,
-            free: if bad { "40 GB".to_string() } else { "96 GB".to_string() },
+            free: if bad {
+                "40 GB".to_string()
+            } else {
+                "96 GB".to_string()
+            },
             free_gb: if bad { 40 } else { 96 },
             free_bytes: Some(if bad { 40_000_000_000 } else { 96_000_000_000 }),
             label: "系统".to_string(),
@@ -354,7 +413,9 @@ pub fn qa_confirm_demo(s: &mut AppState) {
 /// QA：`PAL_BK=run|verify|done|fail` 直接进备份页某个状态（仅 debug）。
 #[cfg(debug_assertions)]
 pub fn qa_backup(s: &mut AppState) {
-    let Ok(v) = std::env::var("PAL_BK") else { return };
+    let Ok(v) = std::env::var("PAL_BK") else {
+        return;
+    };
     s.qa_sim = true;
     let (ph, pct) = match v.as_str() {
         "run" => (BK_RUN, 42.0),
@@ -418,12 +479,18 @@ pub fn qa_restore(s: &mut AppState) {
             let ctl = palingenesis_core::usb::Ctl::new();
             ctl.demo_set(palingenesis_core::usb::Phase::Formatting, 55.0);
             s.st_r_open = true;
-            s.st_r = Some(Prog { pct: 55.0, done: false });
+            s.st_r = Some(Prog {
+                pct: 55.0,
+                done: false,
+            });
             s.st_r_ctl = Some(ctl);
         }
         "done" => {
             s.st_r_open = true;
-            s.st_r = Some(Prog { pct: 100.0, done: true });
+            s.st_r = Some(Prog {
+                pct: 100.0,
+                done: true,
+            });
             s.st_r_letter = Some('F');
         }
         "err" => {
@@ -433,8 +500,6 @@ pub fn qa_restore(s: &mut AppState) {
         _ => {}
     }
 }
-
-
 
 // ---------------------------------------------------------------- PE 部署界面演示
 
@@ -505,9 +570,7 @@ pub fn demo_pe_task(prog: &Arc<Mutex<PeProgress>>) -> bool {
             g.pct = 100.0;
             g.done = true;
             g.msg = "部署完成".into();
-            g.reboot_at = Some(
-                std::time::Instant::now() + std::time::Duration::from_secs(60),
-            );
+            g.reboot_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
             g.log.push("== 部署完成 ==".into());
         }
     });
@@ -548,8 +611,25 @@ pub fn qa_hw_vm_fixture(snap: &mut palingenesis_core::hw::Snapshot) {
 /// 只用于本地截图验收；仅 debug 构建编译，release 不生效。
 #[cfg(debug_assertions)]
 pub fn qa_update_demo(s: &mut AppState) {
-    let Ok(v) = std::env::var("PAL_UPDATE_DEMO") else { return };
-    if let Some(notice) = crate::platform::update::qa_update_notice(&v) {
+    let Ok(v) = std::env::var("PAL_UPDATE_DEMO") else {
+        return;
+    };
+    let scenario = match v.as_str() {
+        "confirm" | "busy" => "download-ready",
+        other => other,
+    };
+    if let Some(notice) = crate::platform::update::qa_update_notice(scenario) {
         s.update_dialog = Some(notice);
+        match v.as_str() {
+            "confirm" => {
+                s.page = crate::state::PAGE_SETTINGS;
+                s.update_confirm = Some(crate::platform::update::UpdateConfirm::Install);
+            }
+            "busy" => {
+                s.page = crate::state::PAGE_SETTINGS;
+                s.update_confirm = Some(crate::platform::update::UpdateConfirm::Busy);
+            }
+            _ => {}
+        }
     }
 }

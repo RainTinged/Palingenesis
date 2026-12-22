@@ -62,7 +62,16 @@ impl AppState {
                 self.scroll = 0;
             }
             Action::Back => match self.step {
-                STEP_IMAGE | STEP_DEPLOY => {}
+                STEP_IMAGE => {}
+                STEP_DEPLOY => {
+                    // 已撤销 PE 引导才能离开第 5 步；回到确认页后必须重新确认，
+                    // 不能用 Back 绕过“准备中/待重启”的锁定。
+                    if self.pe_revoked && !self.pe_cancel_pending {
+                        self.step = STEP_CONFIRM;
+                        self.confirmed = false;
+                        self.scroll = 0;
+                    }
+                }
                 STEP_TARGET => {
                     self.step = STEP_IMAGE;
                     self.scroll = 0;
@@ -180,16 +189,22 @@ impl AppState {
             Action::AdvToggle(k) => {
                 self.kbd = false;
                 match k {
-                    ADV_T_A2AUTO => {
-                        if !self.adv_a2_user.trim().is_empty() {
-                            self.adv_a2_auto = !self.adv_a2_auto;
+                    ADV_T_UNATTENDED => {
+                        self.adv_unattended = !self.adv_unattended;
+                        if self.adv_unattended {
+                            // 无人值守与「跳过 Win11 联网账户要求」二选一：
+                            // 打开无人值守时自动关掉原开关，避免两者同时生效。
+                            self.adv_e10 = false;
+                        } else {
+                            // 关闭后相关输入项立即失去焦点，避免继续编辑被锁定的字段。
+                            self.adv_text_focus = None;
                         }
                     }
                     ADV_T_C15 => self.adv_c15 = !self.adv_c15,
                     ADV_T_E5 => self.adv_e5 = !self.adv_e5,
                     ADV_T_E9 => self.adv_e9 = !self.adv_e9,
                     ADV_T_E10 => {
-                        if self.is_win11_target() {
+                        if self.is_win11_target() && !self.adv_unattended {
                             self.adv_e10 = !self.adv_e10;
                         }
                     }
@@ -237,7 +252,9 @@ impl AppState {
             }
             Action::AdvField(id) => {
                 self.kbd = false;
-                self.adv_text_focus = Some(id);
+                if self.adv_field_enabled(id) {
+                    self.adv_text_focus = Some(id);
+                }
             }
             Action::AdvRemoveReg(i) => {
                 if i < self.adv_reg_files.len() {
@@ -306,9 +323,7 @@ impl AppState {
                             self.peget.pct = 100.0;
                             self.peget.auto_at = Some(
                                 std::time::Instant::now()
-                                    + std::time::Duration::from_secs(
-                                        PEGET_COUNTDOWN_SECS as u64,
-                                    ),
+                                    + std::time::Duration::from_secs(PEGET_COUNTDOWN_SECS as u64),
                             );
                         }
                     }
@@ -332,7 +347,10 @@ impl AppState {
             }
             Action::CancelPeSetup => self.cancel_pe_setup(),
             Action::CancelPeTask => {
-                if self.pe_prog_view().is_some_and(|p| !p.done && p.err.is_none()) {
+                if self
+                    .pe_prog_view()
+                    .is_some_and(|p| !p.done && p.err.is_none())
+                {
                     palingenesis_core::deploy::request_pe_cancel();
                     if let Some(p) = &self.pe_prog {
                         if let Ok(mut g) = p.lock() {
@@ -414,7 +432,10 @@ impl AppState {
                     let _ = std::fs::create_dir_all(&self.bk_dir);
                     palingenesis_core::log::info(
                         "backup",
-                        &format!("开始备份 {} → {path}（预计 {est} GB，快照={snapshot}）", source),
+                        &format!(
+                            "开始备份 {} → {path}（预计 {est} GB，快照={snapshot}）",
+                            source
+                        ),
                     );
                     let live = std::sync::Arc::new(std::sync::Mutex::new(
                         palingenesis_core::backup::BkProgress::default(),
@@ -431,12 +452,8 @@ impl AppState {
                     let cancel_job = cancel.clone();
                     let child_job = child.clone();
                     let worker = std::thread::spawn(move || {
-                        let _ = palingenesis_core::backup::run(
-                            req,
-                            live_job,
-                            cancel_job,
-                            child_job,
-                        );
+                        let _ =
+                            palingenesis_core::backup::run(req, live_job, cancel_job, child_job);
                     });
                     self.bk_job = Some(BkJob {
                         live,
@@ -463,8 +480,7 @@ impl AppState {
             Action::CancelBackup => {
                 // 真实任务：置取消位并杀掉 wimlib 子进程；哈希阶段没有子进程，靠取消位。
                 if let Some(mut job) = self.bk_job.take() {
-                    job.cancel
-                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                     if let Some(c) = job.child.lock().unwrap().as_mut() {
                         let _ = c.kill();
                     }
@@ -486,7 +502,10 @@ impl AppState {
                 // 已下好 / 正在下：不重来；PE 文件夹里已有这个文件就直接当就绪
                 if self.st_dl.is_none() {
                     if self.pe_selected_ready() {
-                        self.st_dl = Some(Prog { pct: 100.0, done: true });
+                        self.st_dl = Some(Prog {
+                            pct: 100.0,
+                            done: true,
+                        });
                         self.st_dl_verified = None;
                     } else {
                         self.st_dl_begin();
@@ -532,7 +551,10 @@ impl AppState {
                 self.st_dl_err = None;
                 self.st_paused = false;
                 if self.st_dl.is_none() {
-                    self.st_dl = Some(Prog { pct: 0.0, done: false });
+                    self.st_dl = Some(Prog {
+                        pct: 0.0,
+                        done: false,
+                    });
                 }
                 if let Some(l) = &self.st_dl_live {
                     if let Ok(mut g) = l.lock() {
@@ -561,10 +583,8 @@ impl AppState {
                 } else {
                     // 打开时以当前版本为待选起点
                     self.st_ver_open = true;
-                    self.st_ver_pending = self
-                        .pe_entries()
-                        .get(self.st_ver)
-                        .map(|e| e.path.clone());
+                    self.st_ver_pending =
+                        self.pe_entries().get(self.st_ver).map(|e| e.path.clone());
                     self.pe_list_reveal = true;
                 }
             }
@@ -589,24 +609,27 @@ impl AppState {
                                 "待选 PE 在列表中已失效，忽略本次选择",
                             );
                         } else if self.st_ver != i {
-                        self.st_ver = i;
-                        // 换版本 = 旧镜像作废（与列表底部那句提示一致）
-                        self.st_dl_stop();
-                        self.st_dl = None;
-                        self.st_dl_live = None;
-                        self.st_dl_job = None;
-                        self.st_dl_sha.clear();
-                        self.st_dl_verified = None;
-                        self.st_dl_err = None;
-                        self.st_wr = None;
-                        self.st_ok = false;
-                        self.st_err = 0;
-                        self.st_step = 1;
-                        self.st_exited = false;
-                        // 选中的版本 PE 文件夹里已经有 → 直接显示“已就绪”
-                        if self.pe_selected_ready() {
-                            self.st_dl = Some(Prog { pct: 100.0, done: true });
-                        }
+                            self.st_ver = i;
+                            // 换版本 = 旧镜像作废（与列表底部那句提示一致）
+                            self.st_dl_stop();
+                            self.st_dl = None;
+                            self.st_dl_live = None;
+                            self.st_dl_job = None;
+                            self.st_dl_sha.clear();
+                            self.st_dl_verified = None;
+                            self.st_dl_err = None;
+                            self.st_wr = None;
+                            self.st_ok = false;
+                            self.st_err = 0;
+                            self.st_step = 1;
+                            self.st_exited = false;
+                            // 选中的版本 PE 文件夹里已经有 → 直接显示“已就绪”
+                            if self.pe_selected_ready() {
+                                self.st_dl = Some(Prog {
+                                    pct: 100.0,
+                                    done: true,
+                                });
+                            }
                         }
                     } else {
                         palingenesis_core::log::warn(
@@ -668,7 +691,10 @@ impl AppState {
                     self.st_paused = false;
                     self.pe_wr_err = None;
                     self.pe_ctl = Some(palingenesis_core::usb::Ctl::new());
-                    self.st_wr = Some(Prog { pct: 0.0, done: false });
+                    self.st_wr = Some(Prog {
+                        pct: 0.0,
+                        done: false,
+                    });
                 }
             }
             Action::StCancelWrite => {
@@ -699,7 +725,10 @@ impl AppState {
                 self.st_paused = false;
                 self.pe_wr_err = None;
                 self.pe_ctl = Some(palingenesis_core::usb::Ctl::new());
-                self.st_wr = Some(Prog { pct: 0.0, done: false });
+                self.st_wr = Some(Prog {
+                    pct: 0.0,
+                    done: false,
+                });
             }
             Action::StToReboot => {
                 if self.st_wr.as_ref().map(|p| p.done).unwrap_or(false) {
@@ -788,7 +817,10 @@ impl AppState {
                     self.st_r_err = None;
                     self.st_r_letter = None;
                     self.st_r_ctl = Some(palingenesis_core::usb::Ctl::new());
-                    self.st_r = Some(Prog { pct: 0.0, done: false });
+                    self.st_r = Some(Prog {
+                        pct: 0.0,
+                        done: false,
+                    });
                 }
             }
             Action::StRestoreClose => {
@@ -970,10 +1002,18 @@ impl AppState {
                     self.save_dl();
                     return true;
                 }
-                if mock::DL_SYSTEMS.get(sys).and_then(|s| s.versions.get(pick)).is_some() && self.st_dl.is_none() {
+                if mock::DL_SYSTEMS
+                    .get(sys)
+                    .and_then(|s| s.versions.get(pick))
+                    .is_some()
+                    && self.st_dl.is_none()
+                {
                     // P3：这里完成状态转换，不让绘制函数去做。旧的 pe_pending 在 start() 绘制时
                     // 被 take() 并改 st_dl/st_step，重绘次数会决定业务状态，已移除。
-                    self.st_dl = Some(Prog { pct: 100.0, done: true });
+                    self.st_dl = Some(Prog {
+                        pct: 100.0,
+                        done: true,
+                    });
                     self.st_step = 1;
                 }
                 // 刚下的文件可能不在旧扫描结果里 → 强制重扫
@@ -995,9 +1035,34 @@ impl AppState {
             }
             Action::UpdateDialogClose => {
                 self.update_dialog = None;
+                self.update_confirm = None;
                 self.focus = None;
                 self.kbd = false;
                 self.hover = None;
+            }
+            Action::UpdateDialogInstall => {
+                let ready = self.update_dialog.as_ref().is_some_and(|n| {
+                    matches!(
+                        n.outcome,
+                        Ok(crate::platform::update::CheckOutcome::DownloadReady { .. })
+                    )
+                });
+                if ready && self.update_confirm.is_none() {
+                    self.update_confirm = Some(if self.active_tasks().any() {
+                        crate::platform::update::UpdateConfirm::Busy
+                    } else {
+                        crate::platform::update::UpdateConfirm::Install
+                    });
+                    self.hover = None;
+                    self.focus = None;
+                    self.kbd = false;
+                }
+            }
+            Action::UpdateDialogConfirmCancel => {
+                self.update_confirm = None;
+                self.hover = None;
+                self.focus = None;
+                self.kbd = false;
             }
             Action::ResetSettings => {
                 // 只重置「偏好」，不碰下载队列，也不删已下好的文件
@@ -1036,7 +1101,6 @@ impl AppState {
         }
         true
     }
-
 }
 
 // WinPE 启动盘里的“全新安装”已经在 PE 运行环境内：向导不再有“获取 PE”步骤。
@@ -1046,13 +1110,30 @@ mod pe_fresh_navigation_tests {
 
     fn installable_part() -> Part {
         Part {
-            vol: "Z:".into(), letter: Some('Z'), disk_name: String::new(), disk_index: 0,
-            offset: 0, number: 1, primary: true, active: false, dynamic: false,
-            size: "300 GB".into(), size_bytes: 300_000_000_000,
-            free: "200 GB".into(), free_gb: 200, free_bytes: Some(200_000_000_000),
-            label: String::new(), fs: Some("NTFS".into()), gpt: true,
-            disk_has_esp: true, encrypted: false, locked: false, status: String::new(),
-            current: false, old_system: false, removable: false,
+            vol: "Z:".into(),
+            letter: Some('Z'),
+            disk_name: String::new(),
+            disk_index: 0,
+            offset: 0,
+            number: 1,
+            primary: true,
+            active: false,
+            dynamic: false,
+            size: "300 GB".into(),
+            size_bytes: 300_000_000_000,
+            free: "200 GB".into(),
+            free_gb: 200,
+            free_bytes: Some(200_000_000_000),
+            label: String::new(),
+            fs: Some("NTFS".into()),
+            gpt: true,
+            disk_has_esp: true,
+            encrypted: false,
+            locked: false,
+            status: String::new(),
+            current: false,
+            old_system: false,
+            removable: false,
         }
     }
 
@@ -1063,14 +1144,26 @@ mod pe_fresh_navigation_tests {
         s.step = STEP_TARGET;
         s.parts = vec![installable_part()];
         s.part_sel = 0;
-        s.hw = Some(std::sync::Arc::new(palingenesis_core::hw::Snapshot::default()));
+        s.hw = Some(std::sync::Arc::new(
+            palingenesis_core::hw::Snapshot::default(),
+        ));
         assert!(s.part_lock(&s.parts[0]).is_none(), "测试目标应当可继续");
         s.do_action(Action::Next);
-        assert_eq!(s.step, STEP_CONFIRM, "WinPE 下目标分区的下一步直接到确认，不经过 PE 获取");
-        assert!(matches!(s.peget.phase, PeGetPhase::Idle), "不应启动 PE 获取流程");
+        assert_eq!(
+            s.step, STEP_CONFIRM,
+            "WinPE 下目标分区的下一步直接到确认，不经过 PE 获取"
+        );
+        assert!(
+            matches!(s.peget.phase, PeGetPhase::Idle),
+            "不应启动 PE 获取流程"
+        );
         assert_eq!(install_step_no(Ctx::PeFresh, STEP_CONFIRM), 3);
         assert_eq!(install_step_no(Ctx::PeFresh, STEP_DEPLOY), 4);
-        assert_eq!(install_step_no(Ctx::Desktop, STEP_CONFIRM), 4, "桌面五步流程编号不变");
+        assert_eq!(
+            install_step_no(Ctx::Desktop, STEP_CONFIRM),
+            4,
+            "桌面五步流程编号不变"
+        );
     }
 
     #[test]
@@ -1078,10 +1171,91 @@ mod pe_fresh_navigation_tests {
         let mut s = AppState::new(Ctx::PeFresh);
         s.step = STEP_CONFIRM;
         s.do_action(Action::Back);
-        assert_eq!(s.step, STEP_TARGET, "WinPE 确认页返回目标分区，不回 PE 获取");
+        assert_eq!(
+            s.step, STEP_TARGET,
+            "WinPE 确认页返回目标分区，不回 PE 获取"
+        );
         s.step = STEP_TARGET;
         s.do_action(Action::GotoStep(STEP_PE_GET));
         assert_eq!(s.step, STEP_CONFIRM, "旧调用点传入第 3 步也应直接到确认");
         assert!(matches!(s.peget.phase, PeGetPhase::Idle));
+    }
+}
+
+#[cfg(test)]
+mod update_confirm_tests {
+    use super::*;
+    use crate::platform::update::{
+        CheckOutcome, ReleaseInfo, UpdateChannel, UpdateConfirm, UpdateNotice,
+    };
+
+    fn ready_notice() -> UpdateNotice {
+        UpdateNotice {
+            channel: UpdateChannel::Preview,
+            outcome: Ok(CheckOutcome::DownloadReady {
+                release: ReleaseInfo {
+                    tag: "v9.9.9".into(),
+                    ..Default::default()
+                },
+                zip_path: r"C:\missing\Palingenesis-test.zip".into(),
+            }),
+        }
+    }
+
+    fn app_with_ready_update() -> AppState {
+        let mut s = AppState::new(Ctx::Desktop);
+        s.dl_queue.clear();
+        s.dl_retiring.clear();
+        s.update_dialog = Some(ready_notice());
+        s
+    }
+
+    #[test]
+    fn ready_update_opens_in_app_confirm_not_platform_messagebox() {
+        assert!(
+            !Action::UpdateDialogInstall.is_platform(),
+            "打开确认框必须是状态动作，不能走系统 MessageBox 的平台分支"
+        );
+        assert!(
+            Action::UpdateDialogConfirmInstall.is_platform(),
+            "确认后由平台层执行更新助手"
+        );
+        let mut s = app_with_ready_update();
+        s.do_action(Action::UpdateDialogInstall);
+        assert_eq!(s.update_confirm, Some(UpdateConfirm::Install));
+        assert!(s.update_dialog.is_some(), "确认框下仍保留已下载结果");
+    }
+
+    #[test]
+    fn active_task_shows_self_drawn_busy_prompt() {
+        let mut s = app_with_ready_update();
+        s.peget_busy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        s.do_action(Action::UpdateDialogInstall);
+        assert_eq!(s.update_confirm, Some(UpdateConfirm::Busy));
+        assert!(s.update_dialog.is_some());
+    }
+
+    #[test]
+    fn confirm_cancel_returns_to_ready_dialog_and_close_clears_all() {
+        let mut s = app_with_ready_update();
+        s.do_action(Action::UpdateDialogInstall);
+        s.do_action(Action::UpdateDialogConfirmCancel);
+        assert!(s.update_confirm.is_none());
+        assert!(s.update_dialog.is_some());
+        s.do_action(Action::UpdateDialogClose);
+        assert!(s.update_dialog.is_none());
+        assert!(s.update_confirm.is_none());
+    }
+
+    #[test]
+    fn only_download_ready_opens_confirm() {
+        let mut s = app_with_ready_update();
+        s.update_dialog = Some(UpdateNotice {
+            channel: UpdateChannel::Preview,
+            outcome: Ok(CheckOutcome::Newer(ReleaseInfo::default())),
+        });
+        s.do_action(Action::UpdateDialogInstall);
+        assert!(s.update_confirm.is_none());
     }
 }

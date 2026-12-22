@@ -8,33 +8,35 @@
 
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND,
-    ERROR_SUCCESS, GENERIC_READ, HANDLE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
+    ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW, GetDriveTypeW,
-    GetFileAttributesW, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLogicalDrives, GetVolumeInformationW,
-    GetVolumePathNamesForVolumeNameW, ReadFile, SetFilePointerEx, VerQueryValueW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
+    CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW,
+    GetDriveTypeW, GetFileAttributesW, GetFileVersionInfoSizeW, GetFileVersionInfoW,
+    GetLogicalDrives, GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, ReadFile,
+    SetFilePointerEx, VerQueryValueW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
+};
+use windows::Win32::System::Ioctl::{
+    PropertyStandardQuery, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty,
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, DRIVE_LAYOUT_INFORMATION_EX, GET_LENGTH_INFORMATION,
+    IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_DISK_GET_LENGTH_INFO, IOCTL_STORAGE_QUERY_PROPERTY,
+    PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, STORAGE_DEVICE_DESCRIPTOR,
+    STORAGE_PROPERTY_QUERY, VOLUME_DISK_EXTENTS,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegLoadKeyW, RegOpenKeyExW, RegQueryValueExW, RegUnLoadKeyW, HKEY,
+    HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ,
+};
+use windows::Win32::System::SystemInformation::{
+    GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, RelationProcessorCore, MEMORYSTATUSEX,
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+};
 use windows::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
 use windows::Win32::System::WindowsProgramming::GetFirmwareEnvironmentVariableW;
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::System::Ioctl::{
-    PropertyStandardQuery, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
-    DRIVE_LAYOUT_INFORMATION_EX, GET_LENGTH_INFORMATION, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_DISK_GET_LENGTH_INFO,
-    IOCTL_STORAGE_QUERY_PROPERTY, PARTITION_INFORMATION_EX,
-    PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY, VOLUME_DISK_EXTENTS,
-};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegLoadKeyW, RegOpenKeyExW, RegQueryValueExW, RegUnLoadKeyW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    REG_DWORD, REG_SZ,
-};
-use windows::Win32::System::SystemInformation::{
-    GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, RelationProcessorCore,
-    MEMORYSTATUSEX, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
-};
 
 // ---------------------------------------------------------------- 数据模型
 
@@ -215,7 +217,9 @@ impl Snapshot {
     }
 
     pub fn current_disk(&self) -> Option<&DiskInfo> {
-        self.disks.iter().find(|d| d.parts.iter().any(|p| p.current))
+        self.disks
+            .iter()
+            .find(|d| d.parts.iter().any(|p| p.current))
     }
 
     /// 纯文本转储(`--hw-dump` 用,便于与 Get-Disk 对照)。
@@ -353,9 +357,17 @@ pub fn probe() -> Snapshot {
     // SMBIOS 读到 BIOS 厂商后再判虚拟机
     if let Some(v) = &snap.firmware.bios_vendor {
         let v = v.to_ascii_lowercase();
-        snap.memory.is_vm = ["hyper-v", "vmware", "virtualbox", "innotek", "qemu", "bochs", "parallels"]
-            .iter()
-            .any(|k| v.contains(k));
+        snap.memory.is_vm = [
+            "hyper-v",
+            "vmware",
+            "virtualbox",
+            "innotek",
+            "qemu",
+            "bochs",
+            "parallels",
+        ]
+        .iter()
+        .any(|k| v.contains(k));
     }
     snap
 }
@@ -423,7 +435,13 @@ fn installed_os(vols: &[Vol], diag: &mut Vec<String>) -> Option<OsInfo> {
     }
     let hive = to_wide(&format!("{}Windows\\System32\\config\\SOFTWARE", root.name));
     let sub = to_wide("PalingenesisOffline");
-    let loaded = unsafe { RegLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(hive.as_ptr())) };
+    let loaded = unsafe {
+        RegLoadKeyW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sub.as_ptr()),
+            PCWSTR(hive.as_ptr()),
+        )
+    };
     if loaded == ERROR_SUCCESS {
         let base = r"PalingenesisOffline\Microsoft\Windows NT\CurrentVersion";
         info.product = reg_string(base, "ProductName");
@@ -433,8 +451,8 @@ fn installed_os(vols: &[Vol], diag: &mut Vec<String>) -> Option<OsInfo> {
         info.display_version =
             reg_string(base, "DisplayVersion").or_else(|| reg_string(base, "ReleaseId"));
         if info.build.is_none() {
-            info.build = reg_string(base, "CurrentBuildNumber")
-                .or_else(|| reg_string(base, "CurrentBuild"));
+            info.build =
+                reg_string(base, "CurrentBuildNumber").or_else(|| reg_string(base, "CurrentBuild"));
         }
         let _ = unsafe { RegUnLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr())) };
     } else {
@@ -470,7 +488,13 @@ fn file_build(path: &str) -> Option<u32> {
             return None;
         }
         let mut buf = vec![0u8; size as usize];
-        GetFileVersionInfoW(PCWSTR(w.as_ptr()), 0, size, buf.as_mut_ptr() as *mut std::ffi::c_void).ok()?;
+        GetFileVersionInfoW(
+            PCWSTR(w.as_ptr()),
+            0,
+            size,
+            buf.as_mut_ptr() as *mut std::ffi::c_void,
+        )
+        .ok()?;
         let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let mut len = 0u32;
         let root = to_wide("\\");
@@ -492,7 +516,6 @@ fn file_build(path: &str) -> Option<u32> {
     }
 }
 
-
 /// 逻辑卷数量（盘符位图），一块盘都枚举不到时用于「按卷统计」。
 fn logical_volume_count() -> usize {
     let mask = unsafe { GetLogicalDrives() };
@@ -507,7 +530,11 @@ fn edition_cn(raw: &str) -> Option<String> {
     }
     // EditionID 可能是 `ProfessionalWorkstation`，而英文 os_info / 注册表在部分系统上
     // 会给出 `Windows 10 Pro for Workstations` 之类的自然语言串；统一去掉空格和符号后匹配。
-    let c: String = raw.to_ascii_lowercase().chars().filter(|ch| ch.is_ascii_alphanumeric()).collect();
+    let c: String = raw
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect();
     let v = if c.contains("professionalworkstation")
         || c.contains("professionalforworkstation")
         || c.contains("proforworkstation")
@@ -540,10 +567,7 @@ fn edition_cn(raw: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- 固件
 
-fn probe_firmware(
-    diag: &mut Vec<String>,
-    smbios: Option<&smbioslib::SMBiosData>,
-) -> FirmwareInfo {
+fn probe_firmware(diag: &mut Vec<String>, smbios: Option<&smbioslib::SMBiosData>) -> FirmwareInfo {
     // FirmwareType: kernel32 的 GetFirmwareType 是 Win8+，动态取地址以兼容 Win7
     let kind = get_firmware_type().or_else(|| {
         // 回退：注册表 PEFirmwareType(2=UEFI)；PE 下也存在
@@ -619,9 +643,17 @@ fn probe_tpm() -> Option<String> {
         // P1-22：系统 DLL 用 System32 完整路径，不走裸名 / 当前目录搜索。
         let name = to_wide(&crate::system32("tbs.dll"));
         let h = LoadLibraryW(PCWSTR(name.as_ptr())).ok()?;
-        let p = windows::Win32::System::LibraryLoader::GetProcAddress(h, windows::core::s!("Tbsi_GetDeviceInfo"))?;
+        let p = windows::Win32::System::LibraryLoader::GetProcAddress(
+            h,
+            windows::core::s!("Tbsi_GetDeviceInfo"),
+        )?;
         let f: FnGet = std::mem::transmute(p);
-        let mut info = DevInfo { struct_version: 1, tpm_version: 0, iface_type: 0, imp_revision: 0 };
+        let mut info = DevInfo {
+            struct_version: 1,
+            tpm_version: 0,
+            iface_type: 0,
+            imp_revision: 0,
+        };
         let rc = f(
             std::mem::size_of::<DevInfo>() as u32,
             &mut info as *mut _ as *mut std::ffi::c_void,
@@ -640,8 +672,14 @@ fn probe_tpm() -> Option<String> {
 fn get_firmware_type() -> Option<FirmKind> {
     type FnGet = unsafe extern "system" fn(*mut i32) -> i32;
     unsafe {
-        let k32 = windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::w!("kernel32.dll")).ok()?;
-        let p = windows::Win32::System::LibraryLoader::GetProcAddress(k32, windows::core::s!("GetFirmwareType"))?;
+        let k32 = windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::w!(
+            "kernel32.dll"
+        ))
+        .ok()?;
+        let p = windows::Win32::System::LibraryLoader::GetProcAddress(
+            k32,
+            windows::core::s!("GetFirmwareType"),
+        )?;
         let f: FnGet = std::mem::transmute(p);
         let mut t: i32 = 0;
         if f(&mut t) != 0 {
@@ -660,12 +698,19 @@ fn smbios_bios(data: &smbioslib::SMBiosData) -> (Option<String>, Option<String>)
     let Some(bios): Option<smbioslib::SMBiosInformation> = data.first() else {
         return (None, None);
     };
-    (nonempty(bios.vendor().to_string()), nonempty(bios.version().to_string()))
+    (
+        nonempty(bios.vendor().to_string()),
+        nonempty(bios.version().to_string()),
+    )
 }
 
 fn nonempty(s: String) -> Option<String> {
     let s = s.trim().to_string();
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 /// 只读补充：处理器 / 主板身份。跟内存一样走 SMBIOS，不引入 WMI / COM。
@@ -705,7 +750,8 @@ fn os_processor_counts() -> Option<(u32, u32)> {
             if !off.is_multiple_of(align) {
                 return None;
             }
-            let rec = (buf.as_ptr() as *const u8).add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+            let rec = (buf.as_ptr() as *const u8).add(off)
+                as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
             let size = (*rec).Size as usize;
             if size < 8 || off + size > total {
                 return None;
@@ -724,7 +770,11 @@ fn os_processor_counts() -> Option<(u32, u32)> {
 
 /// 拓扑 API 不可用时的后备：SMBIOS 的核数 / 线程数必须落在 Windows 实际逻辑处理器数以内，
 /// 否则视为虚拟固件误报，回退到 Windows 的可用逻辑处理器数（按核心显示，不编造线程数）。
-fn reconcile_cpu_counts(raw_cores: Option<u32>, raw_threads: Option<u32>, logical: u32) -> (Option<u32>, Option<u32>) {
+fn reconcile_cpu_counts(
+    raw_cores: Option<u32>,
+    raw_threads: Option<u32>,
+    logical: u32,
+) -> (Option<u32>, Option<u32>) {
     if logical == 0 {
         return (raw_cores, raw_threads);
     }
@@ -843,7 +893,11 @@ fn probe_board_cpu(
 /// 这正是 Windows 系统信息 / WMI `MaxClockSpeed` 使用的标称值；不是实时频率。
 fn os_nominal_clock_mhz() -> Option<u32> {
     let v = reg_dword(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz")?;
-    if (100..=100_000).contains(&v) { Some(v) } else { None }
+    if (100..=100_000).contains(&v) {
+        Some(v)
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------- 内存
@@ -862,10 +916,7 @@ pub fn available_memory() -> Option<u64> {
     }
 }
 
-fn probe_memory(
-    diag: &mut Vec<String>,
-    smbios: Option<&smbioslib::SMBiosData>,
-) -> MemoryInfo {
+fn probe_memory(diag: &mut Vec<String>, smbios: Option<&smbioslib::SMBiosData>) -> MemoryInfo {
     let mut mem = MemoryInfo::default();
     let mut ms = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -960,7 +1011,11 @@ fn probe_disks(vols: &[Vol]) -> (Vec<DiskInfo>, usize, Vec<String>) {
         diag.push("FVE: fveapi.dll 不可用，BitLocker 改读分区首扇区签名".into());
     }
     // 当前系统盘：优先「卷里确实有 Windows」（PE 下 GetWindowsDirectoryW 指向内存盘）
-    let current = vols.iter().filter(|v| v.has_windows).filter_map(|v| v.disk).min();
+    let current = vols
+        .iter()
+        .filter(|v| v.has_windows)
+        .filter_map(|v| v.disk)
+        .min();
     let mut disks = Vec::new();
     let mut unidentified = 0usize;
     for i in 0..32u32 {
@@ -1033,7 +1088,9 @@ fn probe_disks(vols: &[Vol]) -> (Vec<DiskInfo>, usize, Vec<String>) {
 }
 
 fn open_physical(i: u32) -> Result<HANDLE, u32> {
-    let path: Vec<u16> = format!("\\\\.\\PhysicalDrive{i}\0").encode_utf16().collect();
+    let path: Vec<u16> = format!("\\\\.\\PhysicalDrive{i}\0")
+        .encode_utf16()
+        .collect();
     unsafe {
         CreateFileW(
             PCWSTR(path.as_ptr()),
@@ -1124,14 +1181,12 @@ fn read_first_sector(h: HANDLE) -> Option<Vec<u8>> {
 /// `None` = 读不到 MBR 分区表，调用方必须中止而不是猜。
 pub fn mbr_active_parts(index: u32) -> Option<Vec<u32>> {
     let h = open_physical(index).ok()?;
-    let out = read_first_sector(h)
-        .and_then(|b| parse_mbr(&b))
-        .map(|m| {
-            (0..4)
-                .filter(|i| m.slots[*i].active)
-                .map(|i| i as u32 + 1)
-                .collect::<Vec<_>>()
-        });
+    let out = read_first_sector(h).and_then(|b| parse_mbr(&b)).map(|m| {
+        (0..4)
+            .filter(|i| m.slots[*i].active)
+            .map(|i| i as u32 + 1)
+            .collect::<Vec<_>>()
+    });
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(h);
     }
@@ -1270,7 +1325,8 @@ fn read_drive_layout(h: HANDLE) -> Option<Vec<u8>> {
         if returned < header_min {
             return None;
         }
-        let count = unsafe { (*(buf.as_ptr() as *const DRIVE_LAYOUT_INFORMATION_EX)).PartitionCount };
+        let count =
+            unsafe { (*(buf.as_ptr() as *const DRIVE_LAYOUT_INFORMATION_EX)).PartitionCount };
         let need = layout_required_bytes(count, returned)?;
         if need > buf.len() {
             return None;
@@ -1322,10 +1378,7 @@ fn disk_layout(h: HANDLE) -> Option<(PartStyle, Vec<PartInfo>, bool, bool)> {
                 } else {
                     None
                 };
-                (
-                    slot.is_some(),
-                    slot.map(|s| s.active).unwrap_or(false),
-                )
+                (slot.is_some(), slot.map(|s| s.active).unwrap_or(false))
             }
             _ => (true, false),
         };
@@ -1351,21 +1404,56 @@ fn disk_layout(h: HANDLE) -> Option<(PartStyle, Vec<PartInfo>, bool, bool)> {
 
 /// GPT 的 LDM 元数据 / 数据分区（动态磁盘/存储池）。
 fn gpt_is_ldm(g: GUID) -> bool {
-    guid_is(g, 0x5808_C8AA, 0x7E8F, 0x42E0, [0x85, 0xD2, 0xE1, 0xE9, 0x04, 0x34, 0xCF, 0xB3])
-        || guid_is(g, 0xAF9B_60A0, 0x1431, 0x4F62, [0xBC, 0x68, 0x33, 0x11, 0x71, 0x4A, 0x69, 0xAD])
+    guid_is(
+        g,
+        0x5808_C8AA,
+        0x7E8F,
+        0x42E0,
+        [0x85, 0xD2, 0xE1, 0xE9, 0x04, 0x34, 0xCF, 0xB3],
+    ) || guid_is(
+        g,
+        0xAF9B_60A0,
+        0x1431,
+        0x4F62,
+        [0xBC, 0x68, 0x33, 0x11, 0x71, 0x4A, 0x69, 0xAD],
+    )
 }
 
 fn partition_kind(style: PartStyle, p: &PARTITION_INFORMATION_EX) -> PartKind {
     match style {
         PartStyle::Gpt => {
             let g = unsafe { p.Anonymous.Gpt.PartitionType };
-            if guid_is(g, 0xC12A_7328, 0xF81F, 0x11D2, [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]) {
+            if guid_is(
+                g,
+                0xC12A_7328,
+                0xF81F,
+                0x11D2,
+                [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B],
+            ) {
                 PartKind::Esp
-            } else if guid_is(g, 0xE3C9_E316, 0x0B5C, 0x4DB8, [0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE]) {
+            } else if guid_is(
+                g,
+                0xE3C9_E316,
+                0x0B5C,
+                0x4DB8,
+                [0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE],
+            ) {
                 PartKind::Msr
-            } else if guid_is(g, 0xDE94_BBA4, 0x06D1, 0x4D40, [0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC]) {
+            } else if guid_is(
+                g,
+                0xDE94_BBA4,
+                0x06D1,
+                0x4D40,
+                [0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC],
+            ) {
                 PartKind::Recovery
-            } else if guid_is(g, 0xEBD0_A0A2, 0xB9E5, 0x4433, [0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7]) {
+            } else if guid_is(
+                g,
+                0xEBD0_A0A2,
+                0xB9E5,
+                0x4433,
+                [0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7],
+            ) {
                 PartKind::Data
             } else {
                 PartKind::Other
@@ -1433,7 +1521,11 @@ fn disk_descriptor(h: HANDLE) -> Option<(Option<String>, BusKind, bool)> {
             }
             s.push_str(p.trim());
         }
-        if s.is_empty() { None } else { Some(s) }
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
     };
     let bus = bus_kind(d.BusType);
     Some((model, bus, d.RemovableMedia.as_bool()))
@@ -1627,7 +1719,9 @@ fn enum_volumes(diag: &mut Vec<String>) -> Vec<Vol> {
             break;
         }
     }
-    unsafe { let _ = FindVolumeClose(h); }
+    unsafe {
+        let _ = FindVolumeClose(h);
+    }
     out
 }
 
@@ -1687,7 +1781,16 @@ fn read_volume(name: &str) -> Vol {
     // 容量
     let mut total = 0u64;
     let mut free = 0u64;
-    if unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), None, Some(&mut total), Some(&mut free)) }.is_ok() {
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            None,
+            Some(&mut total),
+            Some(&mut free),
+        )
+    }
+    .is_ok()
+    {
         v.total = Some(total);
         v.free = Some(free);
     }
@@ -1698,7 +1801,9 @@ fn read_volume(name: &str) -> Vol {
         v.removable = dt == 2; // DRIVE_REMOVABLE
     }
     // 所属物理盘 + 偏移
-    let open_path: Vec<u16> = format!("{}\0", name.trim_end_matches('\\')).encode_utf16().collect();
+    let open_path: Vec<u16> = format!("{}\0", name.trim_end_matches('\\'))
+        .encode_utf16()
+        .collect();
     if let Ok(h) = unsafe {
         CreateFileW(
             PCWSTR(open_path.as_ptr()),
@@ -1774,10 +1879,7 @@ fn attach_volumes(
 ) -> Vec<PartInfo> {
     let mut out = parts;
     for p in out.iter_mut() {
-        if let Some(v) = vols
-            .iter()
-            .find(|v| v.disk == Some((disk_index, p.offset)))
-        {
+        if let Some(v) = vols.iter().find(|v| v.disk == Some((disk_index, p.offset))) {
             p.letter = v.letter;
             p.label = v.label.clone();
             p.fs = v.fs.clone();
@@ -1813,7 +1915,8 @@ fn mark_current(parts: &mut [PartInfo], disk_index: u32, current: Option<(u32, u
         }
     }
     let mut buf = vec![0u16; 512];
-    let n = unsafe { windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut buf)) };
+    let n =
+        unsafe { windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut buf)) };
     if n == 0 {
         return;
     }
@@ -1851,8 +1954,20 @@ fn u16z(buf: &[u16]) -> String {
 fn reg_open(path: &str) -> Option<HKEY> {
     let wide = to_wide(path);
     let mut h = HKEY::default();
-    let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut h) };
-    if r.is_ok() { Some(h) } else { None }
+    let r = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(wide.as_ptr()),
+            0,
+            KEY_READ,
+            &mut h,
+        )
+    };
+    if r.is_ok() {
+        Some(h)
+    } else {
+        None
+    }
 }
 
 fn reg_string(path: &str, name: &str) -> Option<String> {
@@ -1930,20 +2045,43 @@ mod tests {
     fn file_build_reads_kernel_version() {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
         let path = format!(r"{root}\System32\ntoskrnl.exe");
-        let build = super::file_build(&path).unwrap_or_else(|| super::file_build(r"C:\Windows\System32\ntdll.dll").expect("读不到内核文件版本"));
+        let build = super::file_build(&path).unwrap_or_else(|| {
+            super::file_build(r"C:\Windows\System32\ntdll.dll").expect("读不到内核文件版本")
+        });
         assert!(build >= 7600, "build 不合理: {build}");
     }
 
     #[test]
     fn edition_names_cover_english_vm_strings() {
-        assert_eq!(super::edition_cn("Windows 10 Pro for Workstations").as_deref(), Some("专业工作站版"));
-        assert_eq!(super::edition_cn("Windows 10 Pro").as_deref(), Some("专业版"));
-        assert_eq!(super::edition_cn("Windows 10 Home").as_deref(), Some("家庭版"));
-        assert_eq!(super::edition_cn("Windows 10 Pro Education").as_deref(), Some("专业教育版"));
-        assert_eq!(super::edition_cn("Windows 10 Enterprise LTSC").as_deref(), Some("企业版 LTSC"));
-        assert_eq!(super::edition_cn("ProfessionalWorkstation").as_deref(), Some("专业工作站版"));
+        assert_eq!(
+            super::edition_cn("Windows 10 Pro for Workstations").as_deref(),
+            Some("专业工作站版")
+        );
+        assert_eq!(
+            super::edition_cn("Windows 10 Pro").as_deref(),
+            Some("专业版")
+        );
+        assert_eq!(
+            super::edition_cn("Windows 10 Home").as_deref(),
+            Some("家庭版")
+        );
+        assert_eq!(
+            super::edition_cn("Windows 10 Pro Education").as_deref(),
+            Some("专业教育版")
+        );
+        assert_eq!(
+            super::edition_cn("Windows 10 Enterprise LTSC").as_deref(),
+            Some("企业版 LTSC")
+        );
+        assert_eq!(
+            super::edition_cn("ProfessionalWorkstation").as_deref(),
+            Some("专业工作站版")
+        );
         // 已是本地化文案时保持原样。
-        assert_eq!(super::edition_cn("专业工作站版").as_deref(), Some("专业工作站版"));
+        assert_eq!(
+            super::edition_cn("专业工作站版").as_deref(),
+            Some("专业工作站版")
+        );
     }
 
     #[test]
@@ -1954,7 +2092,10 @@ mod tests {
             super::drive_letter_from_multi(&multi("C:\\Mounts\\Data\\\0F:\\\0\0")),
             Some('F')
         );
-        assert_eq!(super::drive_letter_from_multi(&multi("D:\\\0\0")), Some('D'));
+        assert_eq!(
+            super::drive_letter_from_multi(&multi("D:\\\0\0")),
+            Some('D')
+        );
         assert_eq!(
             super::drive_letter_from_multi(&multi("C:\\Mounts\\Data\\\0\0")),
             None
@@ -2047,10 +2188,8 @@ mod tests {
         assert!(!modules[0].speed_is_max);
 
         // 空表/只有 End-of-Table：纯函数返回空，不 panic（真实机器读不到表时的退化路径）。
-        let empty = smbioslib::SMBiosData::from_vec_and_version(
-            record(127, 0xFFFF, &[], &[]),
-            None,
-        );
+        let empty =
+            smbioslib::SMBiosData::from_vec_and_version(record(127, 0xFFFF, &[], &[]), None);
         assert_eq!(super::smbios_bios(&empty), (None, None));
         assert!(super::smbios_memory_modules(&empty).is_empty());
         let mut b2 = super::BoardInfo::default();
@@ -2063,8 +2202,12 @@ mod tests {
 
     #[test]
     fn windows_cpu_topology_is_readable() {
-        let (cores, logical) = super::os_processor_counts().expect("当前 Windows 应能读到处理器拓扑");
-        assert!(cores >= 1 && logical >= cores, "不合理拓扑: {cores} 核 / {logical} 逻辑处理器");
+        let (cores, logical) =
+            super::os_processor_counts().expect("当前 Windows 应能读到处理器拓扑");
+        assert!(
+            cores >= 1 && logical >= cores,
+            "不合理拓扑: {cores} 核 / {logical} 逻辑处理器"
+        );
     }
 
     #[test]
@@ -2076,14 +2219,32 @@ mod tests {
     #[test]
     fn vm_cpu_counts_fall_back_when_smbios_is_impossible() {
         // 4 vCPU 的 VMware 曾在 SMBIOS 里报 36 核；超过实际逻辑处理器数时必须丢弃。
-        assert_eq!(super::reconcile_cpu_counts(Some(36), None, 4), (Some(4), None));
-        assert_eq!(super::reconcile_cpu_counts(Some(36), Some(36), 4), (Some(4), None));
+        assert_eq!(
+            super::reconcile_cpu_counts(Some(36), None, 4),
+            (Some(4), None)
+        );
+        assert_eq!(
+            super::reconcile_cpu_counts(Some(36), Some(36), 4),
+            (Some(4), None)
+        );
         assert_eq!(super::reconcile_cpu_counts(None, None, 4), (Some(4), None));
         // 物理机正常值保留；线程数超过逻辑处理器同样丢弃。
-        assert_eq!(super::reconcile_cpu_counts(Some(8), Some(16), 16), (Some(8), Some(16)));
-        assert_eq!(super::reconcile_cpu_counts(Some(4), Some(4), 4), (Some(4), Some(4)));
-        assert_eq!(super::reconcile_cpu_counts(Some(4), Some(8), 4), (Some(4), None));
-        assert_eq!(super::reconcile_cpu_counts(None, Some(4), 4), (None, Some(4)));
+        assert_eq!(
+            super::reconcile_cpu_counts(Some(8), Some(16), 16),
+            (Some(8), Some(16))
+        );
+        assert_eq!(
+            super::reconcile_cpu_counts(Some(4), Some(4), 4),
+            (Some(4), Some(4))
+        );
+        assert_eq!(
+            super::reconcile_cpu_counts(Some(4), Some(8), 4),
+            (Some(4), None)
+        );
+        assert_eq!(
+            super::reconcile_cpu_counts(None, Some(4), 4),
+            (None, Some(4))
+        );
     }
 
     fn mbr_with(slots: [u8; 4]) -> [u8; 512] {
@@ -2125,8 +2286,14 @@ mod tests {
             let p = crate::system32(name);
             assert!(std::path::Path::new(&p).is_absolute(), "not absolute: {p}");
             let low = p.to_ascii_lowercase();
-            assert!(low.ends_with(&format!(r"\system32\{}", name.to_ascii_lowercase())), "unexpected: {p}");
-            assert!(!p.eq_ignore_ascii_case(name), "must never be a bare DLL name");
+            assert!(
+                low.ends_with(&format!(r"\system32\{}", name.to_ascii_lowercase())),
+                "unexpected: {p}"
+            );
+            assert!(
+                !p.eq_ignore_ascii_case(name),
+                "must never be a bare DLL name"
+            );
         }
     }
 
@@ -2135,15 +2302,27 @@ mod tests {
     fn missing_disk_error_is_skipped_not_fatal() {
         use super::DiskOpenAction;
         let missing = windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.0;
-        assert_eq!(super::classify_disk_open_error(missing, 0), DiskOpenAction::MissingSkip);
-        assert_eq!(super::classify_disk_open_error(missing, 7), DiskOpenAction::MissingSkip);
+        assert_eq!(
+            super::classify_disk_open_error(missing, 0),
+            DiskOpenAction::MissingSkip
+        );
+        assert_eq!(
+            super::classify_disk_open_error(missing, 7),
+            DiskOpenAction::MissingSkip
+        );
         assert_eq!(
             super::classify_disk_open_error(windows::Win32::Foundation::ERROR_PATH_NOT_FOUND.0, 4),
             DiskOpenAction::MissingSkip
         );
         // 0 号盘权限不足仍是致命诊断；非 0 号盘的其他失败计入 unidentified。
-        assert_eq!(super::classify_disk_open_error(5, 0), DiskOpenAction::FirstFatal);
-        assert_eq!(super::classify_disk_open_error(5, 2), DiskOpenAction::Unidentified);
+        assert_eq!(
+            super::classify_disk_open_error(5, 0),
+            DiskOpenAction::FirstFatal
+        );
+        assert_eq!(
+            super::classify_disk_open_error(5, 2),
+            DiskOpenAction::Unidentified
+        );
     }
 
     /// P1-18：PartitionCount 与返回长度不一致时必须判定为损坏布局，不能越界读取分区项。

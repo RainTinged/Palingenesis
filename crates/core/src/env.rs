@@ -2,7 +2,9 @@
 
 use windows::core::w;
 use windows::Win32::Foundation::ERROR_SUCCESS;
-use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+};
 
 /// 检测是否运行在 WinPE/WinRE 中。
 /// 主依据：WinPE 会在 `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` 留下标记键。
@@ -58,14 +60,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let sys32 = base.join("System32");
         std::fs::create_dir_all(&sys32).unwrap();
-        assert!(!winpe_shell_marker_in(&sys32), "空的 System32 不能误判成 WinPE");
+        assert!(
+            !winpe_shell_marker_in(&sys32),
+            "空的 System32 不能误判成 WinPE"
+        );
         std::fs::write(sys32.join("kernel32.dll"), b"not a real dll").unwrap();
-        assert!(!winpe_shell_marker_in(&sys32), "普通系统文件不能当成 PE 标记");
+        assert!(
+            !winpe_shell_marker_in(&sys32),
+            "普通系统文件不能当成 PE 标记"
+        );
         std::fs::write(sys32.join("pecmd.ini"), b"PE shell").unwrap();
-        assert!(winpe_shell_marker_in(&sys32), "pecmd.ini 是 FirPE 等定制 PE 的专属启动脚本");
+        assert!(
+            winpe_shell_marker_in(&sys32),
+            "pecmd.ini 是 FirPE 等定制 PE 的专属启动脚本"
+        );
         let _ = std::fs::remove_file(sys32.join("pecmd.ini"));
         std::fs::write(sys32.join("winpeshl.exe"), b"MZ").unwrap();
-        assert!(winpe_shell_marker_in(&sys32), "winpeshl.exe 是标准 WinPE 的专属组件");
+        assert!(
+            winpe_shell_marker_in(&sys32),
+            "winpeshl.exe 是标准 WinPE 的专属组件"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

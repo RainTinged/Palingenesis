@@ -18,10 +18,7 @@ impl AppState {
                     .unwrap_or('C')
                     .to_ascii_uppercase()
             });
-        format!(
-            "{store}:{}",
-            palingenesis_core::options::REG_BACKUP_SUBDIR
-        )
+        format!("{store}:{}", palingenesis_core::options::REG_BACKUP_SUBDIR)
     }
 
     /// 设置页显示的注册表备份位置：自定义优先，否则显示当前存储分区的完整默认路径。
@@ -151,13 +148,11 @@ impl AppState {
             self.bk_env_at = Some(std::time::Instant::now());
             self.bk_env = Some(env);
         }
-        self.bk_env
-            .clone()
-            .unwrap_or(BkEnv {
-                dir_state: palingenesis_core::dl::DirState::Missing,
-                free_bytes: None,
-                source_gb: None,
-            })
+        self.bk_env.clone().unwrap_or(BkEnv {
+            dir_state: palingenesis_core::dl::DirState::Missing,
+            free_bytes: None,
+            source_gb: None,
+        })
     }
 
     /// 备份页空闲定时器（1s）：快照过期才探测；只在内容变化时请求重绘。
@@ -175,5 +170,4 @@ impl AppState {
     pub fn start_backup(&mut self) {
         let _ = self.do_action(Action::StartBackup);
     }
-
 }

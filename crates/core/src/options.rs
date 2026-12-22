@@ -158,7 +158,8 @@ pub struct InstallOptions {
     pub computer_name: String,
     pub username: String,
     pub password: String,
-    pub auto_logon: bool,
+    /// 无人值守：跳过 OOBE 页面、一次性自动登录并完成首次设置。
+    pub unattended: bool,
     pub reg_files: Vec<String>,
     /// 原注册表备份目录（空 = 存储分区默认 `\Palingenesis\RegBackup`）
     pub reg_backup_dir: String,
@@ -220,18 +221,52 @@ pub fn validate_username(user: &str) -> Result<(), String> {
 }
 
 impl InstallOptions {
+    /// 实际生效的用户名：无人值守且用户名留空时，用 Windows 内置管理员账户名 Administrator。
+    pub fn effective_username(&self) -> &str {
+        let u = self.username.trim();
+        if u.is_empty() && self.unattended {
+            "Administrator"
+        } else {
+            u
+        }
+    }
+
+    /// 核心兜底：无人值守开启时，忽略互斥的「跳过 Win11 联网账户要求」；
+    /// 用户名为空则补成 Administrator（WinNTSetup 模板语义）。
+    pub fn normalize_unattended(&mut self) {
+        if self.unattended {
+            self.bypass_nro = false;
+            if self.username.trim().is_empty() {
+                self.username = "Administrator".to_string();
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.computer_name.trim().is_empty()
             && self.username.trim().is_empty()
+            && !self.unattended
             && self.reg_files.is_empty()
             && !self.desktop_this_pc
             && !self.disable_uac
             && !self.block_bitlocker_auto
             && !self.bypass_nro
             && !self.bypass_win11_hw
-            && self.hook_after_apply.as_ref().map(|h| h.is_empty()).unwrap_or(true)
-            && self.hook_setup.as_ref().map(|h| h.is_empty()).unwrap_or(true)
-            && self.hook_first_logon.as_ref().map(|h| h.is_empty()).unwrap_or(true)
+            && self
+                .hook_after_apply
+                .as_ref()
+                .map(|h| h.is_empty())
+                .unwrap_or(true)
+            && self
+                .hook_setup
+                .as_ref()
+                .map(|h| h.is_empty())
+                .unwrap_or(true)
+            && self
+                .hook_first_logon
+                .as_ref()
+                .map(|h| h.is_empty())
+                .unwrap_or(true)
             && !self.clear_other_disks
             && !self.force_nvme
             && !self.force_usb3_all
@@ -266,9 +301,9 @@ fn file_identity(path: &Path) -> Result<Option<(u32, u64)>, String> {
         CloseHandle, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     let shown = path.to_string_lossy().to_string();
     let w = wide(&shown);
@@ -351,10 +386,7 @@ fn backup_hive_once(
         }
     }
     if let Err(e) = std::fs::create_dir_all(dir) {
-        let msg = format!(
-            "注册表备份目录不可用：{}（{e}）",
-            dir.display()
-        );
+        let msg = format!("注册表备份目录不可用：{}（{e}）", dir.display());
         log(&msg);
         return Err(msg);
     }
@@ -396,8 +428,7 @@ fn backup_hive_once(
 }
 
 /// 注册表备份自动回退到存储分区默认目录时，PE 续跑屏卡片显示的运行时语句。
-pub const REG_FALLBACK_RUNTIME_MSG: &str =
-    "已自动回退到存储分区默认目录，正在写入离线注册表…";
+pub const REG_FALLBACK_RUNTIME_MSG: &str = "已自动回退到存储分区默认目录，正在写入离线注册表…";
 
 /// 实际使用的备份目录：`primary` 为设置目录，失败/撞原目录时回退到 `fallback`
 ///（存储分区默认目录，永不回退到会被格式化的目标盘）。
@@ -468,7 +499,10 @@ fn backup_hive_file(
         return Ok(());
     }
     if fallback != dir {
-        log(&format!("改用存储分区默认注册表备份目录：{}", fallback.display()));
+        log(&format!(
+            "改用存储分区默认注册表备份目录：{}",
+            fallback.display()
+        ));
         plan.notify_fallback();
         if backup_hive_once(&src, name, &fallback, log).is_ok() {
             return Ok(());
@@ -502,19 +536,33 @@ impl Hive {
         unsafe {
             let _ = RegUnLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sw.as_ptr()));
         }
-        let r = unsafe { RegLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sw.as_ptr()), PCWSTR(pw.as_ptr())) };
+        let r =
+            unsafe { RegLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sw.as_ptr()), PCWSTR(pw.as_ptr())) };
         if r != ERROR_SUCCESS {
             return Err(format!("加载离线 hive 失败：{path}（错误 {}）", r.0));
         }
         log(&format!("离线 hive 已加载：{path} → HKLM\\{sub}"));
-        Ok(Self { sub: sub.to_string(), loaded: true })
+        Ok(Self {
+            sub: sub.to_string(),
+            loaded: true,
+        })
     }
 
     fn root(&self) -> windows::Win32::System::Registry::HKEY {
-        use windows::Win32::System::Registry::{RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS};
+        use windows::Win32::System::Registry::{
+            RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS,
+        };
         let path = wide(&self.sub);
         let mut h = HKEY::default();
-        let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, windows::core::PCWSTR(path.as_ptr()), 0, KEY_ALL_ACCESS, &mut h) };
+        let r = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                windows::core::PCWSTR(path.as_ptr()),
+                0,
+                KEY_ALL_ACCESS,
+                &mut h,
+            )
+        };
         if r.is_ok() {
             h
         } else {
@@ -522,9 +570,18 @@ impl Hive {
         }
     }
 
-    fn set_bytes(&self, subkey: &str, name: Option<&str>, ty: windows::Win32::System::Registry::REG_VALUE_TYPE, data: &[u8]) -> Result<(), String> {
+    fn set_bytes(
+        &self,
+        subkey: &str,
+        name: Option<&str>,
+        ty: windows::Win32::System::Registry::REG_VALUE_TYPE,
+        data: &[u8],
+    ) -> Result<(), String> {
         use windows::core::PCWSTR;
-        use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, KEY_ALL_ACCESS, KEY_WRITE, REG_OPTION_NON_VOLATILE};
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegSetValueExW, KEY_ALL_ACCESS, KEY_WRITE,
+            REG_OPTION_NON_VOLATILE,
+        };
         let root = self.root();
         if root.is_invalid() {
             return Err(format!("打开离线 hive 根失败：{}", self.sub));
@@ -552,7 +609,10 @@ impl Hive {
         let r = unsafe {
             RegSetValueExW(
                 h,
-                name_w.as_ref().map(|v| PCWSTR(v.as_ptr())).unwrap_or(PCWSTR::null()),
+                name_w
+                    .as_ref()
+                    .map(|v| PCWSTR(v.as_ptr()))
+                    .unwrap_or(PCWSTR::null()),
                 0,
                 ty,
                 Some(data),
@@ -560,7 +620,10 @@ impl Hive {
         };
         let _ = unsafe { RegCloseKey(h) };
         if r.is_err() {
-            return Err(format!("写离线注册表值失败：{subkey}\\{name:?}（错误 {}）", r.0));
+            return Err(format!(
+                "写离线注册表值失败：{subkey}\\{name:?}（错误 {}）",
+                r.0
+            ));
         }
         Ok(())
     }
@@ -568,8 +631,7 @@ impl Hive {
     fn get_dword(&self, subkey: &str, name: &str) -> Option<u32> {
         use windows::core::PCWSTR;
         use windows::Win32::System::Registry::{
-            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_DWORD,
-            REG_VALUE_TYPE,
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_DWORD, REG_VALUE_TYPE,
         };
         let root = self.root();
         if root.is_invalid() {
@@ -605,7 +667,12 @@ impl Hive {
     }
 
     fn set_dword(&self, subkey: &str, name: &str, val: u32) -> Result<(), String> {
-        self.set_bytes(subkey, Some(name), windows::Win32::System::Registry::REG_DWORD, &val.to_le_bytes())
+        self.set_bytes(
+            subkey,
+            Some(name),
+            windows::Win32::System::Registry::REG_DWORD,
+            &val.to_le_bytes(),
+        )
     }
 
     fn set_string(&self, subkey: &str, name: &str, val: &str) -> Result<(), String> {
@@ -613,7 +680,12 @@ impl Hive {
         for u in val.encode_utf16().chain(std::iter::once(0)) {
             bytes.extend_from_slice(&u.to_le_bytes());
         }
-        self.set_bytes(subkey, Some(name), windows::Win32::System::Registry::REG_SZ, &bytes)
+        self.set_bytes(
+            subkey,
+            Some(name),
+            windows::Win32::System::Registry::REG_SZ,
+            &bytes,
+        )
     }
 
     fn delete_key(&self, subkey: &str) -> Result<(), String> {
@@ -637,7 +709,9 @@ impl Hive {
     fn delete_value(&self, subkey: &str, name: Option<&str>) -> Result<(), String> {
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-        use windows::Win32::System::Registry::{RegCloseKey, RegDeleteValueW, RegOpenKeyExW, KEY_ALL_ACCESS};
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, KEY_ALL_ACCESS,
+        };
         let root = self.root();
         if root.is_invalid() {
             return Err(format!("打开离线 hive 根失败：{}", self.sub));
@@ -656,14 +730,20 @@ impl Hive {
         let r = unsafe {
             RegDeleteValueW(
                 h,
-                nw.as_ref().map(|v| PCWSTR(v.as_ptr())).unwrap_or(PCWSTR::null()),
+                nw.as_ref()
+                    .map(|v| PCWSTR(v.as_ptr()))
+                    .unwrap_or(PCWSTR::null()),
             )
         };
         let _ = unsafe { RegCloseKey(h) };
         if r.is_ok() || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND {
             Ok(())
         } else {
-            Err(format!("删除离线注册表值失败：{subkey}\\{}（错误 {}）", name.unwrap_or("@"), r.0))
+            Err(format!(
+                "删除离线注册表值失败：{subkey}\\{}（错误 {}）",
+                name.unwrap_or("@"),
+                r.0
+            ))
         }
     }
 }
@@ -768,7 +848,11 @@ fn restrict_file_acl(path: &Path) -> Result<(), String> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let file: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         let mut sd: *mut c_void = std::ptr::null_mut();
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -778,7 +862,10 @@ fn restrict_file_acl(path: &Path) -> Result<(), String> {
             std::ptr::null_mut(),
         ) == 0
         {
-            return Err(format!("构造受限 ACL 失败：{}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "构造受限 ACL 失败：{}",
+                std::io::Error::last_os_error()
+            ));
         }
         let ok = SetFileSecurityW(file.as_ptr(), DACL_SECURITY_INFORMATION, sd);
         let err = std::io::Error::last_os_error();
@@ -800,7 +887,10 @@ pub fn harden_file_acl(path: &str) -> bool {
     match restrict_file_acl(Path::new(path)) {
         Ok(()) => true,
         Err(e) => {
-            crate::log::warn("options", &format!("无法收紧 {path} 的 ACL（{e}），按无 ACL 继续"));
+            crate::log::warn(
+                "options",
+                &format!("无法收紧 {path} 的 ACL（{e}），按无 ACL 继续"),
+            );
             false
         }
     }
@@ -826,13 +916,14 @@ fn seal_password_at(path: &Path, password: &str) -> Result<bool, String> {
     let acl_ok = match restrict_file_acl(path) {
         Ok(()) => true,
         Err(e) => {
-            crate::log::warn("options", &format!("无法收紧凭据暂存文件 ACL（{e}），按无 ACL 继续"));
+            crate::log::warn(
+                "options",
+                &format!("无法收紧凭据暂存文件 ACL（{e}），按无 ACL 继续"),
+            );
             false
         }
     };
-    let w = f
-        .write_all(password.as_bytes())
-        .and_then(|_| f.sync_all());
+    let w = f.write_all(password.as_bytes()).and_then(|_| f.sync_all());
     drop(f);
     if let Err(e) = w {
         let _ = std::fs::remove_file(path);
@@ -845,7 +936,7 @@ fn seal_password_at(path: &Path, password: &str) -> Result<bool, String> {
 /// 只暂存到受限 ACL 的独立文件。PE 在真正应用高级选项前通过 take_staged_password 取回并删除。
 /// 用户名空时密码不会被使用，直接清空；旧暂存文件一并删除。
 pub fn seal_install_password(store: char, opt: &mut InstallOptions) -> Result<(), String> {
-    if opt.username.trim().is_empty() || opt.password.is_empty() {
+    if opt.effective_username().is_empty() || opt.password.is_empty() {
         opt.password.clear();
         cleanup_password_secret(store);
         return Ok(());
@@ -855,7 +946,9 @@ pub fn seal_install_password(store: char, opt: &mut InstallOptions) -> Result<()
     opt.password.clear();
     if !acl_ok {
         cleanup_password_secret(store);
-        return Err("存储分区不支持 ACL，无法安全暂存自动登录密码；请关闭自动登录或改用 NTFS 分区".into());
+        return Err(
+            "存储分区不支持 ACL，无法安全暂存自动登录密码；请关闭自动登录或改用 NTFS 分区".into(),
+        );
     }
     Ok(())
 }
@@ -869,7 +962,11 @@ fn take_staged_password_at(path: &Path) -> Result<Option<String>, String> {
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("删除凭据暂存文件失败（密码仍留在盘上，已中止）：{e}")),
+        Err(e) => {
+            return Err(format!(
+                "删除凭据暂存文件失败（密码仍留在盘上，已中止）：{e}"
+            ))
+        }
     }
     let pw = String::from_utf8(bytes).map_err(|_| "凭据暂存文件内容不是合法 UTF-8".to_string())?;
     Ok((!pw.is_empty()).then_some(pw))
@@ -936,6 +1033,19 @@ fn apply_offline_inner(
     // 密码可能来自 task.install.password（PE fresh 直接部署：仅在内存中），
     // 也可能来自桌面侧暂存文件（task.json 里已清空）。优先用内存中的值，避免读旧暂存文件。
     let mut owned = task.clone();
+    if owned.install.unattended && owned.install.bypass_nro {
+        crate::log::warn(
+            "unattended",
+            "无人值守与「跳过 Win11 联网账户要求」同时传入；按无人值守优先，忽略后者",
+        );
+    }
+    if owned.install.unattended && owned.install.username.trim().is_empty() {
+        crate::log::info(
+            "unattended",
+            "用户名为空，按 Windows 内置管理员账户 Administrator 处理",
+        );
+    }
+    owned.install.normalize_unattended();
     if owned.install.password.is_empty() {
         if let Some(pw) = take_staged_password(store)? {
             owned.install.password = pw;
@@ -964,8 +1074,7 @@ fn apply_offline_loaded(
         return Ok(());
     }
     let fallback = format!("{store}:{REG_BACKUP_SUBDIR}");
-    let (primary, resolution_fell_back) =
-        reg_backup_primary_ex(store, target, &task.install, log);
+    let (primary, resolution_fell_back) = reg_backup_primary_ex(store, target, &task.install, log);
     if resolution_fell_back {
         on_fallback();
     }
@@ -993,11 +1102,17 @@ fn apply_offline_loaded(
         Ok(()) => {
             log("高级安装选项已应用");
             unattend_guard.disarm();
+            if task.install.unattended {
+                crate::log::info(
+                    "unattended",
+                    "无人值守配置应用成功；重启后由 OOBE 跳过设置，并在首次登录后清理、写完成记录",
+                );
+            }
             Ok(())
         }
         Err(e) => {
             // 若已把自动登录明文密码写入离线 SOFTWARE hive，失败路径先尝试回滚（不掩盖原错误）。
-            if task.install.auto_logon && !task.install.username.trim().is_empty() {
+            if task.install.unattended && !task.install.effective_username().is_empty() {
                 clear_autologon_registry(target, &backup, log);
             }
             Err(e)
@@ -1007,11 +1122,7 @@ fn apply_offline_loaded(
 
 /// 失败回滚：清除本次写入离线 SOFTWARE hive 的自动登录密码/开关。
 /// 重新加载同一 hive 不会覆盖已有备份（backup_hive_once 不覆盖已存在的合法备份）。
-fn clear_autologon_registry(
-    target: char,
-    backup: &RegBackupPlan<'_>,
-    log: &mut dyn FnMut(&str),
-) {
+fn clear_autologon_registry(target: char, backup: &RegBackupPlan<'_>, log: &mut dyn FnMut(&str)) {
     let base = "Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
     match Hive::load(
         target,
@@ -1145,6 +1256,23 @@ fn xml_escape(s: &str) -> String {
 }
 
 fn build_unattend(target_arch: &str, opt: &InstallOptions) -> Option<String> {
+    if !opt.unattended {
+        return None;
+    }
+    build_unattend_winntsetup(target_arch, opt)
+}
+
+/// 无人值守应答文件：对齐 WinNTSetup 5.4.2 的 Win7-11-Select.xml。
+///
+/// 关键点：
+/// - 统一用 UserAccounts/LocalAccounts 建账户，Administrator 也走同一条路；
+/// - AutoLogon 固定 LogonCount=1；
+/// - OOBE 用 SkipMachineOOBE / SkipUserOOBE；
+/// - 不复刻 WinNTSetup 的 PreventDeviceEncryption（属于我们独立的“关闭 BitLocker 自动加密”选项）。
+fn build_unattend_winntsetup(target_arch: &str, opt: &InstallOptions) -> Option<String> {
+    let effective_user = opt.effective_username();
+    let user = xml_escape(effective_user);
+    let pw = xml_escape(&opt.password);
     let mut specialize = String::new();
     if !opt.computer_name.trim().is_empty() {
         specialize.push_str(&format!(
@@ -1152,78 +1280,100 @@ fn build_unattend(target_arch: &str, opt: &InstallOptions) -> Option<String> {
             xml_escape(opt.computer_name.trim())
         ));
     }
+    let auto_pw = if opt.password.is_empty() {
+        "          <Value></Value>\n".to_string()
+    } else {
+        format!("          <Value>{pw}</Value>\n          <PlainText>true</PlainText>\n")
+    };
     let mut oobe = String::new();
-    let user = opt.username.trim();
-    if !user.is_empty() {
-        let pw = xml_escape(&opt.password);
-        oobe.push_str("      <UserAccounts>\n        <LocalAccounts>\n          <LocalAccount wcm:action=\"add\">\n");
-        // Windows Setup 的 unattend 只接受明文密码（无法在 OOBE 前做跨重启 DPAPI 解密）；
-        // 所以仅保留必需项：不留 auto_logon 时只写账户密码，不留额外副本。
-        if opt.password.is_empty() {
-            oobe.push_str("            <Password><Value></Value><PlainText>false</PlainText></Password>\n");
-        } else {
-            oobe.push_str(&format!("            <Password><Value>{pw}</Value><PlainText>true</PlainText></Password>\n"));
-        }
-        oobe.push_str(&format!("            <Name>{}</Name>\n", xml_escape(user)));
-        oobe.push_str("            <Group>Administrators</Group>\n");
-        oobe.push_str(&format!("            <DisplayName>{}</DisplayName>\n", xml_escape(user)));
-        oobe.push_str("          </LocalAccount>\n        </LocalAccounts>\n      </UserAccounts>\n");
-        let mut cleanup_cmds: Vec<(String, String)> = Vec::new();
-        if opt.auto_logon {
-            oobe.push_str(&format!(
-                "      <AutoLogon>\n        <Enabled>true</Enabled>\n        <LogonCount>1</LogonCount>\n        <Username>{}</Username>\n        <Password><Value>{pw}</Value><PlainText>true</PlainText></Password>\n      </AutoLogon>\n",
-                xml_escape(user)
-            ));
-            // 首次登录后立即清除自动登录与明文密码（FirstLogonCommands 以管理员权限运行）。
-            let winlogon = r#"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"#;
-            cleanup_cmds.push((
-                "清除自动登录".into(),
-                format!(r#"cmd.exe /c reg add "{winlogon}" /v AutoAdminLogon /t REG_SZ /d 0 /f"#),
-            ));
-            cleanup_cmds.push((
-                "清除自动登录密码".into(),
-                format!(r#"cmd.exe /c reg delete "{winlogon}" /v DefaultPassword /f"#),
-            ));
-        }
-        // P2-02：首次登录后删除含明文密码的 unattend 与旧备份（无论是否自动登录都清理）。
-        // 账户密码本身由 Windows OOBE 消费；删除后磁盘上不再保留无人值守明文。
-        cleanup_cmds.push((
+    oobe.push_str("      <UserAccounts>\n        <LocalAccounts>\n          <LocalAccount wcm:action=\"add\">\n");
+    oobe.push_str(&format!(
+        "            <Password>\n              <PlainText>true</PlainText>\n              <Value>{pw}</Value>\n            </Password>\n"
+    ));
+    oobe.push_str(&format!("            <Name>{user}</Name>\n"));
+    oobe.push_str("            <Group>Administrators</Group>\n");
+    oobe.push_str("          </LocalAccount>\n        </LocalAccounts>\n");
+    if effective_user.eq_ignore_ascii_case("Administrator") && !opt.password.is_empty() {
+        // 用户给 Administrator 设了密码时，让 AdministratorPassword 与 LocalAccount 一致；
+        // 否则模板里的空 AdministratorPassword 可能把密码重置为空。
+        oobe.push_str(&format!(
+            "        <AdministratorPassword>\n          <Value>{pw}</Value>\n          <PlainText>true</PlainText>\n        </AdministratorPassword>\n"
+        ));
+    } else {
+        oobe.push_str("        <AdministratorPassword>\n          <Value></Value>\n        </AdministratorPassword>\n");
+    }
+    oobe.push_str("      </UserAccounts>\n");
+    oobe.push_str(&format!(
+        "      <AutoLogon>\n        <Password>\n{auto_pw}        </Password>\n        <Enabled>true</Enabled>\n        <LogonCount>1</LogonCount>\n        <Username>{user}</Username>\n      </AutoLogon>\n"
+    ));
+    oobe.push_str(concat!(
+        "      <OOBE>\n",
+        "        <NetworkLocation>Home</NetworkLocation>\n",
+        "        <HideEULAPage>true</HideEULAPage>\n",
+        "        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>\n",
+        "        <SkipMachineOOBE>true</SkipMachineOOBE>\n",
+        "        <SkipUserOOBE>true</SkipUserOOBE>\n",
+        "      </OOBE>\n"
+    ));
+    let winlogon = r#"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"#;
+    let cmds: Vec<(String, String)> = vec![
+        ("关闭密码过期".into(), "net accounts /maxpwage:unlimited".into()),
+        (
+            "清除自动登录".into(),
+            format!(r#"cmd.exe /c reg add "{winlogon}" /v AutoAdminLogon /t REG_SZ /d 0 /f"#),
+        ),
+        (
+            "清除自动登录密码".into(),
+            format!(r#"cmd.exe /c reg delete "{winlogon}" /v DefaultPassword /f"#),
+        ),
+        (
+            "清除自动登录计数".into(),
+            format!(r#"cmd.exe /c reg add "{winlogon}" /v AutoLogonCount /t REG_DWORD /d 0 /f"#),
+        ),
+        (
             "清除无人值守文件（含明文密码）".into(),
             r#"cmd.exe /c del /f /q "%SystemDrive%\Windows\Panther\unattend.xml" "%SystemDrive%\Windows\Panther\unattend.xml.palingenesis-bak" "%SystemDrive%\Windows\Panther\Unattend\Unattend.xml" >nul 2>&1"#.into(),
-        ));
-        let mut cmds = String::new();
-        for (i, (desc, cmd)) in cleanup_cmds.iter().enumerate() {
-            cmds.push_str(&format!(
-                "        <SynchronousCommand wcm:action=\"add\">\n          <Order>{}</Order>\n          <CommandLine>{}</CommandLine>\n          <Description>{}</Description>\n        </SynchronousCommand>\n",
-                i + 1,
-                xml_escape(cmd),
-                xml_escape(desc)
-            ));
-        }
-        oobe.push_str(&format!("      <FirstLogonCommands>\n{cmds}      </FirstLogonCommands>\n"));
-    }
-    if specialize.is_empty() && oobe.is_empty() {
-        return None;
-    }
-    let arch = match target_arch.to_ascii_lowercase().as_str() {
-        "x86" => "x86",
-        "arm" => "arm",
-        "arm64" => "arm64",
-        _ => "amd64",
-    };
+        ),
+        (
+            "记录无人值守完成".into(),
+            r#"cmd.exe /c if not exist "%SystemDrive%\Palingenesis" mkdir "%SystemDrive%\Palingenesis" & echo ok %DATE% %TIME% > "%SystemDrive%\Palingenesis\unattended-ok.txt""#.into(),
+        ),
+    ];
+    oobe.push_str(&first_logon_commands(&cmds));
+    let arch = arch_name(target_arch);
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n");
     if !specialize.is_empty() {
         xml.push_str(&format!(
             "  <settings pass=\"specialize\">\n    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"{arch}\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n{specialize}    </component>\n  </settings>\n"
         ));
     }
-    if !oobe.is_empty() {
-        xml.push_str(&format!(
-            "  <settings pass=\"oobeSystem\">\n    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"{arch}\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n{oobe}    </component>\n  </settings>\n"
-        ));
-    }
+    xml.push_str(&format!(
+        "  <settings pass=\"oobeSystem\">\n    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"{arch}\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n{oobe}    </component>\n  </settings>\n"
+    ));
     xml.push_str("</unattend>\n");
     Some(xml)
+}
+
+fn arch_name(target_arch: &str) -> &'static str {
+    match target_arch.to_ascii_lowercase().as_str() {
+        "x86" => "x86",
+        "arm" => "arm",
+        "arm64" => "arm64",
+        _ => "amd64",
+    }
+}
+
+fn first_logon_commands(cmds: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (i, (desc, cmd)) in cmds.iter().enumerate() {
+        out.push_str(&format!(
+            "        <SynchronousCommand wcm:action=\"add\">\n          <Order>{}</Order>\n          <CommandLine>{}</CommandLine>\n          <Description>{}</Description>\n        </SynchronousCommand>\n",
+            i + 1,
+            xml_escape(cmd),
+            xml_escape(desc)
+        ));
+    }
+    format!("      <FirstLogonCommands>\n{out}      </FirstLogonCommands>\n")
 }
 
 /// P2-02：本次写入的 unattend 若在后续步骤失败，离开函数时删除（不让含明文密码的文件留到重试之后）；
@@ -1267,7 +1417,26 @@ fn apply_unattend_and_basic(
     let opt = &task.install;
     validate_computer_name(&opt.computer_name)?;
     validate_username(&opt.username)?;
-    let mut unattend_guard = UnattendWriteGuard { path: None, backup: None, armed: false };
+    if opt.unattended {
+        let name = opt.computer_name.trim();
+        crate::log::info(
+            "unattended",
+            &format!(
+                "应用无人值守（WinNTSetup 模板）：账户={}，一次性自动登录，计算机名={}，OOBE 跳过",
+                opt.effective_username(),
+                if name.is_empty() {
+                    "Windows 默认"
+                } else {
+                    name
+                },
+            ),
+        );
+    }
+    let mut unattend_guard = UnattendWriteGuard {
+        path: None,
+        backup: None,
+        armed: false,
+    };
     if let Some(xml) = build_unattend(&task.target_arch, opt) {
         let dir = format!("{target}:\\Windows\\Panther");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1280,8 +1449,30 @@ fn apply_unattend_and_basic(
             }
         }
         std::fs::write(&path, xml.as_bytes()).map_err(|e| format!("写 unattend.xml 失败：{e}"))?;
-        unattend_guard = UnattendWriteGuard { path: Some(path.clone()), backup, armed: true };
+        unattend_guard = UnattendWriteGuard {
+            path: Some(path.clone()),
+            backup,
+            armed: true,
+        };
         log(&format!("已写入 {path}"));
+    }
+    if opt.unattended {
+        // 首次设置失败时留一个可识别的失败标记，便于桌面端下次启动展示原因。
+        let scripts = format!("{target}:\\Windows\\Setup\\Scripts");
+        std::fs::create_dir_all(&scripts).map_err(|e| e.to_string())?;
+        let err_handler = format!("{scripts}\\ErrorHandler.cmd");
+        if !Path::new(&err_handler).exists() {
+            let body = concat!(
+                "@echo off\r\n",
+                "setlocal\r\n",
+                "if not exist \"%SystemDrive%\\Palingenesis\" mkdir \"%SystemDrive%\\Palingenesis\" >nul 2>&1\r\n",
+                "> \"%SystemDrive%\\Palingenesis\\unattended-fail.txt\" echo Windows Setup ErrorHandler triggered. Check %SystemDrive%\\Windows\\Panther\\setuperr.log\r\n",
+                "endlocal\r\n",
+            );
+            std::fs::write(&err_handler, body.as_bytes())
+                .map_err(|e| format!("写 ErrorHandler.cmd 失败：{e}"))?;
+            log(&format!("无人值守失败标记 → {err_handler}"));
+        }
     }
     // A1：同时写离线 SYSTEM hive，保证即使用 unattend 合并场景也能落盘
     if !opt.computer_name.trim().is_empty() {
@@ -1294,51 +1485,56 @@ fn apply_unattend_and_basic(
             log,
         )?;
         h.set_string("Control\\ComputerName\\ComputerName", "ComputerName", name)?;
-        h.set_string("Control\\ComputerName\\ActiveComputerName", "ComputerName", name)?;
+        h.set_string(
+            "Control\\ComputerName\\ActiveComputerName",
+            "ComputerName",
+            name,
+        )?;
         h.set_string("Services\\Tcpip\\Parameters", "Hostname", name)?;
         h.set_string("Services\\Tcpip\\Parameters", "NV Hostname", name)?;
         log(&format!("离线计算机名 → {name}"));
     }
-    if opt.auto_logon && !opt.username.trim().is_empty() {
+    let login_user = opt.effective_username().to_string();
+    if opt.unattended && !login_user.is_empty() {
         // 写入中途失败（例如 Default hive 加载/写 RunOnce 失败）也要回滚已写的明文 DefaultPassword。
         let r = (|| -> Result<(), String> {
-        let h = Hive::load(
-            target,
-            "Windows\\System32\\config\\SOFTWARE",
-            "PalOptSoftware",
-            backup,
-            log,
-        )?;
-        let base = "Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
-        h.set_string(base, "AutoAdminLogon", "1")?;
-        h.set_string(base, "DefaultUserName", opt.username.trim())?;
-        h.set_string(base, "DefaultPassword", &opt.password)?;
-        log(&format!("离线自动登录 → {}", opt.username.trim()));
-        // 首次登录后清除自动登录与明文密码，避免长期留在注册表里。
-        let scripts = format!("{target}:\\Windows\\Setup\\Scripts\\Palingenesis");
-        std::fs::create_dir_all(&scripts).map_err(|e| e.to_string())?;
-        let cleanup = format!("{scripts}\\clear-autologon.cmd");
-        let body = concat!(
+            let h = Hive::load(
+                target,
+                "Windows\\System32\\config\\SOFTWARE",
+                "PalOptSoftware",
+                backup,
+                log,
+            )?;
+            let base = "Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+            h.set_string(base, "AutoAdminLogon", "1")?;
+            h.set_string(base, "DefaultUserName", &login_user)?;
+            h.set_string(base, "DefaultPassword", &opt.password)?;
+            log(&format!("离线自动登录 → {login_user}"));
+            // 首次登录后清除自动登录与明文密码，避免长期留在注册表里。
+            let scripts = format!("{target}:\\Windows\\Setup\\Scripts\\Palingenesis");
+            std::fs::create_dir_all(&scripts).map_err(|e| e.to_string())?;
+            let cleanup = format!("{scripts}\\clear-autologon.cmd");
+            let body = concat!(
             "@echo off\r\n",
             "reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v AutoAdminLogon /t REG_SZ /d 0 /f >nul 2>&1\r\n",
             "reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v DefaultPassword /f >nul 2>&1\r\n",
             "del /f /q \"%SystemDrive%\\Windows\\Panther\\unattend.xml\" \"%SystemDrive%\\Windows\\Panther\\unattend.xml.palingenesis-bak\" \"%SystemDrive%\\Windows\\Panther\\Unattend\\Unattend.xml\" >nul 2>&1\r\n",
         );
-        std::fs::write(&cleanup, body.as_bytes())
-            .map_err(|e| format!("写自动登录清理脚本失败：{e}"))?;
-        let def = Hive::load(
-            target,
-            "Users\\Default\\NTUSER.DAT",
-            "PalOptDefault",
-            backup,
-            log,
-        )?;
-        def.set_string(
+            std::fs::write(&cleanup, body.as_bytes())
+                .map_err(|e| format!("写自动登录清理脚本失败：{e}"))?;
+            let def = Hive::load(
+                target,
+                "Users\\Default\\NTUSER.DAT",
+                "PalOptDefault",
+                backup,
+                log,
+            )?;
+            def.set_string(
             "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
             "PalingenesisClearAutoLogon",
             "cmd.exe /c %SystemDrive%\\Windows\\Setup\\Scripts\\Palingenesis\\clear-autologon.cmd",
         )?;
-        Ok(())
+            Ok(())
         })();
         if let Err(e) = r {
             clear_autologon_registry(target, backup, log);
@@ -1396,12 +1592,16 @@ fn apply_switches(
             log,
         )?;
         let cs = control_set_name(h.get_dword("Select", "Current"));
-        h.set_dword(&format!("{cs}\\Control\\BitLocker"), "PreventDeviceEncryption", 1)?;
+        h.set_dword(
+            &format!("{cs}\\Control\\BitLocker"),
+            "PreventDeviceEncryption",
+            1,
+        )?;
         log(&format!("已设置：关闭 BitLocker 自动加密（{cs}）"));
     }
     let win11 = crate::drivers::TargetOs::from_version(task.target_os_major, task.target_os_build)
         == crate::drivers::TargetOs::Win11;
-    if opt.bypass_nro {
+    if opt.bypass_nro && !opt.unattended {
         if win11 {
             let h = Hive::load(
                 target,
@@ -1415,6 +1615,8 @@ fn apply_switches(
         } else {
             log("跳过：绕过联网账户要求仅适用于 Windows 11");
         }
+    } else if opt.bypass_nro {
+        log("跳过：无人值守已开启，不再写 BypassNRO（二选一）");
     }
     if opt.bypass_win11_hw {
         if win11 {
@@ -1457,8 +1659,16 @@ fn control_set_name(current: Option<u32>) -> String {
 #[derive(Clone)]
 enum RegOp {
     DeleteKey(String),
-    DeleteValue { key: String, name: Option<String> },
-    Set { key: String, name: Option<String>, ty: windows::Win32::System::Registry::REG_VALUE_TYPE, data: Vec<u8> },
+    DeleteValue {
+        key: String,
+        name: Option<String>,
+    },
+    Set {
+        key: String,
+        name: Option<String>,
+        ty: windows::Win32::System::Registry::REG_VALUE_TYPE,
+        data: Vec<u8>,
+    },
 }
 
 #[cfg(windows)]
@@ -1479,22 +1689,20 @@ fn reg_subkey(p: &str, prefix: &str) -> Option<String> {
 #[cfg(windows)]
 fn map_reg_path(path: &str) -> Option<(&'static str, String)> {
     let p = path.trim().trim_start_matches('\\');
-    if let Some(k) = reg_subkey(p, "HKEY_LOCAL_MACHINE\\SOFTWARE")
-        .or_else(|| reg_subkey(p, "HKLM\\SOFTWARE"))
+    if let Some(k) =
+        reg_subkey(p, "HKEY_LOCAL_MACHINE\\SOFTWARE").or_else(|| reg_subkey(p, "HKLM\\SOFTWARE"))
     {
         return Some(("SOFTWARE", k));
     }
-    if let Some(k) = reg_subkey(p, "HKEY_LOCAL_MACHINE\\SYSTEM")
-        .or_else(|| reg_subkey(p, "HKLM\\SYSTEM"))
+    if let Some(k) =
+        reg_subkey(p, "HKEY_LOCAL_MACHINE\\SYSTEM").or_else(|| reg_subkey(p, "HKLM\\SYSTEM"))
     {
         return Some(("SYSTEM", k));
     }
     if let Some(k) = reg_subkey(p, "HKEY_CURRENT_USER").or_else(|| reg_subkey(p, "HKCU")) {
         return Some(("DEFAULT_USER", k));
     }
-    if let Some(k) =
-        reg_subkey(p, "HKEY_CLASSES_ROOT").or_else(|| reg_subkey(p, "HKCR"))
-    {
+    if let Some(k) = reg_subkey(p, "HKEY_CLASSES_ROOT").or_else(|| reg_subkey(p, "HKCR")) {
         return Some((
             "SOFTWARE",
             if k.is_empty() {
@@ -1515,10 +1723,22 @@ fn map_reg_path(path: &str) -> Option<(&'static str, String)> {
 #[cfg(windows)]
 fn decode_reg_text(bytes: &[u8]) -> String {
     let mut s = if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
-        let u: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let u: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
         String::from_utf16_lossy(&u)
-    } else if bytes.len() > 4 && bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count() * 4 > bytes.len() {
-        let u: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    } else if bytes.len() > 4
+        && bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count() * 4 > bytes.len()
+    {
+        let u: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
         String::from_utf16_lossy(&u)
     } else {
         let b = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
@@ -1613,7 +1833,9 @@ struct RegParseReport {
 
 #[cfg(windows)]
 fn parse_reg_text_report(text: &str) -> RegParseReport {
-    use windows::Win32::System::Registry::{REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_QWORD, REG_SZ};
+    use windows::Win32::System::Registry::{
+        REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_QWORD, REG_SZ,
+    };
     let mut out = RegParseReport::default();
     let raw_lines: Vec<&str> = text.lines().collect();
     let mut logical: Vec<String> = Vec::new();
@@ -1662,7 +1884,10 @@ fn parse_reg_text_report(text: &str) -> RegParseReport {
         let lhs = name.as_deref().unwrap_or("@").to_string();
         let at = format!("{hive}\\{key}\\{lhs}");
         if rhs == "-" {
-            out.ops.entry(hive).or_default().push(RegOp::DeleteValue { key: key.clone(), name });
+            out.ops.entry(hive).or_default().push(RegOp::DeleteValue {
+                key: key.clone(),
+                name,
+            });
             continue;
         }
         let rhs_low = rhs.to_ascii_lowercase();
@@ -1672,43 +1897,95 @@ fn parse_reg_text_report(text: &str) -> RegParseReport {
             for u in s.encode_utf16().chain(std::iter::once(0)) {
                 data.extend_from_slice(&u.to_le_bytes());
             }
-            out.ops.entry(hive).or_default().push(RegOp::Set { key: key.clone(), name, ty: REG_SZ, data });
+            out.ops.entry(hive).or_default().push(RegOp::Set {
+                key: key.clone(),
+                name,
+                ty: REG_SZ,
+                data,
+            });
         } else if rhs_low.starts_with("dword:") {
             match u32::from_str_radix(rhs[6..].trim(), 16) {
                 Ok(val) => {
-                    out.ops.entry(hive).or_default().push(RegOp::Set { key: key.clone(), name, ty: REG_DWORD, data: val.to_le_bytes().to_vec() });
+                    out.ops.entry(hive).or_default().push(RegOp::Set {
+                        key: key.clone(),
+                        name,
+                        ty: REG_DWORD,
+                        data: val.to_le_bytes().to_vec(),
+                    });
                 }
-                Err(_) => out.rejected.push(format!("跳过非法 dword 值 {rhs}（{at}）")),
+                Err(_) => out
+                    .rejected
+                    .push(format!("跳过非法 dword 值 {rhs}（{at}）")),
             }
         } else if rhs_low.starts_with("hex(2):") {
             match parse_hex_bytes(&rhs[7..]) {
-                Ok(data) => out.ops.entry(hive).or_default().push(RegOp::Set { key: key.clone(), name, ty: REG_EXPAND_SZ, data }),
-                Err(e) => out.rejected.push(format!("跳过非法 hex(2) 值 {rhs}（{e}）（{at}）")),
+                Ok(data) => out.ops.entry(hive).or_default().push(RegOp::Set {
+                    key: key.clone(),
+                    name,
+                    ty: REG_EXPAND_SZ,
+                    data,
+                }),
+                Err(e) => out
+                    .rejected
+                    .push(format!("跳过非法 hex(2) 值 {rhs}（{e}）（{at}）")),
             }
         } else if rhs_low.starts_with("hex(7):") {
             match parse_hex_bytes(&rhs[7..]) {
-                Ok(data) => out.ops.entry(hive).or_default().push(RegOp::Set { key: key.clone(), name, ty: REG_MULTI_SZ, data }),
-                Err(e) => out.rejected.push(format!("跳过非法 hex(7) 值 {rhs}（{e}）（{at}）")),
+                Ok(data) => out.ops.entry(hive).or_default().push(RegOp::Set {
+                    key: key.clone(),
+                    name,
+                    ty: REG_MULTI_SZ,
+                    data,
+                }),
+                Err(e) => out
+                    .rejected
+                    .push(format!("跳过非法 hex(7) 值 {rhs}（{e}）（{at}）")),
             }
         } else if rhs_low.starts_with("hex(b):") {
             match parse_hex_bytes(&rhs[7..]) {
-                Ok(data) if data.len() == 8 => out.ops.entry(hive).or_default().push(RegOp::Set { key: key.clone(), name, ty: REG_QWORD, data }),
-                Ok(_) => out.rejected.push(format!("跳过长度不是 8 的 hex(b) 值 {rhs}（{at}）")),
-                Err(e) => out.rejected.push(format!("跳过非法 hex(b) 值 {rhs}（{e}）（{at}）")),
+                Ok(data) if data.len() == 8 => out.ops.entry(hive).or_default().push(RegOp::Set {
+                    key: key.clone(),
+                    name,
+                    ty: REG_QWORD,
+                    data,
+                }),
+                Ok(_) => out
+                    .rejected
+                    .push(format!("跳过长度不是 8 的 hex(b) 值 {rhs}（{at}）")),
+                Err(e) => out
+                    .rejected
+                    .push(format!("跳过非法 hex(b) 值 {rhs}（{e}）（{at}）")),
             }
         } else if rhs_low.starts_with("hex(4):") {
             match parse_hex_bytes(&rhs[7..]) {
-                Ok(data) if data.len() == 4 => out.ops.entry(hive).or_default().push(RegOp::Set { key: key.clone(), name, ty: REG_DWORD, data }),
-                Ok(_) => out.rejected.push(format!("跳过长度不是 4 的 hex(4) 值 {rhs}（{at}）")),
-                Err(e) => out.rejected.push(format!("跳过非法 hex(4) 值 {rhs}（{e}）（{at}）")),
+                Ok(data) if data.len() == 4 => out.ops.entry(hive).or_default().push(RegOp::Set {
+                    key: key.clone(),
+                    name,
+                    ty: REG_DWORD,
+                    data,
+                }),
+                Ok(_) => out
+                    .rejected
+                    .push(format!("跳过长度不是 4 的 hex(4) 值 {rhs}（{at}）")),
+                Err(e) => out
+                    .rejected
+                    .push(format!("跳过非法 hex(4) 值 {rhs}（{e}）（{at}）")),
             }
         } else if rhs_low.starts_with("hex:") {
             match parse_hex_bytes(&rhs[4..]) {
-                Ok(data) => out.ops.entry(hive).or_default().push(RegOp::Set { key: key.clone(), name, ty: REG_BINARY, data }),
-                Err(e) => out.rejected.push(format!("跳过非法 hex 值 {rhs}（{e}）（{at}）")),
+                Ok(data) => out.ops.entry(hive).or_default().push(RegOp::Set {
+                    key: key.clone(),
+                    name,
+                    ty: REG_BINARY,
+                    data,
+                }),
+                Err(e) => out
+                    .rejected
+                    .push(format!("跳过非法 hex 值 {rhs}（{e}）（{at}）")),
             }
         } else {
-            out.rejected.push(format!("跳过无法识别的值 {lhs}={rhs}（{at}）"));
+            out.rejected
+                .push(format!("跳过无法识别的值 {lhs}={rhs}（{at}）"));
         }
     }
     out
@@ -1836,7 +2113,12 @@ fn apply_reg_file(
             |op| match op {
                 RegOp::DeleteKey(k) => h.delete_key(k),
                 RegOp::DeleteValue { key, name } => h.delete_value(key, name.as_deref()),
-                RegOp::Set { key, name, ty, data } => h.set_bytes(key, name.as_deref(), *ty, data),
+                RegOp::Set {
+                    key,
+                    name,
+                    ty,
+                    data,
+                } => h.set_bytes(key, name.as_deref(), *ty, data),
             },
             log,
         );
@@ -1920,7 +2202,12 @@ fn hook_log_path(store: char, name: &str) -> String {
     format!("{store}:\\Palingenesis\\logs\\{name}")
 }
 
-fn run_after_apply_hook(store: char, target: char, h: &HookCmd, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn run_after_apply_hook(
+    store: char,
+    target: char,
+    h: &HookCmd,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     if h.is_empty() {
         return Ok(());
     }
@@ -1929,13 +2216,24 @@ fn run_after_apply_hook(store: char, target: char, h: &HookCmd, log: &mut dyn Fn
     if let Some(d) = Path::new(&log_path).parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).ok();
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .ok();
     let (stdout, stderr) = match &file {
-        Some(f) => (std::process::Stdio::from(f.try_clone().map_err(|e| e.to_string())?), std::process::Stdio::from(f.try_clone().map_err(|e| e.to_string())?)),
+        Some(f) => (
+            std::process::Stdio::from(f.try_clone().map_err(|e| e.to_string())?),
+            std::process::Stdio::from(f.try_clone().map_err(|e| e.to_string())?),
+        ),
         None => (std::process::Stdio::null(), std::process::Stdio::null()),
     };
     let cmd = resolved_cmd.as_str();
-    let ext = Path::new(cmd).extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let ext = Path::new(cmd)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
     // 先把参数拆好：引号未闭合等语法错误在 spawn 前就返回 Err（不静默丢掉字符）。
     let args = split_args(&h.args).map_err(|e| format!("F1 钩子参数无效：{e}"))?;
     let mut c = if matches!(ext.as_str(), "cmd" | "bat") {
@@ -1969,7 +2267,9 @@ fn run_after_apply_hook(store: char, target: char, h: &HookCmd, log: &mut dyn Fn
     if h.hidden {
         crate::hide_console(&mut c);
     }
-    c.stdout(stdout).stderr(stderr).stdin(std::process::Stdio::null());
+    c.stdout(stdout)
+        .stderr(stderr)
+        .stdin(std::process::Stdio::null());
     log(&format!("F1 执行：{cmd} {}", h.args));
     let mut child = c.spawn().map_err(|e| format!("启动 F1 钩子失败：{e}"))?;
     if !h.wait {
@@ -2032,7 +2332,10 @@ fn setup_hooks(
         std::fs::create_dir_all(&pal).map_err(|e| e.to_string())?;
         let resolved = resolve_store_path(store, &h.cmd);
         let src = Path::new(resolved.as_str());
-        let name = src.file_name().and_then(|s| s.to_str()).unwrap_or("setup-hook.cmd");
+        let name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("setup-hook.cmd");
         let rel = format!("Palingenesis\\f2_{name}");
         let dst = format!("{scripts}\\{rel}");
         if let Some(d) = Path::new(&dst).parent() {
@@ -2064,7 +2367,10 @@ fn setup_hooks(
         std::fs::create_dir_all(&pal).map_err(|e| e.to_string())?;
         let resolved = resolve_store_path(store, &h.cmd);
         let src = Path::new(resolved.as_str());
-        let name = src.file_name().and_then(|s| s.to_str()).unwrap_or("first-logon.cmd");
+        let name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("first-logon.cmd");
         let rel = format!("Palingenesis\\f3_{name}");
         let dst = format!("{scripts}\\{rel}");
         if let Some(d) = Path::new(&dst).parent() {
@@ -2079,7 +2385,8 @@ fn setup_hooks(
             "@echo off\r\n{} >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\" 2>&1\r\n",
             inner
         );
-        std::fs::write(&wrapper, body.as_bytes()).map_err(|e| format!("写 F3 包装脚本失败：{e}"))?;
+        std::fs::write(&wrapper, body.as_bytes())
+            .map_err(|e| format!("写 F3 包装脚本失败：{e}"))?;
         let run = format!(
             "cmd.exe /c \"%SystemDrive%\\Windows\\Setup\\Scripts\\Palingenesis\\{wrapper_name}\""
         );
@@ -2090,7 +2397,11 @@ fn setup_hooks(
             backup,
             log,
         )?;
-        hive.set_string("Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "PalingenesisFirstLogon", &run)?;
+        hive.set_string(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+            "PalingenesisFirstLogon",
+            &run,
+        )?;
         log(&format!("F3：RunOnce 已设置（{rel}）"));
     }
     let _ = store;
@@ -2219,7 +2530,10 @@ impl TempScriptFile {
                         let _ = std::fs::remove_file(&path);
                         return Err(format!("写 G9 临时脚本 {} 失败：{e}", path.display()));
                     }
-                    return Ok(Self { path, removed: false });
+                    return Ok(Self {
+                        path,
+                        removed: false,
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(format!("创建 G9 临时脚本失败：{e}")),
@@ -2331,11 +2645,18 @@ fn diskpart_succeeded(code: i32, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn clear_other_disks(store: char, target_disk: u32, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+pub fn clear_other_disks(
+    store: char,
+    target_disk: u32,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let snap = crate::hw::probe();
     let exe_drive = crate::exe_drive().chars().next().unwrap_or('X');
-    let sys_drive = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next());
-    let candidates = clearable_other_disks(&snap, Some(store), target_disk, Some(exe_drive), sys_drive);
+    let sys_drive = std::env::var("SystemDrive")
+        .ok()
+        .and_then(|s| s.chars().next());
+    let candidates =
+        clearable_other_disks(&snap, Some(store), target_disk, Some(exe_drive), sys_drive);
     let mut cleaned = 0usize;
     for d in &snap.disks {
         if d.index == target_disk {
@@ -2350,7 +2671,11 @@ pub fn clear_other_disks(store: char, target_disk: u32, log: &mut dyn FnMut(&str
             log(&format!("G9：跳过含存储/PE/系统分区的磁盘 {}", d.index));
             continue;
         }
-        log(&format!("G9：清空其他磁盘 {}（{}）", d.index, d.model.clone().unwrap_or_default()));
+        log(&format!(
+            "G9：清空其他磁盘 {}（{}）",
+            d.index,
+            d.model.clone().unwrap_or_default()
+        ));
         let script = format!("select disk {}\r\nclean\r\n", d.index);
         let (code, text) = with_temp_script("pal-g9", &script, |path| {
             let mut c = Command::new(crate::system32("diskpart.exe"));
@@ -2479,8 +2804,7 @@ mod tests {
             reg_backup_dir: "C:\\Palingenesis\\RegBackup".into(),
             ..Default::default()
         };
-        let (primary, fell_back) =
-            reg_backup_primary_ex('E', 'C', &unsafe_pick, &mut |_| {});
+        let (primary, fell_back) = reg_backup_primary_ex('E', 'C', &unsafe_pick, &mut |_| {});
         assert!(fell_back);
         assert_eq!(primary, "E:\\Palingenesis\\RegBackup");
         // 默认目录本身不触发回退。
@@ -2500,10 +2824,8 @@ mod tests {
     fn backup_hive_file_notifies_only_when_falling_back_and_still_aborts_on_failure() {
         use std::cell::Cell;
         use std::rc::Rc;
-        let root = std::env::temp_dir().join(format!(
-            "pal-options-fallback-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pal-options-fallback-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let target_dir = root.join("target");
         std::fs::create_dir_all(&target_dir).unwrap();
@@ -2575,10 +2897,7 @@ mod tests {
 
     #[cfg(windows)]
     fn temp_case(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "pal-options-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("pal-options-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -2618,11 +2937,9 @@ mod tests {
         let lower = hive.to_string_lossy().to_ascii_lowercase();
         assert!(same_windows_path(&hive, Path::new(&lower)).unwrap());
         assert!(same_windows_path(&hive, &config.join(".").join("SYSTEM")).unwrap());
-        assert!(same_windows_path(
-            &hive,
-            &config.join("..").join("config").join("SYSTEM")
-        )
-        .unwrap());
+        assert!(
+            same_windows_path(&hive, &config.join("..").join("config").join("SYSTEM")).unwrap()
+        );
         let verbatim = format!("\\\\?\\{}", hive.to_string_lossy());
         assert!(same_windows_path(&hive, Path::new(&verbatim)).unwrap());
         if let Some(short) = short_path(&hive) {
@@ -2658,7 +2975,9 @@ mod tests {
         let src = src_path.to_string_lossy().to_string();
 
         let mut logs = Vec::new();
-        let r = backup_hive_once(&src, "SYSTEM", &target_dir, &mut |s| logs.push(s.to_string()));
+        let r = backup_hive_once(&src, "SYSTEM", &target_dir, &mut |s| {
+            logs.push(s.to_string())
+        });
         assert!(r.is_err(), "{r:?}");
         assert!(logs.iter().any(|l| l.contains("同一文件")), "{logs:?}");
         assert_eq!(std::fs::read(&src_path).unwrap(), b"hive-bytes");
@@ -2769,10 +3088,10 @@ mod tests {
     #[test]
     fn unattend_contains_escaped_account_and_computer_name() {
         let opt = InstallOptions {
+            unattended: true,
             computer_name: "PC-01".into(),
             username: "Admin<&>".into(),
             password: "p<w".into(),
-            auto_logon: true,
             ..Default::default()
         };
         let xml = build_unattend("amd64", &opt).unwrap();
@@ -2813,10 +3132,16 @@ mod tests {
     #[test]
     fn clearable_other_disks_excludes_protected_disks() {
         use crate::hw::{DiskInfo, PartInfo, Snapshot};
-        let mk_part = |letter: Option<char>| PartInfo { letter, ..Default::default() };
+        let mk_part = |letter: Option<char>| PartInfo {
+            letter,
+            ..Default::default()
+        };
         let snap = Snapshot {
             disks: vec![
-                DiskInfo { index: 0, ..Default::default() },
+                DiskInfo {
+                    index: 0,
+                    ..Default::default()
+                },
                 DiskInfo {
                     index: 1,
                     removable: true,
@@ -2875,10 +3200,7 @@ mod tests {
             map_reg_path("HKCR\\.txt"),
             Some(("SOFTWARE", "Classes\\.txt".to_string()))
         );
-        assert_eq!(
-            map_reg_path("HKLM\\BCD00000000\\Objects"),
-            None
-        );
+        assert_eq!(map_reg_path("HKLM\\BCD00000000\\Objects"), None);
     }
 
     #[cfg(windows)]
@@ -2919,13 +3241,16 @@ mod tests {
         assert!(types.contains(&(REG_QWORD, 8)));
         let has_escaped_value = list.iter().any(|op| match op {
             RegOp::Set { name, data, ty, .. } => {
-                name.as_deref() == Some("a=b") && *ty == windows::Win32::System::Registry::REG_SZ
+                name.as_deref() == Some("a=b")
+                    && *ty == windows::Win32::System::Registry::REG_SZ
                     && data.len() == 12
             }
             _ => false,
         });
         assert!(has_escaped_value);
-        assert!(list.iter().any(|op| matches!(op, RegOp::DeleteValue { name: Some(n), .. } if n == "Del")));
+        assert!(list
+            .iter()
+            .any(|op| matches!(op, RegOp::DeleteValue { name: Some(n), .. } if n == "Del")));
         assert!(logs.iter().any(|l| l.contains("非法 dword")));
         assert!(logs.iter().any(|l| l.contains("非法 hex 值")));
         assert!(logs.iter().any(|l| l.contains("长度不是 8")));
@@ -2974,17 +3299,28 @@ mod tests {
         assert_eq!(report.ops.get("SOFTWARE").map(|v| v.len()), Some(1));
         assert_eq!(report.ops.get("DEFAULT_USER").map(|v| v.len()), Some(1));
         assert_eq!(report.rejected.len(), 5, "{:?}", report.rejected);
-        assert!(report.rejected.iter().any(|m| m.contains("BadDword") && m.contains("非法 dword")));
-        assert!(report.rejected.iter().any(|m| m.contains("BadType") && m.contains("无法识别")));
+        assert!(report
+            .rejected
+            .iter()
+            .any(|m| m.contains("BadDword") && m.contains("非法 dword")));
+        assert!(report
+            .rejected
+            .iter()
+            .any(|m| m.contains("BadType") && m.contains("无法识别")));
         assert!(report.rejected.iter().any(|m| m.contains("garbage-line")));
-        assert!(report.rejected.iter().any(|m| m.contains("HARDWARE") && m.contains("不支持的根键")));
+        assert!(report
+            .rejected
+            .iter()
+            .any(|m| m.contains("HARDWARE") && m.contains("不支持的根键")));
         // 不支持根键下的值行不重复计数（根键本身已计一次，删除段也计一次）。
         assert!(!report.rejected.iter().any(|m| m.contains("Ignored")));
 
         // parse_reg_text 兼容入口仍把拒绝原因写日志。
         let mut logs = Vec::new();
         let _ = parse_reg_text(bad, &mut |s| logs.push(s.to_string()));
-        assert!(logs.iter().any(|l| l.contains("BadDword") && l.contains("非法 dword")));
+        assert!(logs
+            .iter()
+            .any(|l| l.contains("BadDword") && l.contains("非法 dword")));
     }
 
     #[cfg(windows)]
@@ -3037,9 +3373,16 @@ mod tests {
 
         // 只有头/注释的空 .reg 是合法可忽略内容：不报错、不加载 hive。
         let empty = dir.join("empty.reg");
-        std::fs::write(&empty, "Windows Registry Editor Version 5.00\r\n; 无内容\r\n").unwrap();
+        std::fs::write(
+            &empty,
+            "Windows Registry Editor Version 5.00\r\n; 无内容\r\n",
+        )
+        .unwrap();
         assert!(apply_reg_file('Z', &empty.to_string_lossy(), &plan, &mut log).is_ok());
-        assert!(logs.iter().any(|l| l.contains("没有可应用的项")), "{logs:?}");
+        assert!(
+            logs.iter().any(|l| l.contains("没有可应用的项")),
+            "{logs:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3089,9 +3432,17 @@ mod tests {
         assert_eq!(seen, 4);
         assert_eq!(applied, 2);
         assert_eq!(failed.len(), 2, "{failed:?}");
-        assert!(failed[0].contains("删除值失败") && failed[0].contains("SOFTWARE\\KeyB\\ValB"), "{failed:?}");
-        assert!(failed[1].contains("写入失败") && failed[1].contains("SOFTWARE\\KeyC\\ValC"), "{failed:?}");
-        assert!(logs.iter().any(|l| l.contains("bad.reg") && l.contains("KeyB")));
+        assert!(
+            failed[0].contains("删除值失败") && failed[0].contains("SOFTWARE\\KeyB\\ValB"),
+            "{failed:?}"
+        );
+        assert!(
+            failed[1].contains("写入失败") && failed[1].contains("SOFTWARE\\KeyC\\ValC"),
+            "{failed:?}"
+        );
+        assert!(logs
+            .iter()
+            .any(|l| l.contains("bad.reg") && l.contains("KeyB")));
         let tally = RegApplyTally { applied, failed };
         let e = tally.finish("C:\\payload\\bad.reg").unwrap_err();
         assert!(e.contains("C:\\payload\\bad.reg"), "{e}");
@@ -3223,11 +3574,7 @@ mod tests {
 
     #[test]
     fn diskpart_zero_exit_errors_are_detected() {
-        assert!(diskpart_succeeded(
-            0,
-            "DiskPart successfully cleaned the disk.\r\n"
-        )
-        .is_ok());
+        assert!(diskpart_succeeded(0, "DiskPart successfully cleaned the disk.\r\n").is_ok());
         assert!(diskpart_succeeded(0, "已成功清除磁盘。\r\n").is_ok());
         let zh = diskpart_succeeded(
             0,
@@ -3242,9 +3589,16 @@ mod tests {
         .unwrap_err();
         assert!(en.contains("报告错误"), "{en}");
         let vds = diskpart_succeeded(0, "虚拟磁盘服务错误: 拒绝访问。\r\n").unwrap_err();
-        assert!(vds.contains("虚拟磁盘服务错误") || vds.contains("拒绝访问"), "{vds}");
-        assert!(diskpart_succeeded(1, "whatever").unwrap_err().contains("退出码 1"));
-        assert!(diskpart_succeeded(0, "  ").unwrap_err().contains("没有任何输出"));
+        assert!(
+            vds.contains("虚拟磁盘服务错误") || vds.contains("拒绝访问"),
+            "{vds}"
+        );
+        assert!(diskpart_succeeded(1, "whatever")
+            .unwrap_err()
+            .contains("退出码 1"));
+        assert!(diskpart_succeeded(0, "  ")
+            .unwrap_err()
+            .contains("没有任何输出"));
     }
 
     #[test]
@@ -3253,7 +3607,10 @@ mod tests {
         let b = TempScriptFile::create("pal-g9-test", "x").unwrap();
         assert_ne!(a.path(), b.path(), "临时脚本名不能固定/可预测");
         let name = a.path().file_name().unwrap().to_string_lossy().to_string();
-        assert!(name.starts_with("pal-g9-test-") && name.ends_with(".txt"), "{name}");
+        assert!(
+            name.starts_with("pal-g9-test-") && name.ends_with(".txt"),
+            "{name}"
+        );
         assert_eq!(
             std::fs::read_to_string(a.path()).unwrap(),
             "select disk 99\r\nclean\r\n"
@@ -3316,7 +3673,11 @@ mod tests {
         let got = take_staged_password_at(&path).unwrap();
         assert_eq!(got.as_deref(), Some("new-secret"));
         assert!(!path.exists(), "读取消费后必须立即删除暂存文件");
-        assert_eq!(take_staged_password_at(&path).unwrap(), None, "重复调用幂等");
+        assert_eq!(
+            take_staged_password_at(&path).unwrap(),
+            None,
+            "重复调用幂等"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3340,39 +3701,162 @@ mod tests {
     }
 
     #[test]
-    fn unattend_has_cleanup_and_does_not_leave_extra_password_copies() {
+    fn unattended_xml_matches_winntsetup_template_for_administrator() {
+        let opt = InstallOptions {
+            unattended: true,
+            ..Default::default()
+        };
+        assert!(!opt.is_empty(), "无人值守本身就是要生效的高级选项");
+        let xml = build_unattend("amd64", &opt).unwrap();
+        assert!(xml.contains("<settings pass=\"oobeSystem\">"));
+        assert!(xml.contains("<OOBE>"));
+        assert!(xml.contains("<NetworkLocation>Home</NetworkLocation>"));
+        assert!(xml.contains("<HideEULAPage>true</HideEULAPage>"));
+        assert!(xml.contains("<HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>"));
+        assert!(xml.contains("<SkipMachineOOBE>true</SkipMachineOOBE>"));
+        assert!(xml.contains("<SkipUserOOBE>true</SkipUserOOBE>"));
+        assert!(!xml.contains("HideOnlineAccountScreens"));
+        assert!(!xml.contains("HideLocalAccountScreen"));
+        assert!(!xml.contains("ProtectYourPC"));
+        assert!(!xml.contains("OEMRegistrationScreen"));
+        assert!(!xml.contains("Microsoft-Windows-International-Core"));
+        assert!(!xml.contains("<TimeZone>"));
+        // WinNTSetup 模板：Administrator 也走统一的 LocalAccounts，不再使用专用分支。
+        assert!(xml.contains("<LocalAccounts>"));
+        assert!(xml.contains("<Name>Administrator</Name>"));
+        assert!(xml.contains("<Group>Administrators</Group>"));
+        assert!(xml.contains("<AdministratorPassword>"));
+        // 一次性 AutoLogon，绝不出现 Windows 10 会判无效的 LogonCount=0。
+        assert!(xml.contains("<AutoLogon>"));
+        assert!(xml.contains("<LogonCount>1</LogonCount>"));
+        assert!(!xml.contains("<LogonCount>0</LogonCount>"));
+        assert!(!xml.contains("<PlainText>false</PlainText>"));
+        assert!(xml.contains("<FirstLogonCommands>"));
+        assert!(xml.contains("net accounts /maxpwage:unlimited"));
+        assert!(xml.contains("清除自动登录"));
+        assert!(xml.contains("unattend.xml"));
+        assert!(
+            xml.contains("unattended-ok.txt"),
+            "首次登录清理后必须写成功标记"
+        );
+
+        assert!(
+            build_unattend(
+                "amd64",
+                &InstallOptions {
+                    username: "Alice".into(),
+                    ..Default::default()
+                }
+            )
+            .is_none(),
+            "未开启无人值守时不生成答案文件"
+        );
+    }
+
+    #[test]
+    fn unattended_custom_account_uses_same_winntsetup_template() {
         let base = InstallOptions {
+            unattended: true,
             computer_name: "PC-01".into(),
-            username: "Admin".into(),
-            password: "Sec<&ret".into(),
-            auto_logon: false,
+            username: "Alice".into(),
+            password: "pw".into(),
             ..Default::default()
         };
         let xml = build_unattend("amd64", &base).unwrap();
-        assert!(xml.contains("Sec&lt;&amp;ret"), "账户密码仍需交给 OOBE");
-        assert!(!xml.contains("<AutoLogon>"), "未开自动登录不得写 AutoLogon");
-        assert!(!xml.contains("DefaultPassword"), "未开自动登录不得写注册表明文密码");
-        assert!(xml.contains("unattend.xml"), "首次登录必须调度删除 unattend");
-        assert!(xml.contains("FirstLogonCommands"));
+        assert!(xml.contains("<LocalAccount wcm:action=\"add\">"));
+        assert!(xml.contains("<Name>Alice</Name>"));
+        assert!(xml.contains("<Username>Alice</Username>"));
+        assert!(xml.contains("<AutoLogon>"));
+        assert!(xml.contains("<LogonCount>1</LogonCount>"));
+        assert!(xml.contains("<SkipMachineOOBE>true</SkipMachineOOBE>"));
+        // 不再生成国际化/时区，避免宿主时区影响目标系统。
+        assert!(!xml.contains("<TimeZone>"));
+        assert!(!xml.contains("Microsoft-Windows-International-Core"));
+        assert!(xml.contains("<ComputerName>PC-01</ComputerName>"));
+        assert!(xml.contains("<AutoLogon>"));
+    }
 
-        let auto = InstallOptions {
-            auto_logon: true,
-            ..base.clone()
+    #[test]
+    fn unattended_administrator_password_matches_local_account() {
+        let opt = InstallOptions {
+            unattended: true,
+            username: "Administrator".into(),
+            password: "Adm1n!".into(),
+            ..Default::default()
         };
-        let xml = build_unattend("amd64", &auto).unwrap();
+        let xml = build_unattend("amd64", &opt).unwrap();
+        assert!(xml.contains("<AdministratorPassword>\n          <Value>Adm1n!</Value>"));
+        assert_eq!(
+            xml.matches("Adm1n!").count(),
+            3,
+            "LocalAccount / AdministratorPassword / AutoLogon 三处一致"
+        );
+    }
+
+    #[test]
+    fn legacy_task_without_unattended_no_longer_generates_answer_file() {
+        let opt: InstallOptions =
+            serde_json::from_str(r#"{"computer_name":"OLD","username":"Alice","password":"pw"}"#)
+                .unwrap();
+        assert!(!opt.unattended);
+        assert!(build_unattend("amd64", &opt).is_none());
+    }
+
+    #[test]
+    fn unattended_normalization_forces_skip_nro_off_and_fills_administrator() {
+        let mut opt = InstallOptions {
+            unattended: true,
+            bypass_nro: true,
+            ..Default::default()
+        };
+        opt.normalize_unattended();
+        assert!(!opt.bypass_nro, "无人值守与跳过联网互斥：无人值守优先");
+        assert_eq!(opt.username, "Administrator");
+        assert_eq!(opt.effective_username(), "Administrator");
+
+        let mut old = InstallOptions {
+            bypass_nro: true,
+            username: "Alice".into(),
+            ..Default::default()
+        };
+        old.normalize_unattended();
+        assert!(old.bypass_nro, "未开无人值守的旧任务行为不变");
+        assert_eq!(old.username, "Alice");
+    }
+
+    #[test]
+    fn unattended_cleanup_and_password_consistency() {
+        let base = InstallOptions {
+            unattended: true,
+            computer_name: "PC-01".into(),
+            username: "Admin".into(),
+            password: "Sec<&ret".into(),
+            ..Default::default()
+        };
+        let xml = build_unattend("amd64", &base).unwrap();
+        assert!(xml.contains("Sec&lt;&amp;ret"));
         assert!(xml.contains("<AutoLogon>"));
         assert!(xml.contains("DefaultPassword"));
         assert!(xml.contains("reg delete"), "自动登录密码必须调度清理");
+        assert!(xml.contains("unattend.xml"));
         assert!(xml.contains("unattend.xml.palingenesis-bak"));
-        assert_eq!(xml.matches("Sec&lt;&amp;ret").count(), 2, "仅账户+AutoLogon 两处必需副本");
+        assert!(xml.contains("FirstLogonCommands"));
+        assert_eq!(
+            xml.matches("Sec&lt;&amp;ret").count(),
+            2,
+            "非 Administrator 的普通账户：LocalAccount + AutoLogon 两处副本"
+        );
 
         let empty = InstallOptions {
             password: String::new(),
             ..base.clone()
         };
         let xml = build_unattend("amd64", &empty).unwrap();
-        assert!(!xml.contains("<PlainText>true</PlainText>"), "空密码不应标为 PlainText=true");
-        assert!(xml.contains("<PlainText>false</PlainText>"));
+        assert!(
+            xml.contains("<PlainText>true</PlainText>"),
+            "模板空密码也写 PlainText=true"
+        );
+        assert!(!xml.contains("<PlainText>false</PlainText>"));
     }
 
     #[test]
@@ -3411,7 +3895,11 @@ mod tests {
                 armed: true,
             };
         }
-        assert_eq!(std::fs::read(&p).unwrap(), b"original", "失败时应恢复原 unattend");
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            b"original",
+            "失败时应恢复原 unattend"
+        );
         assert!(!bak.exists(), "恢复后不应再留一份备份");
         let _ = std::fs::remove_dir_all(&dir);
     }

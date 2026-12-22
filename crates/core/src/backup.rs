@@ -104,7 +104,10 @@ pub fn wimlib_exe() -> Option<String> {
             return Some(p);
         }
         if Path::new(&p).is_file() {
-            crate::log::warn("wimlib", &format!("拒绝运行哈希不匹配的 wimlib-imagex.exe：{p}"));
+            crate::log::warn(
+                "wimlib",
+                &format!("拒绝运行哈希不匹配的 wimlib-imagex.exe：{p}"),
+            );
         }
     }
     None
@@ -300,9 +303,8 @@ fn run_inner(
         return Err("已取消备份".to_string());
     }
     if !status.success() {
-        let detail = last_error(&err_text).unwrap_or_else(|| {
-            format!("wimlib-imagex 退出码 {}", status.code().unwrap_or(-1))
-        });
+        let detail = last_error(&err_text)
+            .unwrap_or_else(|| format!("wimlib-imagex 退出码 {}", status.code().unwrap_or(-1)));
         return Err(detail);
     }
 
@@ -376,7 +378,10 @@ fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
     let wide = |p: &Path| -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     };
     let from_w = wide(from);
     let to_w = wide(to);
@@ -605,10 +610,7 @@ mod tests {
     #[test]
     fn small_mib_progress_keeps_exact_bytes() {
         let live = Arc::new(Mutex::new(BkProgress::default()));
-        apply_progress_text(
-            "Archiving file data: 32 KiB of 1101 KiB (2%) done",
-            &live,
-        );
+        apply_progress_text("Archiving file data: 32 KiB of 1101 KiB (2%) done", &live);
         let p = live.lock().unwrap();
         assert!(!p.coarse);
         assert_eq!(p.written, 32 << 10);
@@ -667,14 +669,22 @@ mod tests {
         std::fs::write(&sidecar, b"previous-sidecar").unwrap();
 
         // 本次只拥有 `.part`：旧 sidecar 与最终 WIM 都不动。
-        AttemptFiles { part: true, sidecar: false }.cleanup(&wim_s);
+        AttemptFiles {
+            part: true,
+            sidecar: false,
+        }
+        .cleanup(&wim_s);
         assert!(!part.exists());
         assert_eq!(std::fs::read(&sidecar).unwrap(), b"previous-sidecar");
         assert_eq!(std::fs::read(&wim).unwrap(), b"old-wim");
 
         // 本次写过 sidecar：只删本次的 `.part` 与 sidecar，仍绝不删除最终 WIM。
         std::fs::write(&part, b"new-part").unwrap();
-        AttemptFiles { part: true, sidecar: true }.cleanup(&wim_s);
+        AttemptFiles {
+            part: true,
+            sidecar: true,
+        }
+        .cleanup(&wim_s);
         assert!(!part.exists());
         assert!(!sidecar.exists());
         assert_eq!(std::fs::read(&wim).unwrap(), b"old-wim");
@@ -698,7 +708,10 @@ mod tests {
         };
         let live = Arc::new(Mutex::new(BkProgress::default()));
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut attempt = AttemptFiles { part: true, sidecar: false };
+        let mut attempt = AttemptFiles {
+            part: true,
+            sidecar: false,
+        };
         let r = finalize_capture(&req, &live, &cancel, &mut attempt).unwrap();
         let want = {
             let digest = Sha256::digest(b"new-backup-payload");
@@ -743,7 +756,10 @@ mod tests {
         };
         let live = Arc::new(Mutex::new(BkProgress::default()));
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut attempt = AttemptFiles { part: true, sidecar: false };
+        let mut attempt = AttemptFiles {
+            part: true,
+            sidecar: false,
+        };
         let err = finalize_capture(&req, &live, &cancel, &mut attempt).unwrap_err();
         assert!(err.contains("目标文件已存在"), "{err}");
         attempt.cleanup(&wim_s);

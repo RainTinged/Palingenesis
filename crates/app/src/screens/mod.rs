@@ -85,7 +85,10 @@ mod tests {
                 assert_eq!(r.1, i == done && done < 3, "pct={pct} rows={rows:?}");
             }
         }
-        assert_eq!(flash_write_row_states(None, 0.0), [(false, true), (false, false), (false, false)]);
+        assert_eq!(
+            flash_write_row_states(None, 0.0),
+            [(false, true), (false, false), (false, false)]
+        );
     }
 
     #[test]
@@ -96,17 +99,27 @@ mod tests {
             .filter(|s| s.pe)
             .flat_map(|s| s.versions.iter())
             .collect();
-        assert_eq!(versions.len(), mock_pe.len(), "PE 列表应与 mock 下载清单一一对应");
+        assert_eq!(
+            versions.len(),
+            mock_pe.len(),
+            "PE 列表应与 mock 下载清单一一对应"
+        );
         for (v, m) in versions.iter().zip(mock_pe) {
             assert_eq!(v.file, m.file);
             assert_eq!(v.size, m.size);
             assert_eq!(v.url, m.url);
             assert_eq!(v.sha256, m.sha256);
             assert_eq!(v.rec, m.rec);
-            assert_eq!(v.name, format!("{} {}", m.v, m.build.trim_start_matches('V')));
+            assert_eq!(
+                v.name,
+                format!("{} {}", m.v, m.build.trim_start_matches('V'))
+            );
             assert!((v.mb - st_size_mb(m.size)).abs() < 0.001);
         }
-        assert!(std::ptr::eq(st_vers(), versions), "再次调用应命中同一份缓存");
+        assert!(
+            std::ptr::eq(st_vers(), versions),
+            "再次调用应命中同一份缓存"
+        );
     }
 }
 
@@ -136,16 +149,30 @@ mod pefresh_deploy_lock_tests {
         set_progress(&mut s, 1, false, None);
         let m = footer_model(&s);
         assert!(
-            m.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)),
+            m.buttons
+                .iter()
+                .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)),
             "WinPE 直接部署的应用映像阶段必须显示“取消部署”，用户才能先终止部署再关窗"
         );
-        assert!(m.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::RestartNow)));
-        assert!(m.hint.as_deref().unwrap_or("").contains("中断写入"), "应用映像阶段要提醒取消会中断写入");
+        assert!(m
+            .buttons
+            .iter()
+            .any(|(_, _, _, a)| matches!(a, Action::RestartNow)));
+        assert!(
+            m.hint.as_deref().unwrap_or("").contains("中断写入"),
+            "应用映像阶段要提醒取消会中断写入"
+        );
         // 进入重建引导以后不再提供取消，也不能在部署中直接关闭。
         set_progress(&mut s, 2, false, None);
         let m2 = footer_model(&s);
-        assert!(!m2.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
-        assert!(m2.hint.as_deref().unwrap_or("").contains("不能取消"), "重建引导阶段要明确告诉用户不能取消、需等待");
+        assert!(!m2
+            .buttons
+            .iter()
+            .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
+        assert!(
+            m2.hint.as_deref().unwrap_or("").contains("不能取消"),
+            "重建引导阶段要明确告诉用户不能取消、需等待"
+        );
     }
 
     #[test]
@@ -168,7 +195,10 @@ mod pefresh_deploy_lock_tests {
     #[test]
     fn restart_modal_body_has_no_semicolons() {
         for body in [restart_modal_body(true), restart_modal_body(false)] {
-            assert!(!body.contains('；') && !body.contains(';'), "重启弹窗描述不能出现分号: {body}");
+            assert!(
+                !body.contains('；') && !body.contains(';'),
+                "重启弹窗描述不能出现分号: {body}"
+            );
             assert!(!body.is_empty());
         }
     }
@@ -180,7 +210,10 @@ mod pefresh_deploy_lock_tests {
         palingenesis_core::deploy::reset_pe_cancel();
         set_progress(&mut s, 1, false, None);
         let m = footer_model(&s);
-        assert!(m.buttons.iter().any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
+        assert!(m
+            .buttons
+            .iter()
+            .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
         assert!(m.hint.as_deref().unwrap_or("").contains("中断写入"));
     }
 
@@ -191,7 +224,10 @@ mod pefresh_deploy_lock_tests {
         s.step = STEP_PE_GET;
         s.peget.phase = PeGetPhase::Downloading;
         let m = footer_model(&s);
-        assert!(m.buttons.iter().any(|(label, _, _, a)| label.contains("停止获取") && matches!(a, Action::Back)));
+        assert!(m
+            .buttons
+            .iter()
+            .any(|(label, _, _, a)| label.contains("停止获取") && matches!(a, Action::Back)));
         assert!(m.hint.as_deref().unwrap_or("").contains("续传"));
     }
 
@@ -206,9 +242,102 @@ mod pefresh_deploy_lock_tests {
             }
         }));
         assert!(s.pe_deploy_running());
-        assert!(s.active_tasks().pe_task, "直接部署也必须被当活动任务保护，关窗流程才会拦住");
+        assert!(
+            s.active_tasks().pe_task,
+            "直接部署也必须被当活动任务保护，关窗流程才会拦住"
+        );
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         s.pe_task_worker.take().unwrap().join().unwrap();
         assert!(!s.pe_deploy_running());
+    }
+}
+
+#[cfg(test)]
+mod revoked_deploy_footer_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn desktop_revoked() -> AppState {
+        let mut s = AppState::new(Ctx::Desktop);
+        s.dl_queue.clear();
+        s.dl_retiring.clear();
+        s.parts = vec![palingenesis_core::target::Part {
+            vol: "C:".into(),
+            letter: Some('C'),
+            disk_name: "测试系统盘".into(),
+            disk_index: 0,
+            offset: 0,
+            number: 1,
+            primary: true,
+            active: false,
+            dynamic: false,
+            size: "100 GB".into(),
+            size_bytes: 0,
+            free: "50 GB".into(),
+            free_gb: 50,
+            free_bytes: None,
+            label: "系统".into(),
+            fs: Some("NTFS".into()),
+            gpt: true,
+            disk_has_esp: true,
+            encrypted: false,
+            locked: false,
+            status: String::new(),
+            current: true,
+            old_system: false,
+            removable: false,
+        }];
+        s.part_sel = 0;
+        s.page = PAGE_INSTALL;
+        s.step = STEP_DEPLOY;
+        s.pe_setup = None;
+        s.pe_revoked = true;
+        s
+    }
+
+    #[test]
+    fn revoked_deploy_footer_offers_back_and_retry() {
+        let s = desktop_revoked();
+        assert!(s.prepare_mode(), "测试夹具必须处于桌面重启准备态");
+        let m = footer_model(&s);
+        let back_at = m
+            .buttons
+            .iter()
+            .position(|(label, _, enabled, a)| {
+                label == "上一步" && *enabled && matches!(a, Action::Back)
+            })
+            .expect("撤销 PE 引导后必须有可用的「上一步」");
+        let retry_at = m
+            .buttons
+            .iter()
+            .position(|(_, _, _, a)| matches!(a, Action::RetryPeSetup))
+            .expect("撤销 PE 引导后仍应能重新准备");
+        assert!(back_at < retry_at, "「上一步」应在主按钮左侧");
+    }
+
+    #[test]
+    fn revoked_deploy_back_returns_to_confirm_and_keeps_deploy_disarmed() {
+        let mut s = desktop_revoked();
+        s.do_action(Action::Back);
+        assert_eq!(s.step, STEP_CONFIRM, "上一步应回到第 4 步确认页");
+        assert!(!s.confirmed, "返回确认页后不能沿用已破坏性确认状态");
+        assert_eq!(s.scroll, 0);
+    }
+
+    #[test]
+    fn deploy_step_back_is_ignored_while_preparing_or_ready() {
+        let mut s = desktop_revoked();
+        s.pe_revoked = false;
+        s.pe_setup = Some(Arc::new(Mutex::new(PeSetup {
+            phase: 0,
+            ..Default::default()
+        })));
+        let m = footer_model(&s);
+        assert!(!m
+            .buttons
+            .iter()
+            .any(|(label, _, _, a)| label == "上一步" && matches!(a, Action::Back)));
+        s.do_action(Action::Back);
+        assert_eq!(s.step, STEP_DEPLOY, "准备中不能用 Back 绕过第 5 步锁定");
     }
 }

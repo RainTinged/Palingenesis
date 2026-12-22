@@ -146,7 +146,11 @@ pub fn builtin_os_dir(dir: &Path, os: TargetOs) -> Option<PathBuf> {
 
 /// 存储控制器目录；Win11 用 `Builtin\Win11`，其余目标使用 `Builtin\Win10`。
 pub fn storage_controller_base(dir: &Path, os: TargetOs) -> PathBuf {
-    let folder = if os == TargetOs::Win11 { "Win11" } else { "Win10" };
+    let folder = if os == TargetOs::Win11 {
+        "Win11"
+    } else {
+        "Win10"
+    };
     dir.join("Builtin").join(folder).join("storage_controller")
 }
 
@@ -164,7 +168,9 @@ fn safe_rel(value: &str) -> Result<PathBuf, String> {
     {
         return Err(format!("驱动清单路径非法：{value}"));
     }
-    if p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+    if p.components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
         return Err(format!("驱动清单路径包含越界片段：{value}"));
     }
     Ok(p)
@@ -176,11 +182,14 @@ fn normalize_key(value: &str) -> String {
 
 fn hash_file(path: &Path) -> Result<String, String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| format!("{} 打开失败：{e}", path.display()))?;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("{} 打开失败：{e}", path.display()))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("{} 读取失败：{e}", path.display()))?;
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("{} 读取失败：{e}", path.display()))?;
         if n == 0 {
             break;
         }
@@ -260,7 +269,9 @@ fn cache_invalidate(dir: &Path) {
 }
 
 fn cache_store(dir: &Path, manifest_bytes: Vec<u8>, verified: &Verified) {
-    let Some(stamps) = file_stamps(dir) else { return };
+    let Some(stamps) = file_stamps(dir) else {
+        return;
+    };
     let mut g = verify_cache().lock().unwrap_or_else(|e| e.into_inner());
     if g.len() >= VERIFY_CACHE_CAP && !g.contains_key(dir) {
         g.clear();
@@ -284,9 +295,8 @@ fn verify_dir_uncached(dir: &Path) -> Result<(Verified, Vec<u8>), String> {
     let text = std::fs::read_to_string(&mpath)
         .map_err(|e| format!("读取驱动清单 {} 失败：{e}", mpath.display()))?;
     let manifest_bytes = text.as_bytes().to_vec();
-    let manifest: Manifest =
-        serde_json::from_str(text.trim_start_matches('\u{feff}'))
-            .map_err(|e| format!("驱动清单解析失败：{e}"))?;
+    let manifest: Manifest = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("驱动清单解析失败：{e}"))?;
     if manifest.schema != 1 {
         return Err(format!("不支持的驱动清单版本：{}", manifest.schema));
     }
@@ -296,7 +306,10 @@ fn verify_dir_uncached(dir: &Path) -> Result<(Verified, Vec<u8>), String> {
     let mut add = |rel: String, size: u64, sha: String| -> Result<(), String> {
         safe_rel(&rel)?;
         let key = normalize_key(&rel);
-        if expected.insert(key, (rel.clone(), size, sha.to_ascii_lowercase())).is_some() {
+        if expected
+            .insert(key, (rel.clone(), size, sha.to_ascii_lowercase()))
+            .is_some()
+        {
             return Err(format!("驱动清单包含重复路径：{rel}"));
         }
         Ok(())
@@ -501,12 +514,7 @@ fn decode_inf(bytes: &[u8]) -> String {
         return String::from_utf16_lossy(&u);
     }
     // 不少 Win7 INF 是 UTF-16LE 但没有 BOM。
-    let odd_zeros = bytes
-        .iter()
-        .skip(1)
-        .step_by(2)
-        .filter(|&&b| b == 0)
-        .count();
+    let odd_zeros = bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
     if bytes.len() > 8 && odd_zeros * 4 > bytes.len() {
         let u: Vec<u16> = bytes
             .as_chunks::<2>()
@@ -531,7 +539,13 @@ fn extract_hardware_ids(text: &str) -> Vec<String> {
             let mut end = start + prefix.len();
             while end < bytes.len() {
                 let c = bytes[end];
-                if c.is_ascii_alphanumeric() || c == b'\\' || c == b'&' || c == b'_' || c == b'-' || c == b'.' {
+                if c.is_ascii_alphanumeric()
+                    || c == b'\\'
+                    || c == b'&'
+                    || c == b'_'
+                    || c == b'-'
+                    || c == b'.'
+                {
                     end += 1;
                 } else {
                     break;
@@ -541,13 +555,21 @@ fn extract_hardware_ids(text: &str) -> Vec<String> {
             // 只保留到 DEV/PID 段，避免把 INF 里可选的 &SUBSYS/&REV 差异当成不同设备。
             if let Some(pos) = token.find("&DEV_") {
                 let cut = pos + 9;
-                if token.len() >= cut && token.as_bytes()[pos + 5..cut].iter().all(|b| b.is_ascii_hexdigit()) {
+                if token.len() >= cut
+                    && token.as_bytes()[pos + 5..cut]
+                        .iter()
+                        .all(|b| b.is_ascii_hexdigit())
+                {
                     token.truncate(cut);
                 }
             }
             if let Some(pos) = token.find("&PID_") {
                 let cut = pos + 9;
-                if token.len() >= cut && token.as_bytes()[pos + 5..cut].iter().all(|b| b.is_ascii_hexdigit()) {
+                if token.len() >= cut
+                    && token.as_bytes()[pos + 5..cut]
+                        .iter()
+                        .all(|b| b.is_ascii_hexdigit())
+                {
                     token.truncate(cut);
                 }
             }
@@ -686,12 +708,8 @@ mod win {
     use windows::core::{GUID, PCSTR, PCWSTR};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-    type SetupDiGetClassDevsW = unsafe extern "system" fn(
-        *const GUID,
-        PCWSTR,
-        *mut c_void,
-        u32,
-    ) -> *mut c_void;
+    type SetupDiGetClassDevsW =
+        unsafe extern "system" fn(*const GUID, PCWSTR, *mut c_void, u32) -> *mut c_void;
     type SetupDiEnumDeviceInfo =
         unsafe extern "system" fn(*mut c_void, u32, *mut SpDevInfoData) -> i32;
     type SetupDiGetDeviceRegistryPropertyW = unsafe extern "system" fn(
@@ -800,9 +818,9 @@ mod win {
             idx += 1;
             let mut id_buf = [0u16; 512];
             let mut req = 0u32;
-            let ok_id = unsafe {
-                get_id(h, &data, id_buf.as_mut_ptr(), id_buf.len() as u32, &mut req)
-            } != 0;
+            let ok_id =
+                unsafe { get_id(h, &data, id_buf.as_mut_ptr(), id_buf.len() as u32, &mut req) }
+                    != 0;
             if !ok_id {
                 continue;
             }
@@ -891,9 +909,7 @@ pub fn present_hardware_ids() -> Result<Vec<String>, String> {
 /// F5 默认用户自备驱动根目录：软件根目录下的 `Drivers\User\`。
 /// 默认目录按目标系统分为 `Win7` / `Win10` / `Win11` 子文件夹。
 pub fn default_user_driver_root() -> PathBuf {
-    PathBuf::from(crate::exe_dir())
-        .join("Drivers")
-        .join("User")
+    PathBuf::from(crate::exe_dir()).join("Drivers").join("User")
 }
 
 /// 默认根目录下对应当前目标系统的用户驱动目录；目标未知时返回根目录本身。
@@ -1097,9 +1113,24 @@ fn snapshot_for_with_hardware(
     let Some(root) = crate::bundled_drivers_dir() else {
         let msg = "未找到随包 Drivers\\ 目录".to_string();
         snap.manifest_error = Some(msg.clone());
-        snap.nvme = RowState { applicable: false, active: false, text: msg.clone(), detail: String::new() };
-        snap.usb3 = RowState { applicable: false, active: false, text: msg.clone(), detail: String::new() };
-        snap.storage = RowState { applicable: false, active: false, text: msg, detail: String::new() };
+        snap.nvme = RowState {
+            applicable: false,
+            active: false,
+            text: msg.clone(),
+            detail: String::new(),
+        };
+        snap.usb3 = RowState {
+            applicable: false,
+            active: false,
+            text: msg.clone(),
+            detail: String::new(),
+        };
+        snap.storage = RowState {
+            applicable: false,
+            active: false,
+            text: msg,
+            detail: String::new(),
+        };
         return snap;
     };
     snap.root = Some(root.to_string_lossy().to_string());
@@ -1128,7 +1159,9 @@ fn snapshot_for_with_hardware(
                     applicable: false,
                     active: false,
                     text: "尚未选择安装镜像".into(),
-                    detail: "请先在第 1 步选择要安装的 Windows 镜像，再回来查看是否需要 NVMe 补丁。".into(),
+                    detail:
+                        "请先在第 1 步选择要安装的 Windows 镜像，再回来查看是否需要 NVMe 补丁。"
+                            .into(),
                 }
             } else if !win7_x64 {
                 RowState {
@@ -1149,7 +1182,8 @@ fn snapshot_for_with_hardware(
                     applicable: true,
                     active: false,
                     text: "尚未选择目标磁盘".into(),
-                    detail: "请先在第 2 步选定目标盘，再回来重新扫描；只有 NVMe 磁盘才需要安装。".into(),
+                    detail: "请先在第 2 步选定目标盘，再回来重新扫描；只有 NVMe 磁盘才需要安装。"
+                        .into(),
                 }
             } else {
                 RowState {
@@ -1175,7 +1209,9 @@ fn snapshot_for_with_hardware(
                     applicable: false,
                     active: false,
                     text: "尚未选择安装镜像".into(),
-                    detail: "请先在第 1 步选择要安装的 Windows 镜像，再回来查看是否需要 USB3 驱动。".into(),
+                    detail:
+                        "请先在第 1 步选择要安装的 Windows 镜像，再回来查看是否需要 USB3 驱动。"
+                            .into(),
                 }
             } else if !win7_x64 {
                 RowState {
@@ -1406,13 +1442,14 @@ mod tests {
         assert_eq!(sel.len(), 1);
         assert_eq!(sel[0].name, "intel-vmd-11th");
 
-        let managed = select_storage_packages(
-            &v.manifest,
-            &["PCI\\VEN_8086&DEV_09AB".to_string()],
-        );
+        let managed = select_storage_packages(&v.manifest, &["PCI\\VEN_8086&DEV_09AB".to_string()]);
         assert!(managed.is_err());
 
-        let pkg_dir = dir.join("Builtin").join("Win7").join("usb3").join("intel8th+");
+        let pkg_dir = dir
+            .join("Builtin")
+            .join("Win7")
+            .join("usb3")
+            .join("intel8th+");
         let ids = package_inf_hardware_ids(&pkg_dir).unwrap();
         assert!(!ids.is_empty());
         let hw = format!("{}&SUBSYS_00000000", ids[0]);
@@ -1457,10 +1494,8 @@ mod tests {
 
     #[test]
     fn custom_user_driver_folder_read_directly() {
-        let root = std::env::temp_dir().join(format!(
-            "pal-user-driver-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pal-user-driver-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.inf"), "x").unwrap();
@@ -1489,17 +1524,41 @@ mod tests {
             Some(crate::hw::BusKind::Sata),
             Err("模拟 SetupDi 失败".into()),
         );
-        assert!(snap.manifest_ok, "root={:?} err={:?}", snap.root, snap.manifest_error);
+        assert!(
+            snap.manifest_ok,
+            "root={:?} err={:?}",
+            snap.root, snap.manifest_error
+        );
         assert!(!snap.hardware_ids_known);
-        assert!(snap.hardware_error.as_deref().unwrap_or("").contains("模拟 SetupDi 失败"));
+        assert!(snap
+            .hardware_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("模拟 SetupDi 失败"));
         assert_eq!(snap.hardware_id_count, 0);
         // USB3 / 存储控制器行都不能显示为「未检测到」或 active。
         assert!(!snap.usb3.active);
-        assert!(snap.usb3.text.contains("无法枚举当前硬件"), "{}", snap.usb3.text);
-        assert!(snap.usb3.detail.contains("模拟 SetupDi 失败"), "{}", snap.usb3.detail);
+        assert!(
+            snap.usb3.text.contains("无法枚举当前硬件"),
+            "{}",
+            snap.usb3.text
+        );
+        assert!(
+            snap.usb3.detail.contains("模拟 SetupDi 失败"),
+            "{}",
+            snap.usb3.detail
+        );
         assert!(!snap.storage.active);
-        assert!(snap.storage.text.contains("无法枚举当前硬件"), "{}", snap.storage.text);
-        assert!(snap.storage.detail.contains("模拟 SetupDi 失败"), "{}", snap.storage.detail);
+        assert!(
+            snap.storage.text.contains("无法枚举当前硬件"),
+            "{}",
+            snap.storage.text
+        );
+        assert!(
+            snap.storage.detail.contains("模拟 SetupDi 失败"),
+            "{}",
+            snap.storage.detail
+        );
         assert!(!snap.storage.applicable || snap.storage.text.contains("未知"));
 
         // 成功枚举（哪怕是空列表）才允许走「未检测到」分支。
@@ -1522,7 +1581,10 @@ mod tests {
     fn setupapi_path_is_absolute_system32() {
         let p = crate::system32("setupapi.dll");
         assert!(Path::new(&p).is_absolute(), "not absolute: {p}");
-        assert!(p.to_ascii_lowercase().ends_with(r"\system32\setupapi.dll"), "unexpected: {p}");
+        assert!(
+            p.to_ascii_lowercase().ends_with(r"\system32\setupapi.dll"),
+            "unexpected: {p}"
+        );
         assert!(!p.eq_ignore_ascii_case("setupapi.dll"));
     }
 
@@ -1532,8 +1594,7 @@ mod tests {
         assert!(
             snap.manifest_ok,
             "root={:?} err={:?}",
-            snap.root,
-            snap.manifest_error
+            snap.root, snap.manifest_error
         );
         assert!(snap.nvme.active);
         assert!(snap.nvme.text.contains("KB2990941"));
@@ -1553,16 +1614,10 @@ mod tests {
         use std::fs::File;
         use std::time::{Duration, SystemTime};
 
-        let root = std::env::temp_dir().join(format!(
-            "palingenesis-driver-cache-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("palingenesis-driver-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let file = root
-            .join("Builtin")
-            .join("Win7")
-            .join("nvme")
-            .join("a.sys");
+        let file = root.join("Builtin").join("Win7").join("nvme").join("a.sys");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let data = b"abcd";
         std::fs::write(&file, data).unwrap();

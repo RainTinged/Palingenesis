@@ -99,7 +99,10 @@ pub fn validate_download_url(url: &str) -> Result<(), String> {
     }
     if scheme.eq_ignore_ascii_case("http") {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let hostport = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+        let hostport = authority
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(authority);
         let host = if let Some(v6) = hostport.strip_prefix('[') {
             v6.split(']').next().unwrap_or("")
         } else {
@@ -108,13 +111,13 @@ pub fn validate_download_url(url: &str) -> Result<(), String> {
         let loopback = host.eq_ignore_ascii_case("localhost")
             || host == "::1"
             || host == "[::1]"
-            || host
-                .strip_prefix("127.")
-                .is_some_and(|tail| {
-                    !tail.is_empty()
-                        && tail.split('.').count() == 3
-                        && tail.split('.').all(|o| !o.is_empty() && o.len() <= 3 && o.parse::<u8>().is_ok())
-                });
+            || host.strip_prefix("127.").is_some_and(|tail| {
+                !tail.is_empty()
+                    && tail.split('.').count() == 3
+                    && tail
+                        .split('.')
+                        .all(|o| !o.is_empty() && o.len() <= 3 && o.parse::<u8>().is_ok())
+            });
         if loopback {
             return Ok(());
         }
@@ -122,7 +125,9 @@ pub fn validate_download_url(url: &str) -> Result<(), String> {
             "下载 URL 必须使用 HTTPS：拒绝明文 HTTP（{u}；仅 localhost/127.x/::1 测试地址例外）"
         ));
     }
-    Err(format!("不支持的下载 URL 协议 {scheme}：只允许 https://（本机回环可 http://）"))
+    Err(format!(
+        "不支持的下载 URL 协议 {scheme}：只允许 https://（本机回环可 http://）"
+    ))
 }
 
 /// 查找 aria2c.exe：只查 exe 同目录 / `Tools\` 及基于 exe 目录的开发目录绝对路径。
@@ -369,9 +374,14 @@ where
 /// 从 aria2 输出行里截取可能是错误诊断的内容（错误行、errorCode、TLS 握手/证书）。
 fn aria_error_line(line: &str) -> Option<String> {
     let low = line.to_ascii_lowercase();
-    let hit = low.contains("[error]") || low.contains("errorcode=") || low.contains("handshake failure")
-        || low.contains("certificate") || line.contains("证书") || line.contains("吊销")
-        || line.contains("80092013") || line.contains("80090322");
+    let hit = low.contains("[error]")
+        || low.contains("errorcode=")
+        || low.contains("handshake failure")
+        || low.contains("certificate")
+        || line.contains("证书")
+        || line.contains("吊销")
+        || line.contains("80092013")
+        || line.contains("80090322");
     if !hit {
         return None;
     }
@@ -444,7 +454,11 @@ fn extract_http_status(text: &str) -> Option<u16> {
     }
     if let Some(pos) = low.find("returned error:") {
         let after = &low[pos + "returned error:".len()..];
-        let digits: String = after.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+        let digits: String = after
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
         if let Ok(code) = digits.parse::<u16>() {
             if (100..600).contains(&code) {
                 return Some(code);
@@ -495,7 +509,10 @@ fn describe_aria2_error(hint: &str) -> Option<String> {
     if is_revocation_offline(hint) {
         return Some("HTTPS 证书吊销检查失败（80092013）：吊销服务器离线".into());
     }
-    if low.contains("wrong principal") || hint.contains("80090322") || low.contains("target principal") {
+    if low.contains("wrong principal")
+        || hint.contains("80090322")
+        || low.contains("target principal")
+    {
         return Some("HTTPS 证书与下载域名不匹配（80090322）".into());
     }
     if is_certificate_error(hint) {
@@ -504,10 +521,16 @@ fn describe_aria2_error(hint: &str) -> Option<String> {
     if low.contains("timeout") || hint.contains("超时") {
         return Some("下载超时：服务器长时间没有响应".into());
     }
-    if low.contains("could not resolve") || low.contains("name resolution") || low.contains("could not resolve proxy") {
+    if low.contains("could not resolve")
+        || low.contains("name resolution")
+        || low.contains("could not resolve proxy")
+    {
         return Some("无法解析下载服务器域名（DNS 失败）".into());
     }
-    if low.contains("connection refused") || low.contains("failed to connect") || low.contains("could not connect") {
+    if low.contains("connection refused")
+        || low.contains("failed to connect")
+        || low.contains("could not connect")
+    {
         return Some("无法连接下载服务器（连接被拒绝或网络不可达）".into());
     }
     if low.contains("no space") || hint.contains("磁盘空间") {
@@ -545,7 +568,9 @@ fn describe_curl_error(err: &str) -> String {
 /// 解析 HTTP `Content-Range: bytes 0-0/12345` 的总大小。
 fn parse_content_range_total(text: &str) -> Option<u64> {
     for line in text.lines() {
-        let Some((k, v)) = line.split_once(':') else { continue };
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
         if !k.trim().eq_ignore_ascii_case("content-range") {
             continue;
         }
@@ -685,7 +710,9 @@ where
             if let Some(p) = pid_out {
                 p.store(0, Ordering::SeqCst);
             }
-            let err = rx.recv_timeout(Duration::from_millis(300)).unwrap_or_default();
+            let err = rx
+                .recv_timeout(Duration::from_millis(300))
+                .unwrap_or_default();
             let got0 = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
             let already_full = total > 0 && got0 == total;
             if (status.success() || already_full) && tmp.is_file() {
@@ -701,7 +728,10 @@ where
                 }
                 let _ = std::fs::remove_file(format!("{}.aria2", dest.display()));
                 if insecure {
-                    crate::log::warn("dl", &format!("已忽略 HTTPS 证书错误并完成下载：{}", job.url));
+                    crate::log::warn(
+                        "dl",
+                        &format!("已忽略 HTTPS 证书错误并完成下载：{}", job.url),
+                    );
                 }
                 on(&Progress {
                     percent: Some(100.0),
@@ -724,7 +754,11 @@ where
                 err.trim().chars().take(400).collect::<String>()
             });
         }
-        if std::time::Instant::now().duration_since(meter_tick).as_millis() >= 200 {
+        if std::time::Instant::now()
+            .duration_since(meter_tick)
+            .as_millis()
+            >= 200
+        {
             meter_tick = std::time::Instant::now();
             let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
             let mut progress = Progress {
@@ -880,7 +914,9 @@ fn parse_progress(line: &str) -> Progress {
 /// aria2 的人类可读大小：`0B` / `512KiB` / `8.0MiB` / `1.2GiB`。
 fn parse_size(s: &str) -> Option<u64> {
     let s = s.trim();
-    let split = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
     let v: f64 = num.parse().ok()?;
     let mult: f64 = match unit {
@@ -922,7 +958,15 @@ pub fn volume_space(dir: impl AsRef<Path>) -> Option<(u64, u64)> {
     wide.push(0);
     let mut total = 0u64;
     let mut free = 0u64;
-    let ok = unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), None, Some(&mut total), Some(&mut free)) }.is_ok();
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            None,
+            Some(&mut total),
+            Some(&mut free),
+        )
+    }
+    .is_ok();
     ok.then_some((total, free))
 }
 
@@ -943,7 +987,11 @@ pub fn dir_state(dir: impl AsRef<Path>) -> DirState {
     let d = dir.as_ref();
     if d.is_dir() {
         let probe = d.join(format!(".pal-write-{}.tmp", std::process::id()));
-        return match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        return match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
             Ok(_) => {
                 let _ = std::fs::remove_file(&probe);
                 DirState::Ready
@@ -1025,12 +1073,21 @@ mod tests {
         let h404 = "errorCode=3 Resource not found";
         assert_eq!(extract_http_status(h404), Some(404));
         assert!(describe_aria2_error(h404).unwrap().contains("HTTP 404"));
-        assert!(describe_aria2_error("errorCode=2 Timeout.").unwrap().contains("超时"));
-        assert!(describe_aria2_error("errorCode=19 Name resolution failed").unwrap().contains("DNS"));
-        assert!(describe_curl_error("curl: (22) The requested URL returned error: 403").contains("HTTP 403"));
+        assert!(describe_aria2_error("errorCode=2 Timeout.")
+            .unwrap()
+            .contains("超时"));
+        assert!(describe_aria2_error("errorCode=19 Name resolution failed")
+            .unwrap()
+            .contains("DNS"));
+        assert!(
+            describe_curl_error("curl: (22) The requested URL returned error: 403")
+                .contains("HTTP 403")
+        );
         assert!(describe_curl_error("curl: (60) schannel: SEC_E_WRONG_PRINCIPAL").contains("证书"));
         assert_eq!(
-            parse_content_range_total("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1197846528\r\n"),
+            parse_content_range_total(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1197846528\r\n"
+            ),
             Some(1197846528)
         );
         assert_eq!(parse_content_range_total("content-length: 100"), None);
@@ -1043,17 +1100,36 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let dir_s = dir.to_string_lossy().to_string();
         let url = "https://pan.sysvp.cn/";
-        let job = Job { url: url.to_string(), dir: dir_s, name: Some("index.html".into()), connections: 8, split: 8 };
+        let job = Job {
+            url: url.to_string(),
+            dir: dir_s,
+            name: Some("index.html".into()),
+            connections: 8,
+            split: 8,
+        };
         let dest = dir.join("index.html");
         std::fs::write(&dest, b"partial-from-aria2").unwrap();
         std::fs::write(dir.join("index.html.aria2"), b"fake-control").unwrap();
         let c = Cancel::new();
         let mut events = 0usize;
-        curl_fallback(&job, "index.html", &c, None, &mut |_| { events += 1; }, false).unwrap();
+        curl_fallback(
+            &job,
+            "index.html",
+            &c,
+            None,
+            &mut |_| {
+                events += 1;
+            },
+            false,
+        )
+        .unwrap();
         let bytes = std::fs::read(&dest).unwrap();
         assert!(bytes.len() > 100);
         assert!(!dir.join("index.html.curldl").exists());
-        assert!(!dir.join("index.html.aria2").exists(), "成功后必须清掉 aria2 控制文件，否则仍被判为未完成");
+        assert!(
+            !dir.join("index.html.aria2").exists(),
+            "成功后必须清掉 aria2 控制文件，否则仍被判为未完成"
+        );
         let _ = events;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1062,7 +1138,11 @@ mod tests {
     #[ignore = "需要网络访问 FirPE 下载源"]
     fn live_curl_probe_reads_firpe_total_size() {
         let curl = crate::system32("curl.exe");
-        let total = curl_probe_total(&curl, "https://pan.sysvp.cn/f/3vDTW/FirPE-V1.9.3.iso", false);
+        let total = curl_probe_total(
+            &curl,
+            "https://pan.sysvp.cn/f/3vDTW/FirPE-V1.9.3.iso",
+            false,
+        );
         assert_eq!(total, Some(1197846528));
     }
 
@@ -1081,7 +1161,10 @@ mod tests {
         let c = Cancel::new();
         c.cancel();
         let pid = AtomicU32::new(0);
-        let job = Job::new("http://127.0.0.1:9/never", &std::env::temp_dir().to_string_lossy());
+        let job = Job::new(
+            "http://127.0.0.1:9/never",
+            &std::env::temp_dir().to_string_lossy(),
+        );
         let r = download_with_pid(&job, &c, Some(&pid), |_| {});
         assert_eq!(r.unwrap_err(), CANCELED);
         assert_eq!(pid.load(Ordering::SeqCst), 0, "取消前不得写入假 PID");
@@ -1127,7 +1210,10 @@ mod tests {
         assert!(!resumable(&dir, "FirPE-V1.9.3.iso"));
         let part = base.join("FirPE-V1.9.3.iso.curldl");
         std::fs::write(&part, b"partial").unwrap();
-        assert!(resumable(&dir, "FirPE-V1.9.3.iso"), "curl 回退暂停留下的 .curldl 必须被视为可续传");
+        assert!(
+            resumable(&dir, "FirPE-V1.9.3.iso"),
+            "curl 回退暂停留下的 .curldl 必须被视为可续传"
+        );
         std::fs::remove_file(&part).unwrap();
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1157,7 +1243,10 @@ mod tests {
         std::fs::create_dir_all(&dir_at_target).unwrap();
         let e = remove_download_files(&dir_at_target).unwrap_err();
         assert!(e.contains("无法删除"), "{e}");
-        assert!(dir_at_target.exists(), "删除失败时目标必须仍在（不能假报清空）");
+        assert!(
+            dir_at_target.exists(),
+            "删除失败时目标必须仍在（不能假报清空）"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1193,7 +1282,10 @@ mod tests {
 
     #[test]
     fn download_rejects_plain_http_before_looking_for_aria2() {
-        let job = Job::new("http://example.com/win.esd", &std::env::temp_dir().to_string_lossy());
+        let job = Job::new(
+            "http://example.com/win.esd",
+            &std::env::temp_dir().to_string_lossy(),
+        );
         let e = download(&job, |_| {}).unwrap_err();
         assert!(e.contains("HTTPS"), "{e}");
         assert!(e.contains("拒绝明文 HTTP"), "{e}");

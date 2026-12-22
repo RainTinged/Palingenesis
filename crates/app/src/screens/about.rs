@@ -14,15 +14,71 @@ const ABOUT_THANKS: [(&str, &str, u8); 4] = [
 ];
 
 const ABOUT_LIBS: [(&str, &str, &str, &str, bool, usize); 9] = [
-    ("aria2", "1.37.0", "内置工具 · 下载引擎", "GPL-2.0+", true, 7),
-    ("wimlib", "1.14.5", "内置工具 · WIM 映像", "LGPL-2.1+", true, 8),
-    ("windows", "0.58.0", "Cargo 依赖 · Win32 API", "MIT/Apache", false, 9),
-    ("serde_json", "1.0", "Cargo 依赖 · JSON", "MIT/Apache", false, 10),
+    (
+        "aria2",
+        "1.37.0",
+        "内置工具 · 下载引擎",
+        "GPL-2.0+",
+        true,
+        7,
+    ),
+    (
+        "wimlib",
+        "1.14.5",
+        "内置工具 · WIM 映像",
+        "LGPL-2.1+",
+        true,
+        8,
+    ),
+    (
+        "windows",
+        "0.58.0",
+        "Cargo 依赖 · Win32 API",
+        "MIT/Apache",
+        false,
+        9,
+    ),
+    (
+        "serde_json",
+        "1.0",
+        "Cargo 依赖 · JSON",
+        "MIT/Apache",
+        false,
+        10,
+    ),
     ("os_info", "3.15", "Cargo 依赖 · 系统信息", "MIT", false, 11),
-    ("smbios-lib", "0.9", "Cargo 依赖 · 硬件信息", "MIT", false, 12),
-    ("tiny-skia", "0.11", "Cargo 依赖 · 2D 渲染", "BSD-3", false, 13),
-    ("swash", "0.2", "Cargo 依赖 · 字体排版", "MIT/Apache", false, 14),
-    ("embed-manifest", "1.5.1", "构建工具 · 清单嵌入", "MIT", false, 15),
+    (
+        "smbios-lib",
+        "0.9",
+        "Cargo 依赖 · 硬件信息",
+        "MIT",
+        false,
+        12,
+    ),
+    (
+        "tiny-skia",
+        "0.11",
+        "Cargo 依赖 · 2D 渲染",
+        "BSD-3",
+        false,
+        13,
+    ),
+    (
+        "swash",
+        "0.2",
+        "Cargo 依赖 · 字体排版",
+        "MIT/Apache",
+        false,
+        14,
+    ),
+    (
+        "embed-manifest",
+        "1.5.1",
+        "构建工具 · 清单嵌入",
+        "MIT",
+        false,
+        15,
+    ),
 ];
 
 /// 关于页品牌头：logo 标记 + 字标 + GPL 徽章 + 标语 + 版本。
@@ -69,7 +125,14 @@ unsafe fn about_meta(c: &Canvas, t: &Theme, w: i32, y: i32) {
         if i > 0 {
             c.fill(&rc(cx, y + pxv(t, 8), 1, h - pxv(t, 16)), t.accent_line);
         }
-        c.text(cx + pxv(t, 15), y + pxv(t, 8), label, t.ink2, t.font_mini, W_STRONG);
+        c.text(
+            cx + pxv(t, 15),
+            y + pxv(t, 8),
+            label,
+            t.ink2,
+            t.font_mini,
+            W_STRONG,
+        );
         c.mono_text(
             cx + pxv(t, 15),
             y + pxv(t, 26),
@@ -112,7 +175,12 @@ unsafe fn about_topcard(
     let tx = ix + ic + pxv(t, 12);
     c.text(tx, r.top + pxv(t, 20), title, t.ink, t.font_body, W_STRONG);
     c.text_ellipsis(
-        &rc(tx, r.top + pxv(t, 41), r.right - tx - pxv(t, 40), pxv(t, 18)),
+        &rc(
+            tx,
+            r.top + pxv(t, 41),
+            r.right - tx - pxv(t, 40),
+            pxv(t, 18),
+        ),
         sub,
         t.ink3,
         t.font_mini,
@@ -164,7 +232,12 @@ unsafe fn about_row(
     let tx = ix + ic + pxv(t, 12);
     c.text(tx, r.top + pxv(t, 9), title, t.ink, t.font_body, W_STRONG);
     c.text_ellipsis(
-        &rc(tx, r.top + pxv(t, 30), r.right - tx - pxv(t, 40), pxv(t, 18)),
+        &rc(
+            tx,
+            r.top + pxv(t, 30),
+            r.right - tx - pxv(t, 40),
+            pxv(t, 18),
+        ),
         sub,
         t.ink3,
         t.font_mini,
@@ -296,7 +369,12 @@ unsafe fn about_libcard(
     );
 
     c.text_ellipsis(
-        &rc(nx, r.top + pxv(t, 32), (lx - nx - pxv(t, 10)).max(0), pxv(t, 17)),
+        &rc(
+            nx,
+            r.top + pxv(t, 32),
+            (lx - nx - pxv(t, 10)).max(0),
+            pxv(t, 17),
+        ),
         sub,
         t.ink3,
         t.font_mini,
@@ -343,14 +421,44 @@ pub(super) unsafe fn about(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
     y += widgets::section(c, t, 0, y, w, "支持与交流", true) + pxv(t, 8);
     let row_h = pxv(t, 56);
     let row_gap = pxv(t, 8);
-    about_row(app, c, t, &rc(0, y, w, row_h), 2, "问题反馈", "在 GitHub 提交 Issue", 2, true);
+    about_row(
+        app,
+        c,
+        t,
+        &rc(0, y, w, row_h),
+        2,
+        "问题反馈",
+        "在 GitHub 提交 Issue",
+        2,
+        true,
+    );
     y += row_h + row_gap;
-    about_row(app, c, t, &rc(0, y, w, row_h), 3, "参与讨论", "在 GitHub Issues 参与讨论", 4, true);
+    about_row(
+        app,
+        c,
+        t,
+        &rc(0, y, w, row_h),
+        3,
+        "参与讨论",
+        "在 GitHub Issues 参与讨论",
+        4,
+        true,
+    );
     y += row_h + pxv(t, 12);
 
     // 更多信息
     y += widgets::section(c, t, 0, y, w, "更多信息", true) + pxv(t, 8);
-    about_row(app, c, t, &rc(0, y, w, row_h), 4, "更新日志", "查看新功能与改进", 5, true);
+    about_row(
+        app,
+        c,
+        t,
+        &rc(0, y, w, row_h),
+        4,
+        "更新日志",
+        "查看新功能与改进",
+        5,
+        true,
+    );
     y += row_h + row_gap;
     about_row(
         app,
@@ -368,18 +476,13 @@ pub(super) unsafe fn about(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
     // 特别感谢：FirPE / WinNew / LetRecovery / 温鑫系统（整行可点，跳官网）
     y += widgets::section(c, t, 0, y, w, "特别感谢", true) + pxv(t, 8);
     for (i, (title, sub, url)) in ABOUT_THANKS.iter().enumerate() {
-        about_row(
-            app,
-            c,
-            t,
-            &rc(0, y, w, row_h),
-            0,
-            title,
-            sub,
-            *url,
-            true,
-        );
-        y += row_h + if i + 1 < ABOUT_THANKS.len() { row_gap } else { pxv(t, 18) };
+        about_row(app, c, t, &rc(0, y, w, row_h), 0, title, sub, *url, true);
+        y += row_h
+            + if i + 1 < ABOUT_THANKS.len() {
+                row_gap
+            } else {
+                pxv(t, 18)
+            };
     }
 
     // 开源致谢：直接铺 9 条卡片
@@ -404,4 +507,3 @@ pub(super) unsafe fn about(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
     }
     y + pxv(t, 14)
 }
-

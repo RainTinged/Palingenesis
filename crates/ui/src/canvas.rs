@@ -7,8 +7,8 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
 use tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapRef,
-    Point, Shader, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapRef, Point,
+    Shader, SpreadMode, Stroke, Transform,
 };
 use windows::Win32::Foundation::{POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
@@ -36,12 +36,20 @@ thread_local! {
 /// COLORREF(0x00BBGGRR) → (r,g,b)
 #[inline]
 fn to_rgb(c: u32) -> (u8, u8, u8) {
-    ((c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8)
+    (
+        (c & 0xFF) as u8,
+        ((c >> 8) & 0xFF) as u8,
+        ((c >> 16) & 0xFF) as u8,
+    )
 }
 
 fn role_for(weight: i32, mono: bool) -> Role {
     if mono {
-        if weight >= 600 { Role::MonoStrong } else { Role::Mono }
+        if weight >= 600 {
+            Role::MonoStrong
+        } else {
+            Role::Mono
+        }
     } else if weight >= 650 {
         // W_TITLE = 650：和设计稿一致，不再退化成 Strong
         Role::Title
@@ -153,7 +161,9 @@ impl ActivePixmap {
     }
 
     fn borrow(&self) -> Ref<'_, Pixmap> {
-        Ref::map(self.0.borrow(), |slot| slot.as_ref().expect("Canvas 已 present，像素缓冲已归还池"))
+        Ref::map(self.0.borrow(), |slot| {
+            slot.as_ref().expect("Canvas 已 present，像素缓冲已归还池")
+        })
     }
 
     fn borrow_mut(&self) -> RefMut<'_, Pixmap> {
@@ -294,10 +304,25 @@ impl Canvas {
         let Some(path) = round_path(x, y, w, h, rr) else {
             return;
         };
-        pm.fill_path(&path, &solid(to_rgb(fill), 255), FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(
+            &path,
+            &solid(to_rgb(fill), 255),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
         if border != fill {
-            let stroke = Stroke { width: 1.0, ..Default::default() };
-            pm.stroke_path(&path, &solid(to_rgb(border), 255), &stroke, Transform::identity(), None);
+            let stroke = Stroke {
+                width: 1.0,
+                ..Default::default()
+            };
+            pm.stroke_path(
+                &path,
+                &solid(to_rgb(border), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -344,7 +369,11 @@ impl Canvas {
         ) else {
             return;
         };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Default::default()
+        };
         if let Some(path) = round_path(x, y, w, h, radius as f32) {
             self.pm.borrow_mut().fill_path(
                 &path,
@@ -373,7 +402,9 @@ impl Canvas {
         let (x, y, w, h) = self.rect_f(rc);
         // 直接让圆角路径作为渐变填充的裁剪形状：渐变带以外两端的 stop
         // alpha=0，因此不再需要一张整帧 Mask（旧实现每帧分配 W×H 字节）。
-        let Some(path) = round_path(x, y, w, h, radius as f32) else { return };
+        let Some(path) = round_path(x, y, w, h, radius as f32) else {
+            return;
+        };
         let (r, g, b) = to_rgb(color);
         let stop = |a: u8| Color::from_rgba8(r, g, b, a);
         let stops = vec![
@@ -393,7 +424,11 @@ impl Canvas {
         ) else {
             return;
         };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Default::default()
+        };
         self.pm.borrow_mut().fill_path(
             &path,
             &paint,
@@ -425,7 +460,10 @@ impl Canvas {
         let full = sweep_deg.abs() >= 359.9;
         if full {
             if let Some(circle) = tiny_skia::PathBuilder::from_circle(ax, ay, rr) {
-                let stroke = Stroke { width, ..Default::default() };
+                let stroke = Stroke {
+                    width,
+                    ..Default::default()
+                };
                 self.pm.borrow_mut().stroke_path(
                     &circle,
                     &solid(to_rgb(color), alpha),
@@ -442,7 +480,11 @@ impl Canvas {
             let rad = (deg - 90.0).to_radians();
             let px = ax + rr * rad.cos();
             let py = ay + rr * rad.sin();
-            if i == 0 { pb.move_to(px, py); } else { pb.line_to(px, py); }
+            if i == 0 {
+                pb.move_to(px, py);
+            } else {
+                pb.line_to(px, py);
+            }
         }
         if let Some(path) = pb.finish() {
             let stroke = Stroke {
@@ -469,8 +511,17 @@ impl Canvas {
         let rr = radius as f32 + pad;
         let mut pm = self.pm.borrow_mut();
         if let Some(path) = round_path(x - pad, y - pad, w + pad * 2.0, h + pad * 2.0, rr) {
-            let stroke = Stroke { width: 2.0, ..Default::default() };
-            pm.stroke_path(&path, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+            let stroke = Stroke {
+                width: 2.0,
+                ..Default::default()
+            };
+            pm.stroke_path(
+                &path,
+                &solid(to_rgb(color), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -480,8 +531,17 @@ impl Canvas {
         pb.move_to((x1 + ox) as f32 + 0.5, (y1 + oy) as f32 + 0.5);
         pb.line_to((x2 + ox) as f32 + 0.5, (y2 + oy) as f32 + 0.5);
         if let Some(p) = pb.finish() {
-            let stroke = Stroke { width: w as f32, ..Default::default() };
-            self.pm.borrow_mut().stroke_path(&p, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+            let stroke = Stroke {
+                width: w as f32,
+                ..Default::default()
+            };
+            self.pm.borrow_mut().stroke_path(
+                &p,
+                &solid(to_rgb(color), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -503,7 +563,13 @@ impl Canvas {
                 line_join: tiny_skia::LineJoin::Round,
                 ..Default::default()
             };
-            self.pm.borrow_mut().stroke_path(&p, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+            self.pm.borrow_mut().stroke_path(
+                &p,
+                &solid(to_rgb(color), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -512,9 +578,24 @@ impl Canvas {
         let (x, y, w, h) = self.rect_f(rc);
         let half = width as f32 / 2.0;
         let mut pm = self.pm.borrow_mut();
-        if let Some(path) = round_path(x + half, y + half, w - width as f32, h - width as f32, (radius as f32 - half).max(0.0)) {
-            let stroke = Stroke { width: width as f32, ..Default::default() };
-            pm.stroke_path(&path, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+        if let Some(path) = round_path(
+            x + half,
+            y + half,
+            w - width as f32,
+            h - width as f32,
+            (radius as f32 - half).max(0.0),
+        ) {
+            let stroke = Stroke {
+                width: width as f32,
+                ..Default::default()
+            };
+            pm.stroke_path(
+                &path,
+                &solid(to_rgb(color), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -526,7 +607,16 @@ impl Canvas {
     }
 
     /// 以基线定位绘制（同一行混排不同字体/字号时保证基线一致）。
-    pub fn text_baseline(&self, x: i32, baseline: i32, s: &str, color: u32, size: i32, weight: i32, mono: bool) {
+    pub fn text_baseline(
+        &self,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        color: u32,
+        size: i32,
+        weight: i32,
+        mono: bool,
+    ) {
         let role = role_for(weight, mono);
         let off = self.text.baseline_offset(size as f32, role);
         let y = baseline - off.round() as i32;
@@ -552,7 +642,12 @@ impl Canvas {
         let off = self.text.baseline_offset(size as f32, role);
         let y = baseline - off.round() as i32;
         let h = self.text.line_height(size as f32, role).ceil() as i32;
-        let r = RECT { left: rc.left, top: y, right: rc.right, bottom: y + h };
+        let r = RECT {
+            left: rc.left,
+            top: y,
+            right: rc.right,
+            bottom: y + h,
+        };
         self.text_ellipsis(&r, s, color, size, weight, mono);
     }
 
@@ -579,8 +674,18 @@ impl Canvas {
         pb.move_to(x1, y1);
         pb.line_to(x2, y2);
         if let Some(p) = pb.finish() {
-            let stroke = Stroke { width: w, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
-            self.pm.borrow_mut().stroke_path(&p, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+            let stroke = Stroke {
+                width: w,
+                line_cap: tiny_skia::LineCap::Round,
+                ..Default::default()
+            };
+            self.pm.borrow_mut().stroke_path(
+                &p,
+                &solid(to_rgb(color), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -600,28 +705,59 @@ impl Canvas {
                 line_join: tiny_skia::LineJoin::Round,
                 ..Default::default()
             };
-            self.pm.borrow_mut().stroke_path(&p, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+            self.pm.borrow_mut().stroke_path(
+                &p,
+                &solid(to_rgb(color), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
     pub fn round_stroke_f(&self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32, lw: f32) {
         if let Some(path) = round_path(x, y, w, h, r) {
-            let stroke = Stroke { width: lw, ..Default::default() };
-            self.pm.borrow_mut().stroke_path(&path, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+            let stroke = Stroke {
+                width: lw,
+                ..Default::default()
+            };
+            self.pm.borrow_mut().stroke_path(
+                &path,
+                &solid(to_rgb(color), 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
     pub fn dot_f(&self, cx: f32, cy: f32, d: f32, color: u32) {
         let half = d / 2.0;
         if let Some(path) = round_path(cx - half, cy - half, d, d, half) {
-            self.pm.borrow_mut().fill_path(&path, &solid(to_rgb(color), 255), FillRule::Winding, Transform::identity(), None);
+            self.pm.borrow_mut().fill_path(
+                &path,
+                &solid(to_rgb(color), 255),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
     /// 任意路径描边（图标用；坐标为设备像素）。
     pub fn stroke_path_f(&self, path: &tiny_skia::Path, color: u32, w: f32) {
-        let stroke = Stroke { width: w, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
-        self.pm.borrow_mut().stroke_path(path, &solid(to_rgb(color), 255), &stroke, Transform::identity(), None);
+        let stroke = Stroke {
+            width: w,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        self.pm.borrow_mut().stroke_path(
+            path,
+            &solid(to_rgb(color), 255),
+            &stroke,
+            Transform::identity(),
+            None,
+        );
     }
 
     /// 内嵌单色图标（透明底 PNG）：整张图按 `color` 着色后缩放到 `rc`。
@@ -659,14 +795,18 @@ impl Canvas {
             Some(out)
         });
         let Some(img) = cached else { return };
-        let Some(pref) = PixmapRef::from_bytes(img.data(), img.width(), img.height()) else { return };
+        let Some(pref) = PixmapRef::from_bytes(img.data(), img.width(), img.height()) else {
+            return;
+        };
         let paint = tiny_skia::PixmapPaint {
             quality: tiny_skia::FilterQuality::Nearest,
             ..Default::default()
         };
         // 已重采样到目标像素尺寸，这里只做整数平移的 1:1 合成。
         let ts = Transform::from_translate(x.round(), y.round());
-        self.pm.borrow_mut().draw_pixmap(0, 0, pref, &paint, ts, None);
+        self.pm
+            .borrow_mut()
+            .draw_pixmap(0, 0, pref, &paint, ts, None);
     }
 
     /// 字形墨迹度量：(ascent, descent)，单位像素，不含半行距。
@@ -688,7 +828,10 @@ impl Canvas {
     }
 
     pub fn set_origin(&self, x: i32, y: i32) -> POINT {
-        let old = POINT { x: self.ox.get(), y: self.oy.get() };
+        let old = POINT {
+            x: self.ox.get(),
+            y: self.oy.get(),
+        };
         self.ox.set(x);
         self.oy.set(y);
         old
@@ -702,12 +845,13 @@ impl Canvas {
         let x1 = ((x + w) as i32).clamp(0, pw);
         let y0 = (y as i32).clamp(0, ph);
         let y1 = ((y + h) as i32).clamp(0, ph);
-        let mut buf = CLIP_POOL
-            .with(|p| p.borrow_mut().pop())
-            .unwrap_or_default();
+        let mut buf = CLIP_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
         buf.spans.clear();
         buf.backup.clear();
-        let ClipBuffers { spans, backup: data } = &mut buf;
+        let ClipBuffers {
+            spans,
+            backup: data,
+        } = &mut buf;
         let src = pm.data();
         let row_bytes = pw as usize * 4;
         let mut save = |start: usize, len: usize| {
@@ -809,8 +953,21 @@ impl Canvas {
         self.text(x, y, &fitted, color, size, weight);
     }
 
-    pub fn text_right(&self, right: i32, y: i32, s: &str, color: u32, size: i32, weight: i32, mono: bool) {
-        let sz = if mono { self.measure_mono(s, size, weight) } else { self.measure(s, size, weight) };
+    pub fn text_right(
+        &self,
+        right: i32,
+        y: i32,
+        s: &str,
+        color: u32,
+        size: i32,
+        weight: i32,
+        mono: bool,
+    ) {
+        let sz = if mono {
+            self.measure_mono(s, size, weight)
+        } else {
+            self.measure(s, size, weight)
+        };
         if mono {
             self.mono_text(right - sz.cx, y, s, color, size, weight);
         } else {
@@ -818,7 +975,15 @@ impl Canvas {
         }
     }
 
-    pub fn text_ellipsis(&self, rc: &RECT, s: &str, color: u32, size: i32, weight: i32, mono: bool) {
+    pub fn text_ellipsis(
+        &self,
+        rc: &RECT,
+        s: &str,
+        color: u32,
+        size: i32,
+        weight: i32,
+        mono: bool,
+    ) {
         let maxw = rc.right - rc.left;
         // 零/负宽度、或连省略号都放不下的极窄区域直接不画；旧实现仍会画出「…」并越界。
         if maxw <= 0 || rc.bottom <= rc.top {
@@ -925,7 +1090,6 @@ impl Canvas {
         }
     }
 
-
     /// 单测用：拷贝当前帧 RGBA（不做上屏/不归还缓冲池）。
     #[cfg(test)]
     pub(crate) fn test_rgba(&self) -> Vec<u8> {
@@ -938,13 +1102,23 @@ mod tests {
     use super::*;
 
     fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT {
-        RECT { left: l, top: t, right: r, bottom: b }
+        RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
     }
 
     fn rgba(c: &Canvas, x: i32, y: i32) -> [u8; 4] {
         let pm = c.pm.borrow();
         let i = ((y as u32 * pm.width() + x as u32) * 4) as usize;
-        [pm.data()[i], pm.data()[i + 1], pm.data()[i + 2], pm.data()[i + 3]]
+        [
+            pm.data()[i],
+            pm.data()[i + 1],
+            pm.data()[i + 2],
+            pm.data()[i + 3],
+        ]
     }
 
     #[test]
@@ -1012,7 +1186,10 @@ mod tests {
             let fitted = c.ellipsize_to(long, 14, 400, false, 80);
             assert!(fitted.ends_with('…'));
             assert!(fitted.chars().count() < long.chars().count());
-            assert!(c.measure(&fitted, 14, 400).cx <= 80, "省略后的文本必须放得下");
+            assert!(
+                c.measure(&fitted, 14, 400).cx <= 80,
+                "省略后的文本必须放得下"
+            );
 
             // 恰好放得下：不追加省略号。
             let exact = c.measure("abc", 14, 400).cx;
@@ -1100,7 +1277,11 @@ mod tests {
             assert_eq!(rgba(&c, 0, 0), [255, 255, 255, 255]);
             assert_eq!(rgba(&c, 63, 39), [255, 255, 255, 255]);
             assert_eq!(rgba(&c, 4, 4), [255, 255, 255, 255], "圆角外必须保持底色");
-            assert_eq!(rgba(&c, 4, 20), [255, 255, 255, 255], "渐变带外 alpha=0，不应铺满整矩形");
+            assert_eq!(
+                rgba(&c, 4, 20),
+                [255, 255, 255, 255],
+                "渐变带外 alpha=0，不应铺满整矩形"
+            );
             let center = rgba(&c, 32, 20);
             assert!(center[0] < 200, "sheen 中心应明显提亮/压暗底色: {center:?}");
         }
@@ -1114,7 +1295,10 @@ mod tests {
             c.fill(&rc(0, 0, 16, 12), 0xFFFFFF);
             c.present();
 
-            assert!(c.pm.0.borrow().is_none(), "present 后槽位应清空，不再创建 1×1 占位 Pixmap");
+            assert!(
+                c.pm.0.borrow().is_none(),
+                "present 后槽位应清空，不再创建 1×1 占位 Pixmap"
+            );
             POOL.with(|pool| {
                 let pool = pool.borrow();
                 let pm = pool.as_ref().expect("present 后应把整帧缓冲归还池");
@@ -1122,7 +1306,11 @@ mod tests {
             });
 
             let next = Canvas::begin(HDC(std::ptr::null_mut()), 16, 12, 96);
-            assert_eq!(next.pm.borrow().data().as_ptr(), ptr, "下一帧应直接复用池中缓冲");
+            assert_eq!(
+                next.pm.borrow().data().as_ptr(),
+                ptr,
+                "下一帧应直接复用池中缓冲"
+            );
         }
     }
 
@@ -1145,8 +1333,9 @@ mod tests {
             let cache = cache.borrow();
             assert_eq!(cache.len(), ICON_CACHE_LIMIT, "图标缓存不得超过上限");
             assert!(cache.get(&(ptr, 0, 1, 1)).is_none(), "最早条目应被淘汰");
-            assert!(cache.get(&(ptr, (ICON_CACHE_LIMIT + 7) as u32, 1, 1)).is_some());
+            assert!(cache
+                .get(&(ptr, (ICON_CACHE_LIMIT + 7) as u32, 1, 1))
+                .is_some());
         });
     }
-
 }

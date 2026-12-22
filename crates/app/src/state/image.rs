@@ -46,7 +46,10 @@ impl AppState {
             if !t.done {
                 continue;
             }
-            let Some(v) = mock::DL_SYSTEMS.get(t.sys).and_then(|s| s.versions.get(t.pick)) else {
+            let Some(v) = mock::DL_SYSTEMS
+                .get(t.sys)
+                .and_then(|s| s.versions.get(t.pick))
+            else {
                 continue;
             };
             let p = std::path::Path::new(&self.task_dir(t.sys, t.pick)).join(v.file);
@@ -242,11 +245,20 @@ impl AppState {
             it.manual = !path_under(&it.path, &root);
         }
         {
-            let slot = if pe { &mut self.pe_images } else { &mut self.images };
-            let list = std::sync::Arc::make_mut(slot.get_or_insert_with(|| std::sync::Arc::new(Vec::new())));
+            let slot = if pe {
+                &mut self.pe_images
+            } else {
+                &mut self.images
+            };
+            let list = std::sync::Arc::make_mut(
+                slot.get_or_insert_with(|| std::sync::Arc::new(Vec::new())),
+            );
             // 倒序插到最前：最终顺序与传入一致（第一个在最上）
             for it in flagged.iter().rev() {
-                match list.iter().position(|s| s.path.eq_ignore_ascii_case(&it.path)) {
+                match list
+                    .iter()
+                    .position(|s| s.path.eq_ignore_ascii_case(&it.path))
+                {
                     Some(i) => {
                         let manual = it.manual;
                         list[i] = it.clone();
@@ -269,11 +281,15 @@ impl AppState {
             let sel = flagged
                 .iter()
                 .find(|s| s.ok())
-                .and_then(|s| list.iter().position(|x| x.path.eq_ignore_ascii_case(&s.path)))
+                .and_then(|s| {
+                    list.iter()
+                        .position(|x| x.path.eq_ignore_ascii_case(&s.path))
+                })
                 .or_else(|| {
-                    flagged
-                        .first()
-                        .and_then(|s| list.iter().position(|x| x.path.eq_ignore_ascii_case(&s.path)))
+                    flagged.first().and_then(|s| {
+                        list.iter()
+                            .position(|x| x.path.eq_ignore_ascii_case(&s.path))
+                    })
                 })
                 .unwrap_or(0);
             self.img_sel = sel;
@@ -546,7 +562,10 @@ impl AppState {
                 if !matches!(ext.as_str(), "iso" | "wim" | "esd") {
                     continue;
                 }
-                let Some(name) = p.file_name().and_then(|x| x.to_str()).map(|x| x.to_string())
+                let Some(name) = p
+                    .file_name()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.to_string())
                 else {
                     continue;
                 };
@@ -581,7 +600,10 @@ impl AppState {
         }
         // PE 文件夹里新增/删除文件会改变下标：按路径保持当前选中的仍是同一个镜像
         if !prev_path.is_empty() {
-            if let Some(i) = entries.iter().position(|e| e.path.eq_ignore_ascii_case(&prev_path)) {
+            if let Some(i) = entries
+                .iter()
+                .position(|e| e.path.eq_ignore_ascii_case(&prev_path))
+            {
                 self.st_ver = i;
             }
         }
@@ -754,6 +776,7 @@ impl AppState {
         }
         self.opt_format_partition.hash(&mut h);
         self.opt_add_boot.hash(&mut h);
+        self.adv_unattended.hash(&mut h);
         self.adv_a1.hash(&mut h);
         self.adv_a2_user.hash(&mut h);
         h.finish()
@@ -792,7 +815,8 @@ impl AppState {
                     v.push(mock::Check {
                         title: "程序位置",
                         ok: false,
-                        note: "程序正在这个分区运行，格式化会中断部署；请从 X: 或 U 盘启动程序".into(),
+                        note: "程序正在这个分区运行，格式化会中断部署；请从 X: 或 U 盘启动程序"
+                            .into(),
                     });
                 }
                 let need = self.install_need_bytes();
@@ -859,5 +883,4 @@ impl AppState {
     pub fn preflight_bad(&self) -> bool {
         self.preflight().iter().any(|c| !c.ok)
     }
-
 }

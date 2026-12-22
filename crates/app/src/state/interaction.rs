@@ -5,7 +5,12 @@ use super::*;
 
 impl AppState {
     pub fn push(&mut self, kind: ElemKind, rc: RECT, enabled: bool, in_content: bool) -> usize {
-        self.elems.push(Elem { kind, rc, enabled, in_content });
+        self.elems.push(Elem {
+            kind,
+            rc,
+            enabled,
+            in_content,
+        });
         self.elems.len() - 1
     }
 
@@ -60,7 +65,14 @@ impl AppState {
 
     /// 命中可拖拽滚动条（屏幕坐标）。
     pub fn sbar_at(&self, x: i32, y: i32) -> Option<(SbarKind, SbarGeom)> {
-        for k in [SbarKind::Page, SbarKind::Queue, SbarKind::ImgList, SbarKind::EdList, SbarKind::PeList, SbarKind::Log] {
+        for k in [
+            SbarKind::Page,
+            SbarKind::Queue,
+            SbarKind::ImgList,
+            SbarKind::EdList,
+            SbarKind::PeList,
+            SbarKind::Log,
+        ] {
             let g = match k {
                 SbarKind::Page => self.sbar_page,
                 SbarKind::Queue => self.sbar_queue,
@@ -70,7 +82,8 @@ impl AppState {
                 SbarKind::Log => self.sbar_log,
             };
             if let Some(g) = g {
-                if x >= g.track.left && x < g.track.right && y >= g.track.top && y < g.track.bottom {
+                if x >= g.track.left && x < g.track.right && y >= g.track.top && y < g.track.bottom
+                {
                     return Some((k, g));
                 }
             }
@@ -117,14 +130,20 @@ impl AppState {
 
     /// 触发元素；返回 true 表示需要重排+重绘。
     pub fn activate(&mut self, id: usize) -> bool {
-        let Some(e) = self.elems.get(id).copied() else { return false };
+        let Some(e) = self.elems.get(id).copied() else {
+            return false;
+        };
         if !e.enabled {
             return false;
         }
         // 点击任何非下拉元素先收起弹层；队列自己的按钮除外。
         let keep_popup = matches!(
             e.kind,
-            ElemKind::DdBtn(_) | ElemKind::DdItem(_, _) | ElemKind::MoveBtn | ElemKind::MoveItem(_) | ElemKind::Blank
+            ElemKind::DdBtn(_)
+                | ElemKind::DdItem(_, _)
+                | ElemKind::MoveBtn
+                | ElemKind::MoveItem(_)
+                | ElemKind::Blank
         ) || matches!(
             e.kind,
             ElemKind::Act(
@@ -221,7 +240,11 @@ impl AppState {
             }
             ElemKind::ConfirmChk => self.confirmed = !self.confirmed,
             ElemKind::DdBtn(k) => {
-                self.dd_open = if self.dd_open == Some(k) { None } else { Some(k) };
+                self.dd_open = if self.dd_open == Some(k) {
+                    None
+                } else {
+                    Some(k)
+                };
             }
             ElemKind::DdItem(k, i) => {
                 self.dd_sel[k as usize] = i;
@@ -335,7 +358,9 @@ impl AppState {
         // 关键：此前 DlTask.worker 一直是 None，window.rs 的 WorkerGuard 没有可清的标志，
         // 导致关窗/重下/退回时无法等完整 worker（含下载后哈希）退出。现在在这里创建，
         // paint 派发线程时置 true，WorkerGuard 退出时置 false。
-        t.worker = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        t.worker = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )));
         let (from_pct, url, fname) = (pct, req.url.clone(), req.name.clone());
         t.req = Some(req);
         palingenesis_core::log::info(
@@ -749,23 +774,19 @@ impl AppState {
         // 以「worker 还活着 / 请求还没派发」为准：取消后 worker 已退出的任务即使
         // live / st_dl 还没被 tick 清掉，也不算活动任务（否则关窗会一直被自己拦住）。
         let queue_downloads = self.dl_queue.iter().any(|t| {
-            t.worker
-                .as_ref()
-                .is_some_and(|w| w.load(Ordering::SeqCst))
-                || t.req.is_some()
+            t.worker.as_ref().is_some_and(|w| w.load(Ordering::SeqCst)) || t.req.is_some()
         }) || self.dl_retiring.iter().any(|r| {
             r.pid.load(Ordering::SeqCst) != 0
-                || r.worker
-                    .as_ref()
-                    .is_some_and(|w| w.load(Ordering::SeqCst))
+                || r.worker.as_ref().is_some_and(|w| w.load(Ordering::SeqCst))
         });
-        let pe_download =
-            self.st_dl_worker.load(Ordering::SeqCst) || self.st_dl_req.is_some();
+        let pe_download = self.st_dl_worker.load(Ordering::SeqCst) || self.st_dl_req.is_some();
         let peget = self.peget_busy.load(Ordering::SeqCst);
         let pe_task = self.pe_deploy_running();
-        let backup = self.bk_job.is_some()
-            || self.backup.as_ref().is_some_and(|b| b.busy());
-        let pe_setup = self.pe_setup_worker.as_ref().is_some_and(|h| !h.is_finished())
+        let backup = self.bk_job.is_some() || self.backup.as_ref().is_some_and(|b| b.busy());
+        let pe_setup = self
+            .pe_setup_worker
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
             || self.pe_cancel_pending
             || self
                 .pe_setup
@@ -793,17 +814,13 @@ impl AppState {
     /// 下载队列 + 退役清理的 worker 是否全部退出（不是只看 PID / live）。
     pub(super) fn dl_workers_idle(&self) -> bool {
         use std::sync::atomic::Ordering;
-        self.dl_queue.iter().all(|t| {
-            !t
-                .worker
-                .as_ref()
-                .is_some_and(|w| w.load(Ordering::SeqCst))
-        }) && self.dl_retiring.iter().all(|r| {
-            r.pid.load(Ordering::SeqCst) == 0
-                && r.worker
-                    .as_ref()
-                    .is_none_or(|w| !w.load(Ordering::SeqCst))
-        })
+        self.dl_queue
+            .iter()
+            .all(|t| !t.worker.as_ref().is_some_and(|w| w.load(Ordering::SeqCst)))
+            && self.dl_retiring.iter().all(|r| {
+                r.pid.load(Ordering::SeqCst) == 0
+                    && r.worker.as_ref().is_none_or(|w| !w.load(Ordering::SeqCst))
+            })
     }
 
     /// 关窗时停止 PE 准备：走现有 cancel_pe_setup 流程（置令牌 → 等 worker 退出 →
@@ -918,7 +935,10 @@ impl AppState {
 
     /// 列表里还没结束的任务数（Edge 的工具栏计数：不含已完成 / 失败记录）。
     pub fn dl_active_count(&self) -> usize {
-        self.dl_queue.iter().filter(|t| !t.done && !t.failed).count()
+        self.dl_queue
+            .iter()
+            .filter(|t| !t.done && !t.failed)
+            .count()
     }
 
     /// 删除指定目录下某条版本的半成品。
@@ -941,7 +961,9 @@ impl AppState {
 
     /// 列表里是否已有这个版本。
     pub fn dl_queued(&self, sys: usize, pick: usize) -> Option<usize> {
-        self.dl_queue.iter().position(|t| t.sys == sys && t.pick == pick)
+        self.dl_queue
+            .iter()
+            .position(|t| t.sys == sys && t.pick == pick)
     }
 
     /// 核对所有完成记录对应的镜像是否还在磁盘上；外部删除后标记「文件已删除」。
@@ -1002,9 +1024,18 @@ impl AppState {
                 let mut finished: Vec<usize> = Vec::new();
                 let mut pe_dl_err: Option<String> = None;
                 for i in 0..self.dl_queue.len() {
-                    let Some(live) = self.dl_queue[i].live.clone() else { continue };
+                    let Some(live) = self.dl_queue[i].live.clone() else {
+                        continue;
+                    };
                     let (pct, bytes, done, err, checking, verified) = match live.lock() {
-                        Ok(g) => (g.pct, g.bytes, g.done, g.err.clone(), g.checking, g.verified),
+                        Ok(g) => (
+                            g.pct,
+                            g.bytes,
+                            g.done,
+                            g.err.clone(),
+                            g.checking,
+                            g.verified,
+                        ),
                         Err(_) => continue,
                     };
                     let t = &mut self.dl_queue[i];
@@ -1029,10 +1060,7 @@ impl AppState {
                             t.req = None;
                             t.worker = None;
                             changed = true;
-                            palingenesis_core::log::error(
-                                "dl",
-                                &format!("下载失败：{}", e),
-                            );
+                            palingenesis_core::log::error("dl", &format!("下载失败：{}", e));
                             if self.pe_autoretry
                                 && mock::DL_SYSTEMS.get(t.sys).map(|s| s.pe).unwrap_or(false)
                             {
@@ -1071,10 +1099,7 @@ impl AppState {
                     let (sys, pick) = (self.dl_queue[i].sys, self.dl_queue[i].pick);
                     if let Some(v) = mock::DL_SYSTEMS.get(sys).and_then(|s| s.versions.get(pick)) {
                         let dir = self.task_dir(sys, pick);
-                        palingenesis_core::log::info(
-                            "dl",
-                            &format!("下载完成：{}{}", dir, v.file),
-                        );
+                        palingenesis_core::log::info("dl", &format!("下载完成：{}{}", dir, v.file));
                         self.img_want_path = Some(format!("{}{}", dir, v.file));
                     }
                     self.img_rescan_on_install = true;
@@ -1136,9 +1161,8 @@ impl AppState {
                         b.total_bytes = snap.total;
                         if snap.size > 0 {
                             b.size_bytes = snap.size;
-                            b.size_gb = ((snap.size as f64) / (1u64 << 30) as f64)
-                                .round()
-                                .max(1.0) as u32;
+                            b.size_gb =
+                                ((snap.size as f64) / (1u64 << 30) as f64).round().max(1.0) as u32;
                         }
                         true
                     }
@@ -1146,9 +1170,8 @@ impl AppState {
                         b.ph = BK_DONE;
                         b.pct = 100.0;
                         b.size_bytes = snap.size;
-                        b.size_gb = ((snap.size as f64) / (1u64 << 30) as f64)
-                            .round()
-                            .max(1.0) as u32;
+                        b.size_gb =
+                            ((snap.size as f64) / (1u64 << 30) as f64).round().max(1.0) as u32;
                         b.sha256 = snap.sha256;
                         b.written_bytes = snap.size;
                         b.total_bytes = snap.size;
@@ -1255,7 +1278,9 @@ impl AppState {
             20 => true,
             5 => {
                 let inc = self.next_f(4.0, 14.0);
-                let Some(m) = &mut self.img_move else { return false };
+                let Some(m) = &mut self.img_move else {
+                    return false;
+                };
                 m.pct = (m.pct + inc).min(100.0);
                 if m.pct >= 100.0 {
                     let to = m.to;
@@ -1331,7 +1356,8 @@ impl AppState {
                             }
                             self.st_dl_verified = g.verified;
                             if let Some(e) = &g.err {
-                                if e != palingenesis_core::dl::CANCELED && self.st_err != ST_ERR_DL {
+                                if e != palingenesis_core::dl::CANCELED && self.st_err != ST_ERR_DL
+                                {
                                     self.st_err = ST_ERR_DL;
                                     self.st_dl_err = Some(e.clone());
                                     self.st_paused = true;
@@ -1374,7 +1400,9 @@ impl AppState {
             }
             7 => {
                 // 开始页切屏动画：16ms 心跳，180ms 结束
-                let Some(t0) = self.slide_t0 else { return false };
+                let Some(t0) = self.slide_t0 else {
+                    return false;
+                };
                 if t0.elapsed().as_millis() as u32 >= self.slide_ms + 10 {
                     self.slide_t0 = None;
                     self.slide_dir = 0;
@@ -1440,7 +1468,9 @@ impl AppState {
             9 => self.watch_images(),
             11 => {
                 // 硬件页：快照到达后的短扫描 / 条形生长动效（约 1.2s，结束即停表）。
-                let Some(t0) = self.hw_anim_t0 else { return false };
+                let Some(t0) = self.hw_anim_t0 else {
+                    return false;
+                };
                 if t0.elapsed().as_millis() >= 1220 {
                     self.hw_anim_t0 = None;
                 }
@@ -1464,9 +1494,7 @@ impl AppState {
             13 => {
                 // 主卡轨道弧持续旋转（约 16fps，角度由 hw_orbit_t0 计算）。
                 // 有快照且仍在硬件页才重绘；重扫导致 hw 暂时为空时由 sync_timers 停表。
-                self.page == PAGE_HARDWARE
-                    && self.hw.is_some()
-                    && self.hw_orbit_t0.is_some()
+                self.page == PAGE_HARDWARE && self.hw.is_some() && self.hw_orbit_t0.is_some()
             }
             15 => self.bk_env_tick(),
             _ => false,
@@ -1484,7 +1512,9 @@ impl AppState {
         if enabled.is_empty() {
             return;
         }
-        let pos = self.focus.and_then(|f| enabled.iter().position(|&i| i == f));
+        let pos = self
+            .focus
+            .and_then(|f| enabled.iter().position(|&i| i == f));
         let next = match (pos, forward) {
             (None, true) => 0,
             (None, false) => enabled.len() - 1,

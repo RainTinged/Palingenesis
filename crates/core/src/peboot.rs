@@ -228,8 +228,7 @@ pub fn validate_wim_meta(f: &crate::wim::WimFile) -> Result<WimPeInfo, PeReject>
 /// 文件名是否明确不是目标 x64 PE（03PE / x86）。x86_64 / x86-64 仍视为 x64。
 pub fn is_other_arch_name(file_name: &str) -> bool {
     let l = file_name.to_ascii_lowercase();
-    l.contains("03pe")
-        || (l.contains("x86") && !l.contains("x86_64") && !l.contains("x86-64"))
+    l.contains("03pe") || (l.contains("x86") && !l.contains("x86_64") && !l.contains("x86-64"))
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -294,11 +293,7 @@ fn select_iso_wim(entries: &[IsoWimEntry]) -> Result<(usize, WimPeInfo), String>
     let mut best: Option<(i32, u64, usize, WimPeInfo)> = None;
     let mut rejects: Vec<String> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
-        let base = e
-            .rel
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(e.rel.as_str());
+        let base = e.rel.rsplit(['\\', '/']).next().unwrap_or(e.rel.as_str());
         if is_other_arch_name(base) {
             rejects.push(format!("{}：{}", e.rel, PeReject::UnsupportedName.reason()));
             continue;
@@ -523,12 +518,7 @@ fn wim_member_rel(path: &str) -> Result<PathBuf, String> {
 }
 
 /// 从 wim 里取一个文件到 `dest_dir`，返回解出来的绝对路径。
-fn extract_one(
-    wim: &str,
-    index: u32,
-    path: &str,
-    dest_dir: &Path,
-) -> Result<PathBuf, String> {
+fn extract_one(wim: &str, index: u32, path: &str, dest_dir: &Path) -> Result<PathBuf, String> {
     let exe = wimlib()?;
     let dest = dest_dir.display().to_string();
     // P2-18：先校验成员路径；目录创建失败不再静默忽略；所有返回路径都确认仍在 dest_dir 内。
@@ -573,11 +563,7 @@ fn extract_one(
 }
 
 /// 找 PE 的启动钩子：按 winpeshl.ini → pecmd.ini → startnet.cmd 顺序探测（解一个算一个）。
-pub fn find_hook(
-    wim: &str,
-    index: u32,
-    tmp: &Path,
-) -> Result<Option<(HookKind, PathBuf)>, String> {
+pub fn find_hook(wim: &str, index: u32, tmp: &Path) -> Result<Option<(HookKind, PathBuf)>, String> {
     for kind in HookKind::all() {
         if let Ok(p) = extract_one(wim, index, kind.path(), tmp) {
             return Ok(Some((kind, p)));
@@ -590,7 +576,10 @@ pub fn find_hook(
 pub fn merge_winpeshl(orig: Option<&str>, exe_rel: &str) -> String {
     let line = format!("%SYSTEMDRIVE%{exe_rel},/pe-task");
     let mut text = normalize_hook(orig.unwrap_or(""));
-    if !text.to_ascii_lowercase().contains(&exe_rel.to_ascii_lowercase()) {
+    if !text
+        .to_ascii_lowercase()
+        .contains(&exe_rel.to_ascii_lowercase())
+    {
         if !text.to_ascii_lowercase().contains("[launchapps]") {
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
@@ -787,7 +776,11 @@ fn encode_utf16_bom(text: &str, little: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + text.len() * 2);
     out.extend_from_slice(if little { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
     for u in text.encode_utf16() {
-        let b = if little { u.to_le_bytes() } else { u.to_be_bytes() };
+        let b = if little {
+            u.to_le_bytes()
+        } else {
+            u.to_be_bytes()
+        };
         out.extend_from_slice(&b);
     }
     out
@@ -828,7 +821,11 @@ fn merge_hook_bytes(
         Some(bytes) => decode_hook_bytes(bytes)?,
         None => (String::new(), HookEncoding::Utf8),
     };
-    let merged = merge(kind, if text.is_empty() { None } else { Some(&text) }, exe_rel);
+    let merged = merge(
+        kind,
+        if text.is_empty() { None } else { Some(&text) },
+        exe_rel,
+    );
     Ok((encode_hook_text(&merged, enc)?, enc))
 }
 
@@ -948,7 +945,10 @@ pub fn install_entry(
     // 先做一次「只读健康检查」：bcdedit 能不能跑、BCD 能不能读，
     // 一出问题就把真实原因写在准备日志最前面，避免后面某条 /set 报个看不懂的错。
     match run("bcdedit.exe", &["/enum", "{current}"]) {
-        Ok(o) => log(&format!("BCD 可读（{} 行）", o.lines().filter(|l| !l.trim().is_empty()).count())),
+        Ok(o) => log(&format!(
+            "BCD 可读（{} 行）",
+            o.lines().filter(|l| !l.trim().is_empty()).count()
+        )),
         Err(e) => {
             let head = e.lines().next().unwrap_or("未知错误").to_string();
             log(&e);
@@ -1126,9 +1126,7 @@ fn volume_device(vol: char) -> Option<String> {
         .chain(std::iter::once(0))
         .collect();
     let mut buf = [0u16; 256];
-    let n = unsafe {
-        QueryDosDeviceW(windows::core::PCWSTR(name.as_ptr()), Some(&mut buf))
-    };
+    let n = unsafe { QueryDosDeviceW(windows::core::PCWSTR(name.as_ptr()), Some(&mut buf)) };
     if n == 0 {
         return None;
     }
@@ -1138,7 +1136,6 @@ fn volume_device(vol: char) -> Option<String> {
             .to_string(),
     )
 }
-
 
 /// 写 ramdisksdidevice：先 `partition=X:`，失败再试 NT 设备路径两种写法。
 /// 全部失败时，返回**第一条**原始错误（它就是根因），其余尝试写进日志。
@@ -1183,14 +1180,25 @@ fn install_body(
     set_sdi_device(rd, vol, log)?;
     run(
         "bcdedit.exe",
-        &["/set", rd, "ramdisksdipath", "\\Palingenesis\\boot\\boot.sdi"],
+        &[
+            "/set",
+            rd,
+            "ramdisksdipath",
+            "\\Palingenesis\\boot\\boot.sdi",
+        ],
     )
     .map(|o| log(&o))
     .map_err(|e| format!("写 ramdisksdipath 失败：{e}"))?;
 
     let out = run(
         "bcdedit.exe",
-        &["/create", "/d", "Palingenesis PE", "/application", "osloader"],
+        &[
+            "/create",
+            "/d",
+            "Palingenesis PE",
+            "/application",
+            "osloader",
+        ],
     )
     .map_err(|e| format!("创建启动项失败：{e}"))?;
     log(&out);
@@ -1261,7 +1269,11 @@ fn set_boot_sequence(fw: &str, guid: &str, log: &mut dyn FnMut(&str)) -> Result<
                 return Ok(());
             }
             Err(e) => {
-                log(&format!("[!] {} 失败：{}", args.join(" "), e.lines().next().unwrap_or("")));
+                log(&format!(
+                    "[!] {} 失败：{}",
+                    args.join(" "),
+                    e.lines().next().unwrap_or("")
+                ));
                 if first_err.is_empty() {
                     first_err = e;
                 }
@@ -1294,7 +1306,11 @@ pub fn uninstall_entry(guid: &str, rd: &str, uefi: bool, log: &mut dyn FnMut(&st
     }
     let _ = uefi;
     // 只清 Windows Boot Manager 的一次性顺序；不再碰 {fwbootmgr} 的固件 BootOrder。
-    let _ = run("bcdedit.exe", &["/deletevalue", "{bootmgr}", "bootsequence"]).map(|o| log(&o));
+    let _ = run(
+        "bcdedit.exe",
+        &["/deletevalue", "{bootmgr}", "bootsequence"],
+    )
+    .map(|o| log(&o));
     // 旧版本曾把 osloader 误加进 {fwbootmgr} displayorder；升级后撤销时尝试移除，
     // 仅按本次自建 GUID 移除一项，不动其它固件启动项。
     let _ = run(
@@ -1321,17 +1337,20 @@ impl BcdEntry {
     fn is_palingenesis_loader(&self) -> bool {
         let desc = self.field("description").unwrap_or("").trim();
         let has_wim = ["device", "osdevice"].iter().any(|k| {
-            self.field(k)
-                .is_some_and(|v| v.to_ascii_lowercase().contains(r"\palingenesis\boot\pe.wim"))
+            self.field(k).is_some_and(|v| {
+                v.to_ascii_lowercase()
+                    .contains(r"\palingenesis\boot\pe.wim")
+            })
         });
         desc.eq_ignore_ascii_case("Palingenesis PE") && has_wim
     }
     fn is_palingenesis_ramdisk(&self) -> bool {
         let desc = self.field("description").unwrap_or("").trim();
         desc.eq_ignore_ascii_case("Palingenesis PE ramdisk")
-            && self
-                .field("ramdisksdipath")
-                .is_some_and(|v| v.to_ascii_lowercase().contains(r"\palingenesis\boot\boot.sdi"))
+            && self.field("ramdisksdipath").is_some_and(|v| {
+                v.to_ascii_lowercase()
+                    .contains(r"\palingenesis\boot\boot.sdi")
+            })
     }
 }
 
@@ -1353,7 +1372,10 @@ fn parse_bcd_entries(text: &str) -> Vec<BcdEntry> {
                 out.push(e);
             }
             let id = rest.split_whitespace().next().unwrap_or("").to_string();
-            cur = Some(BcdEntry { id, fields: Vec::new() });
+            cur = Some(BcdEntry {
+                id,
+                fields: Vec::new(),
+            });
             continue;
         }
         let Some(e) = cur.as_mut() else { continue };
@@ -1428,7 +1450,10 @@ fn sweep_legacy_boot_entries(log: &mut dyn FnMut(&str)) {
         .chain(fw_blocks.iter())
         .find(|b| b.id.eq_ignore_ascii_case("{fwbootmgr}"))
         .and_then(|b| b.field("displayorder"))
-        .map(|v| v.split_whitespace().any(|t| t.eq_ignore_ascii_case("{bootmgr}")))
+        .map(|v| {
+            v.split_whitespace()
+                .any(|t| t.eq_ignore_ascii_case("{bootmgr}"))
+        })
         .unwrap_or(true);
     let mut changed_display = false;
     for g in &old_os {
@@ -1440,7 +1465,10 @@ fn sweep_legacy_boot_entries(log: &mut dyn FnMut(&str)) {
                 match run("bcdedit.exe", &["/set", fw, "displayorder", g, "/remove"]) {
                     Ok(o) => {
                         changed_display = true;
-                        log(&format!("已从 {fw} displayorder 移除旧项 {g}：{}", o.trim()));
+                        log(&format!(
+                            "已从 {fw} displayorder 移除旧项 {g}：{}",
+                            o.trim()
+                        ));
                     }
                     Err(e) => log(&format!("[!] 从 {fw} displayorder 移除 {g} 失败：{e}")),
                 }
@@ -1457,7 +1485,10 @@ fn sweep_legacy_boot_entries(log: &mut dyn FnMut(&str)) {
             match run("bcdedit.exe", &["/deletevalue", fw, "bootsequence"]) {
                 Ok(o) => {
                     changed_display = true;
-                    log(&format!("已清除 {fw} 指向旧 PE 的 bootsequence：{}", o.trim()));
+                    log(&format!(
+                        "已清除 {fw} 指向旧 PE 的 bootsequence：{}",
+                        o.trim()
+                    ));
                 }
                 Err(e) => log(&format!("[!] 清除 {fw} bootsequence 失败：{e}")),
             }
@@ -1465,13 +1496,19 @@ fn sweep_legacy_boot_entries(log: &mut dyn FnMut(&str)) {
     }
     for g in &old_os {
         match run("bcdedit.exe", &["/delete", g, "/f"]) {
-            Ok(o) => log(&format!("已删除旧版 Palingenesis PE 对象 {g}：{}", o.trim())),
+            Ok(o) => log(&format!(
+                "已删除旧版 Palingenesis PE 对象 {g}：{}",
+                o.trim()
+            )),
             Err(e) => log(&format!("[!] 删除旧版对象 {g} 失败：{e}")),
         }
     }
     for g in &old_rd {
         match run("bcdedit.exe", &["/delete", g, "/f"]) {
-            Ok(o) => log(&format!("已删除旧版 Palingenesis ramdisk 对象 {g}：{}", o.trim())),
+            Ok(o) => log(&format!(
+                "已删除旧版 Palingenesis ramdisk 对象 {g}：{}",
+                o.trim()
+            )),
             Err(e) => log(&format!("[!] 删除旧版 ramdisk 对象 {g} 失败：{e}")),
         }
     }
@@ -1479,9 +1516,18 @@ fn sweep_legacy_boot_entries(log: &mut dyn FnMut(&str)) {
         // 旧版把 osloader 塞进固件 displayorder 时可能把 {bootmgr} 挤掉；清理后把 Windows Boot Manager 放回首位。
         match run(
             "bcdedit.exe",
-            &["/set", "{fwbootmgr}", "displayorder", "{bootmgr}", "/addfirst"],
+            &[
+                "/set",
+                "{fwbootmgr}",
+                "displayorder",
+                "{bootmgr}",
+                "/addfirst",
+            ],
         ) {
-            Ok(o) => log(&format!("已把 {{bootmgr}} 恢复到 {{fwbootmgr}} displayorder 首位：{}", o.trim())),
+            Ok(o) => log(&format!(
+                "已把 {{bootmgr}} 恢复到 {{fwbootmgr}} displayorder 首位：{}",
+                o.trim()
+            )),
             Err(e) => log(&format!("[!] 恢复 {{bootmgr}} 固件启动顺序失败：{e}")),
         }
     }
@@ -1511,8 +1557,8 @@ pub fn diagnostic_task(disk_sig: &str, storage: &str) -> String {
         storage_vol: storage.to_string(),
         ..Default::default()
     };
-    let mut text = serde_json::to_string_pretty(&t)
-        .expect("diagnostic Task 只含简单字段，序列化不会失败");
+    let mut text =
+        serde_json::to_string_pretty(&t).expect("diagnostic Task 只含简单字段，序列化不会失败");
     text.push('\n');
     text
 }
@@ -1546,11 +1592,21 @@ pub fn bcd_probe(work: &str) -> Vec<Step> {
     let sdi = "\\Windows\\Boot\\DVD\\EFI\\boot.sdi";
     let mut variants: Vec<(String, Vec<String>)> = vec![(
         "{ramdiskoptions}".to_string(),
-        vec!["/create".into(), "{ramdiskoptions}".into(), "/d".into(), "probe".into()],
+        vec![
+            "/create".into(),
+            "{ramdiskoptions}".into(),
+            "/d".into(),
+            "probe".into(),
+        ],
     )];
     for (tag, dev) in [("plain", false), ("device", true)] {
         if let Ok(g) = new_guid() {
-            let mut a: Vec<String> = vec!["/create".into(), g.clone(), "/d".into(), format!("probe-{tag}")];
+            let mut a: Vec<String> = vec![
+                "/create".into(),
+                g.clone(),
+                "/d".into(),
+                format!("probe-{tag}"),
+            ];
             if dev {
                 a.push("/device".into());
             }
@@ -1566,7 +1622,14 @@ pub fn bcd_probe(work: &str) -> Vec<Step> {
         if res.is_ok() {
             res = run(
                 "bcdedit.exe",
-                &["/store", &store, "/set", id, "ramdisksdidevice", "partition=C:"],
+                &[
+                    "/store",
+                    &store,
+                    "/set",
+                    id,
+                    "ramdisksdidevice",
+                    "partition=C:",
+                ],
             )
             .map(|_| ());
         }
@@ -1585,10 +1648,7 @@ pub fn bcd_probe(work: &str) -> Vec<Step> {
                 chain_ok = true;
                 lines.push(format!("· {id}：可用"));
             }
-            Err(e) => lines.push(format!(
-                "· {id}：{}",
-                e.lines().next().unwrap_or("失败")
-            )),
+            Err(e) => lines.push(format!("· {id}：{}", e.lines().next().unwrap_or("失败"))),
         }
     }
     let _ = std::fs::remove_file(&store);
@@ -2005,7 +2065,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
         let (mount, pick) = match pick_pe_wim_from_iso(pe_src) {
             Ok(v) => v,
             Err(e) => {
-                steps.push(Step { name: "挂载 PE ISO", ok: false, detail: e });
+                steps.push(Step {
+                    name: "挂载 PE ISO",
+                    ok: false,
+                    detail: e,
+                });
                 return steps;
             }
         };
@@ -2033,10 +2097,18 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
                     detail.push_str(&format!(" · {}", pick.version));
                 }
                 detail.push('）');
-                steps.push(Step { name: "挂载 PE ISO", ok: true, detail });
+                steps.push(Step {
+                    name: "挂载 PE ISO",
+                    ok: true,
+                    detail,
+                });
             }
             Err(e) => {
-                steps.push(Step { name: "挂载 PE ISO", ok: false, detail: e });
+                steps.push(Step {
+                    name: "挂载 PE ISO",
+                    ok: false,
+                    detail: e,
+                });
                 return steps;
             }
         }
@@ -2051,7 +2123,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
     let p = match probe(&probe_src) {
         Ok(p) => p,
         Err(e) => {
-            steps.push(Step { name: "读取 PE 镜像", ok: false, detail: e });
+            steps.push(Step {
+                name: "读取 PE 镜像",
+                ok: false,
+                detail: e,
+            });
             return steps;
         }
     };
@@ -2067,7 +2143,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
     if p.boot_index == 0 {
         detail.push_str(" · [!] Boot Index 为 0，可能不能直接引导");
     }
-    steps.push(Step { name: "读取 PE 镜像", ok: true, detail });
+    steps.push(Step {
+        name: "读取 PE 镜像",
+        ok: true,
+        detail,
+    });
 
     // 2. 复制副本（ISO 已经在上面提取到同一路径，不再重复复制）
     let wim_s = wim.display().to_string();
@@ -2079,7 +2159,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
         });
     } else {
         if let Err(e) = copy(Path::new(pe_src), &wim) {
-            steps.push(Step { name: "复制到工作目录", ok: false, detail: e });
+            steps.push(Step {
+                name: "复制到工作目录",
+                ok: false,
+                detail: e,
+            });
             return steps;
         }
         make_writable(&wim);
@@ -2128,7 +2212,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
         None => match find_hook(&wim_s, index, &hook_dir) {
             Ok(h) => h,
             Err(e) => {
-                steps.push(Step { name: "识别启动钩子", ok: false, detail: e });
+                steps.push(Step {
+                    name: "识别启动钩子",
+                    ok: false,
+                    detail: e,
+                });
                 return steps;
             }
         },
@@ -2185,12 +2273,20 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
     });
     let merged_path = hook_dir.join(format!("merged-{}", kind.label()));
     if let Err(e) = std::fs::write(&merged_path, &merged_bytes) {
-        steps.push(Step { name: "注入程序与钩子", ok: false, detail: e.to_string() });
+        steps.push(Step {
+            name: "注入程序与钩子",
+            ok: false,
+            detail: e.to_string(),
+        });
         return steps;
     }
     let exe_dst = work_dir.join("palingenesis.exe");
     if let Err(e) = copy(Path::new(exe_src), &exe_dst) {
-        steps.push(Step { name: "注入程序与钩子", ok: false, detail: e });
+        steps.push(Step {
+            name: "注入程序与钩子",
+            ok: false,
+            detail: e,
+        });
         return steps;
     }
     let task_src = work_dir.join("task.json");
@@ -2199,7 +2295,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
     let exe = match wimlib() {
         Ok(e) => e,
         Err(e) => {
-            steps.push(Step { name: "注入程序与钩子", ok: false, detail: e });
+            steps.push(Step {
+                name: "注入程序与钩子",
+                ok: false,
+                detail: e,
+            });
             return steps;
         }
     };
@@ -2218,17 +2318,29 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
             }
             let dst = work_dir.join(name);
             if let Err(e) = copy(&src, &dst) {
-                steps.push(Step { name: "注入程序与钩子", ok: false, detail: e });
+                steps.push(Step {
+                    name: "注入程序与钩子",
+                    ok: false,
+                    detail: e,
+                });
                 return steps;
             }
-            adds.push(format!("add \"{}\" \\Palingenesis\\{}", dst.display(), name));
+            adds.push(format!(
+                "add \"{}\" \\Palingenesis\\{}",
+                dst.display(),
+                name
+            ));
             libs += 1;
         }
     }
     for c in adds {
         let arg = format!("--command={c}");
         if let Err(e) = run(&exe, &["update", &wim_s, &index.to_string(), &arg]) {
-            steps.push(Step { name: "注入程序与钩子", ok: false, detail: e });
+            steps.push(Step {
+                name: "注入程序与钩子",
+                ok: false,
+                detail: e,
+            });
             return steps;
         }
     }
@@ -2239,15 +2351,25 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
             "{} 项写入 · 钩子 {} · 程序 {} KB · 运行库 {} 个",
             3 + libs,
             kind.label(),
-            std::fs::metadata(&exe_dst).map(|m| m.len() / 1024).unwrap_or(0),
+            std::fs::metadata(&exe_dst)
+                .map(|m| m.len() / 1024)
+                .unwrap_or(0),
             libs
         ),
     });
 
     // 5. 校验 wim
     match run(&exe, &["verify", &wim_s]) {
-        Ok(_) => steps.push(Step { name: "校验 WIM", ok: true, detail: "完整性通过".into() }),
-        Err(e) => steps.push(Step { name: "校验 WIM", ok: false, detail: e }),
+        Ok(_) => steps.push(Step {
+            name: "校验 WIM",
+            ok: true,
+            detail: "完整性通过".into(),
+        }),
+        Err(e) => steps.push(Step {
+            name: "校验 WIM",
+            ok: false,
+            detail: e,
+        }),
     }
 
     // 6. 取回核对（不整包 apply）：把注入的三个文件解出来
@@ -2297,7 +2419,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
                         std::fs::metadata(&dst).map(|m| m.len() / 1024).unwrap_or(0)
                     ),
                 }),
-                Err(e) => steps.push(Step { name: "准备 boot.sdi", ok: false, detail: e }),
+                Err(e) => steps.push(Step {
+                    name: "准备 boot.sdi",
+                    ok: false,
+                    detail: e,
+                }),
             }
         }
         None => steps.push(Step {
@@ -2308,7 +2434,11 @@ pub fn stage_a(pe_src: &str, work: &str, exe_src: &str) -> Vec<Step> {
     }
 
     // 8. BCD 计划（只打印）
-    let vol = work.chars().next().filter(|c| c.is_ascii_alphabetic()).unwrap_or('D');
+    let vol = work
+        .chars()
+        .next()
+        .filter(|c| c.is_ascii_alphabetic())
+        .unwrap_or('D');
     let plan = bcd_plan(
         "\\Palingenesis\\boot\\pe.wim",
         "\\Palingenesis\\boot\\boot.sdi",
@@ -2393,10 +2523,7 @@ mod tests {
             hook_from_cmdline("Pecmd.exe Main %Windir%\\System32\\Pecmd.ini"),
             Some(HookKind::Pecmd)
         );
-        assert_eq!(
-            hook_from_cmdline("winpeshl.exe"),
-            Some(HookKind::Winpeshl)
-        );
+        assert_eq!(hook_from_cmdline("winpeshl.exe"), Some(HookKind::Winpeshl));
         assert_eq!(
             hook_from_cmdline("cmd.exe /c startnet.cmd"),
             Some(HookKind::Startnet)
@@ -2479,11 +2606,15 @@ mod tests {
     fn wim_member_paths_are_relative_and_contained() {
         assert_eq!(
             wim_member_rel("\\Windows\\System32\\winpeshl.ini").unwrap(),
-            PathBuf::from("Windows").join("System32").join("winpeshl.ini")
+            PathBuf::from("Windows")
+                .join("System32")
+                .join("winpeshl.ini")
         );
         assert_eq!(
             wim_member_rel("Windows/System32/startnet.cmd").unwrap(),
-            PathBuf::from("Windows").join("System32").join("startnet.cmd")
+            PathBuf::from("Windows")
+                .join("System32")
+                .join("startnet.cmd")
         );
         for bad in [
             "",
@@ -2495,7 +2626,10 @@ mod tests {
             "Windows\\file.txt:stream",
             "Windows\\bad\0name",
         ] {
-            assert!(wim_member_rel(bad).is_err(), "unsafe path accepted: {bad:?}");
+            assert!(
+                wim_member_rel(bad).is_err(),
+                "unsafe path accepted: {bad:?}"
+            );
         }
     }
 
@@ -2506,7 +2640,11 @@ mod tests {
             vec![0xFE, 0xFF]
         };
         for u in text.encode_utf16() {
-            let b = if little { u.to_le_bytes() } else { u.to_be_bytes() };
+            let b = if little {
+                u.to_le_bytes()
+            } else {
+                u.to_be_bytes()
+            };
             out.extend_from_slice(&b);
         }
         out
@@ -2657,11 +2795,7 @@ mod tests {
         }
     }
 
-    fn iso_entry(
-        rel: &str,
-        size: u64,
-        meta: Result<crate::wim::WimFile, String>,
-    ) -> IsoWimEntry {
+    fn iso_entry(rel: &str, size: u64, meta: Result<crate::wim::WimFile, String>) -> IsoWimEntry {
         IsoWimEntry {
             path: PathBuf::from(rel),
             rel: rel.to_string(),
@@ -2713,7 +2847,10 @@ mod tests {
         let empty = synthetic_wim(0, &[]);
         assert_eq!(validate_wim_meta(&empty), Err(PeReject::NoImages));
         let missing = synthetic_wim(3, &[(1, Some(9), None)]);
-        assert_eq!(validate_wim_meta(&missing), Err(PeReject::BootImageMissing(3)));
+        assert_eq!(
+            validate_wim_meta(&missing),
+            Err(PeReject::BootImageMissing(3))
+        );
     }
 
     #[test]
@@ -2928,7 +3065,10 @@ mod tests {
             "storage_vol",
             "install",
         ] {
-            assert!(v.get(key).is_some(), "diagnostic task 缺少必填字段 {key}: {json}");
+            assert!(
+                v.get(key).is_some(),
+                "diagnostic task 缺少必填字段 {key}: {json}"
+            );
         }
         // 真正走 read_task 从临时文件读一遍（不写任何真实任务路径）。
         let path = dir.join("task.json");
@@ -2957,7 +3097,9 @@ mod tests {
         std::fs::write(work.join("hook").join("merged-winpeshl.ini"), b"old-hook").unwrap();
         std::fs::create_dir_all(work.join("check").join("Palingenesis")).unwrap();
         std::fs::write(
-            work.join("check").join("Palingenesis").join("palingenesis.exe"),
+            work.join("check")
+                .join("Palingenesis")
+                .join("palingenesis.exe"),
             b"old-check-exe",
         )
         .unwrap();
@@ -2965,7 +3107,10 @@ mod tests {
             std::fs::write(work.join(f), b"old").unwrap();
         }
         // 旧产物可能带只读属性（从只读源复制来）：清理应清只读位后仍能删除。
-        for f in [work.join("boot").join("pe.wim"), work.join("palingenesis.exe")] {
+        for f in [
+            work.join("boot").join("pe.wim"),
+            work.join("palingenesis.exe"),
+        ] {
             let mut perm = std::fs::metadata(&f).unwrap().permissions();
             perm.set_readonly(true);
             std::fs::set_permissions(&f, perm).unwrap();
@@ -2989,8 +3134,14 @@ mod tests {
             std::fs::read(work.join("logs").join("prepare.log")).unwrap(),
             b"keep-log"
         );
-        assert_eq!(std::fs::read(work.join("report.txt")).unwrap(), b"keep-report");
-        assert_eq!(std::fs::read(work.join("bcd-before.bcd")).unwrap(), b"keep-bcd");
+        assert_eq!(
+            std::fs::read(work.join("report.txt")).unwrap(),
+            b"keep-report"
+        );
+        assert_eq!(
+            std::fs::read(work.join("bcd-before.bcd")).unwrap(),
+            b"keep-bcd"
+        );
         assert_eq!(std::fs::read(work.join("keep.txt")).unwrap(), b"keep");
         assert!(work.is_dir());
 
@@ -3026,7 +3177,10 @@ mod tests {
         );
         assert!(!work.join("hook").exists(), "旧 hook 目录应被清理");
         assert!(!work.join("palingenesis.exe").exists(), "旧 exe 应被清理");
-        assert!(work.join("logs").join("prepare.log").is_file(), "日志必须保留");
+        assert!(
+            work.join("logs").join("prepare.log").is_file(),
+            "日志必须保留"
+        );
         let _ = std::fs::remove_dir_all(&work);
     }
 
@@ -3092,10 +3246,7 @@ mod tests {
         assert!(create.contains(&"osloader".to_string()));
         let last = calls.last().unwrap();
         assert_eq!(last.first().map(String::as_str), Some("/delete"));
-        assert!(
-            last.contains(&guid),
-            "delete 必须指向预生成 GUID: {last:?}"
-        );
+        assert!(last.contains(&guid), "delete 必须指向预生成 GUID: {last:?}");
         let del = steps
             .iter()
             .find(|s| s.name == "删除临时启动项")
@@ -3193,10 +3344,23 @@ ramdisksdipath          \Palingenesis\boot\boot.sdi
         assert!(rd.is_palingenesis_ramdisk());
         let fw = blocks.iter().find(|b| b.id == "{fwbootmgr}").unwrap();
         assert!(fw.field("displayorder").unwrap().contains("{bootmgr}"));
-        assert!(bcd_has_list_value(&blocks, "{fwbootmgr}", "displayorder", "{98d37be2-f849-11f1-b3ab-000c2905a72f}"));
-        assert!(bcd_has_list_value(&blocks, "{fwbootmgr}", "bootsequence", "{98d37be2-f849-11f1-b3ab-000c2905a72f}"));
+        assert!(bcd_has_list_value(
+            &blocks,
+            "{fwbootmgr}",
+            "displayorder",
+            "{98d37be2-f849-11f1-b3ab-000c2905a72f}"
+        ));
+        assert!(bcd_has_list_value(
+            &blocks,
+            "{fwbootmgr}",
+            "bootsequence",
+            "{98d37be2-f849-11f1-b3ab-000c2905a72f}"
+        ));
         let current = blocks.iter().find(|b| b.id == "{current}").unwrap();
-        assert!(!current.is_palingenesis_loader(), "普通 Windows 启动项不能被当成旧 PE 清理");
+        assert!(
+            !current.is_palingenesis_loader(),
+            "普通 Windows 启动项不能被当成旧 PE 清理"
+        );
     }
 
     #[test]

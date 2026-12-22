@@ -13,7 +13,8 @@
 - **系统备份**：把 C: 系统分区打包为 WIM，重装后可回滚；备份只读取源分区。
 - **镜像下载**：从 HTTPS 镜像源下载；有官方哈希时校验 SHA-256，没有哈希时明确标注“未校验”。
 - **制作启动盘**：用 PE 镜像制作可启动 U 盘，支持重启进入 PE 并在 PE 内继续部署。
-- **高级选项**：驱动自动匹配、自定义驱动、无人值守账户、安装后清理其他磁盘等。
+- **高级选项**：驱动自动匹配、自定义驱动、无人值守、安装后清理其他磁盘等。
+- **无人值守**：高级选项中的总开关；开启后自动跳过 OOBE 首次设置并一次性自动登录（用户名留空或填 `Administrator` 时按该账户创建本地管理员）。关闭时计算机名、用户名、密码不可用。与「跳过 Win11 联网账户要求」二选一。
 - **PE 内续跑**：重启进入 PE 后，按任务文件继续完成剩余部署步骤。
 
 ## 使用流程
@@ -30,6 +31,7 @@
 
 - 默认发布的程序面向 Windows 10 / 11 宿主环境。
 - 安装目标覆盖 Windows 7 SP1 到 Windows 11。
+- 发布包不要求预装 VC++ 运行库：主程序静态链接 MSVC CRT，wimlib 仅依赖 Windows 自带的 `msvcrt.dll` 等系统组件。
 - 需要管理员权限；写盘、挂载镜像和修改启动项都依赖管理员权限。
 
 ## 构建
@@ -46,12 +48,14 @@ cargo build --locked --release -p palingenesis
 ```
 
 产物在 `target\release\palingenesis.exe`。项目使用 `rust-toolchain.toml` 中固定的 Rust 版本。
+`.cargo/config.toml` 为 MSVC 目标开启 `+crt-static`。发布前运行 `scripts\check-runtime-deps.ps1` 检查 PE 导入表，防止重新引入 VCRUNTIME/UCRT 依赖。
 
 ### 检查
 
 ```powershell
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
+.\scripts\check-runtime-deps.ps1
 ```
 
 ### Windows 7 宿主构建
@@ -63,7 +67,7 @@ $env:RUSTC_BOOTSTRAP = 1
 cargo build --release -Z build-std=std,panic_abort --target x86_64-win7-windows-msvc
 ```
 
-产物在 `target\x86_64-win7-windows-msvc\release\`，工具文件需放在 exe 同级目录。Windows 7 SP1 还需安装 VC++ 2015–2022 运行库。
+产物在 `target\x86_64-win7-windows-msvc\release\`，工具文件需放在 exe 同级目录。该目标同样静态链接 CRT，无需安装 VC++ 运行库。
 
 ### 发布打包
 

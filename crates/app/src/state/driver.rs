@@ -11,15 +11,9 @@ impl AppState {
         if let Some(img) = self.selected_image() {
             if let Some(v) = img.version.as_deref() {
                 let mut it = v.split('.');
-                major = it
-                    .next()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(0);
+                major = it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
                 let _minor = it.next();
-                build = it
-                    .next()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(0);
+                build = it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
             }
             arch = match img.arch {
                 Some(0) => "x86",
@@ -59,6 +53,27 @@ impl AppState {
         major == 10 && build >= 22000
     }
 
+    /// 无人值守生效时的用户名：留空按 Windows 内置管理员账户名 Administrator 处理。
+    /// 未开启无人值守时返回空串（相关输入不生效）。
+    pub fn adv_effective_username(&self) -> &str {
+        let u = self.adv_a2_user.trim();
+        if !u.is_empty() {
+            u
+        } else if self.adv_unattended {
+            "Administrator"
+        } else {
+            ""
+        }
+    }
+
+    /// 高级选项输入项当前是否可编辑。计算机名、用户名、密码受无人值守总开关约束。
+    pub fn adv_field_enabled(&self, id: u8) -> bool {
+        match id {
+            ADV_F_A1 | ADV_F_A2USER | ADV_F_A2PASS => self.adv_unattended,
+            _ => true,
+        }
+    }
+
     /// 高级选项输入校验；有问题时阻止保存与部署。
     pub fn adv_validation_error(&self) -> Option<String> {
         if let Err(e) = palingenesis_core::options::validate_computer_name(&self.adv_a1) {
@@ -79,7 +94,9 @@ impl AppState {
             return false;
         };
         let store = pick_store_part(&self.parts, p).and_then(|x| x.letter);
-        let sys = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next());
+        let sys = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|s| s.chars().next());
         let exe = palingenesis_core::exe_drive().chars().next();
         !palingenesis_core::options::clearable_other_disks(hw, store, p.disk_index, exe, sys)
             .is_empty()
@@ -107,10 +124,7 @@ impl AppState {
 
     /// F5 当前生效的驱动目录：自定义文件夹直接读取 / 默认 `Drivers\User` 按目标系统进入子文件夹。
     pub fn active_driver_dir(&self) -> String {
-        let custom = self
-            .opt_driver_dir
-            .clone()
-            .filter(|s| !s.trim().is_empty());
+        let custom = self.opt_driver_dir.clone().filter(|s| !s.trim().is_empty());
         if let Some(dir) = custom {
             return dir;
         }
@@ -133,8 +147,7 @@ impl AppState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(std::path::Path::new);
-        let snap =
-            palingenesis_core::drivers::snapshot_for(user_root, major, build, &arch, bus);
+        let snap = palingenesis_core::drivers::snapshot_for(user_root, major, build, &arch, bus);
         if !self.adv_force_nvme_touched {
             self.adv_force_nvme = snap.nvme.active;
         }
@@ -157,16 +170,26 @@ impl AppState {
                 Some(h.clone())
             }
         };
+        let unattended = self.adv_unattended;
         InstallOptions {
-            computer_name: self.adv_a1.trim().to_string(),
-            username: self.adv_a2_user.trim().to_string(),
-            // 没填用户名时密码不会被任何 XML/hive 使用：根本不带进 Task / 暂存文件。
-            password: if self.adv_a2_user.trim().is_empty() {
-                String::new()
+            // 关掉无人值守时，计算机名/账户/密码/自动登录即使还留在输入框里也不生效，
+            // 更不会进入 Task 或暂存密码文件。
+            computer_name: if unattended {
+                self.adv_a1.trim().to_string()
             } else {
-                self.adv_a2_pw.clone()
+                String::new()
             },
-            auto_logon: self.adv_a2_auto && !self.adv_a2_user.trim().is_empty(),
+            username: if unattended {
+                self.adv_effective_username().to_string()
+            } else {
+                String::new()
+            },
+            password: if unattended {
+                self.adv_a2_pw.clone()
+            } else {
+                String::new()
+            },
+            unattended,
             reg_files: self.adv_reg_files.clone(),
             reg_backup_dir: self.reg_backup_dir.trim().to_string(),
             reg_backup_store_rel: String::new(),
@@ -174,7 +197,7 @@ impl AppState {
             desktop_this_pc: self.adv_c15,
             disable_uac: self.adv_e5,
             block_bitlocker_auto: self.adv_e9,
-            bypass_nro: self.adv_e10 && self.is_win11_target(),
+            bypass_nro: self.adv_e10 && self.is_win11_target() && !unattended,
             bypass_win11_hw: self.adv_e11 && self.is_win11_target(),
             hook_after_apply: hook(&self.adv_f1),
             hook_setup: hook(&self.adv_f2),
@@ -195,10 +218,10 @@ impl AppState {
     pub(super) fn capture_adv(&self) -> AdvSnapshot {
         AdvSnapshot {
             opt_driver_dir: self.opt_driver_dir.clone(),
+            adv_unattended: self.adv_unattended,
             adv_a1: self.adv_a1.clone(),
             adv_a2_user: self.adv_a2_user.clone(),
             adv_a2_pw: self.adv_a2_pw.clone(),
-            adv_a2_auto: self.adv_a2_auto,
             adv_reg_files: self.adv_reg_files.clone(),
             adv_c15: self.adv_c15,
             adv_e5: self.adv_e5,
@@ -221,10 +244,10 @@ impl AppState {
 
     pub(super) fn restore_adv(&mut self, s: AdvSnapshot) {
         self.opt_driver_dir = s.opt_driver_dir;
+        self.adv_unattended = s.adv_unattended;
         self.adv_a1 = s.adv_a1;
         self.adv_a2_user = s.adv_a2_user;
         self.adv_a2_pw = s.adv_a2_pw;
-        self.adv_a2_auto = s.adv_a2_auto;
         self.adv_reg_files = s.adv_reg_files;
         self.adv_c15 = s.adv_c15;
         self.adv_e5 = s.adv_e5;
@@ -245,10 +268,10 @@ impl AppState {
     }
 
     pub fn adv_reset_options(&mut self) {
+        self.adv_unattended = false;
         self.adv_a1.clear();
         self.adv_a2_user.clear();
         self.adv_a2_pw.clear();
-        self.adv_a2_auto = false;
         self.adv_reg_files.clear();
         self.adv_c15 = false;
         self.adv_e5 = false;
@@ -279,6 +302,10 @@ impl AppState {
         let Some(id) = self.adv_text_focus else {
             return false;
         };
+        if !self.adv_field_enabled(id) {
+            self.adv_text_focus = None;
+            return true;
+        }
         if ch == 13 || ch == 27 {
             self.adv_text_focus = None;
             return true;
@@ -315,8 +342,21 @@ impl AppState {
                                 c.is_control()
                                     || matches!(
                                         c,
-                                        '"' | '/' | '\\' | '[' | ']' | ':' | ';' | '|' | '='
-                                            | ',' | '+' | '*' | '?' | '<' | '>' | '@'
+                                        '"' | '/'
+                                            | '\\'
+                                            | '['
+                                            | ']'
+                                            | ':'
+                                            | ';'
+                                            | '|'
+                                            | '='
+                                            | ','
+                                            | '+'
+                                            | '*'
+                                            | '?'
+                                            | '<'
+                                            | '>'
+                                            | '@'
                                     )
                             }
                             _ => false,
@@ -329,15 +369,17 @@ impl AppState {
                 }
             }
         }
-        if handled && id == ADV_F_A2USER && self.adv_a2_user.trim().is_empty() {
-            self.adv_a2_auto = false;
-        }
         handled
     }
 
     /// 桌面 + 当前系统分区 = 重启准备态。
     pub fn prepare_mode(&self) -> bool {
-        self.ctx == Ctx::Desktop && self.parts.get(self.part_sel).map(|p| p.current).unwrap_or(false)
+        self.ctx == Ctx::Desktop
+            && self
+                .parts
+                .get(self.part_sel)
+                .map(|p| p.current)
+                .unwrap_or(false)
     }
 
     /// PE 桌面态：直接把选中镜像写到选中分区（不重启）。
@@ -402,7 +444,12 @@ impl AppState {
                 if part.len() < 3 || part.as_bytes()[1] != b':' {
                     return Err(format!("分卷路径无效：{part}"));
                 }
-                if !part.chars().next().map(|c| c.eq_ignore_ascii_case(&store)).unwrap_or(false) {
+                if !part
+                    .chars()
+                    .next()
+                    .map(|c| c.eq_ignore_ascii_case(&store))
+                    .unwrap_or(false)
+                {
                     return Err("分卷镜像必须全部位于同一盘符".into());
                 }
                 image_parts.push(part[2..].to_string());
@@ -514,5 +561,4 @@ impl AppState {
         });
         self.pe_task_worker = Some(worker);
     }
-
 }

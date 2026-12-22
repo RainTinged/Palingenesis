@@ -11,11 +11,15 @@ fn is_other_package_iso_dir(dir: &str, exe_dir: &str) -> bool {
         return false;
     }
     let p = std::path::Path::new(&d);
-    let is_iso = p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("ISO"));
+    let is_iso = p
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("ISO"));
     if !is_iso {
         return false;
     }
-    let Some(parent) = p.parent() else { return false };
+    let Some(parent) = p.parent() else {
+        return false;
+    };
     let parent_s = norm_dir(&parent.to_string_lossy());
     !parent_s.eq_ignore_ascii_case(&cur) && parent.join("palingenesis.exe").is_file()
 }
@@ -57,10 +61,10 @@ impl AppState {
             opt_driver_dir: None,
             driver_snapshot: None,
             adv_text_focus: None,
+            adv_unattended: false,
             adv_a1: String::new(),
             adv_a2_user: String::new(),
             adv_a2_pw: String::new(),
-            adv_a2_auto: false,
             adv_reg_files: Vec::new(),
             adv_c15: false,
             adv_e5: false,
@@ -122,7 +126,12 @@ impl AppState {
             dl_queue: Vec::new(),
             queue_open: false,
             queue_scroll: 0,
-            queue_rect: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            queue_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
             dl_chip: None,
             sbar_page: None,
             sbar_queue: None,
@@ -131,7 +140,10 @@ impl AppState {
             sbar_pe: None,
             sbar_log: None,
             sbar_drag: None,
-            dl_save_dir: format!("{}\\ISO\\", palingenesis_core::exe_dir().trim_end_matches('\\')),
+            dl_save_dir: format!(
+                "{}\\ISO\\",
+                palingenesis_core::exe_dir().trim_end_matches('\\')
+            ),
             dl_save_custom: false,
             scan_root: palingenesis_core::images::default_root(),
             scan_root_custom: false,
@@ -214,6 +226,7 @@ impl AppState {
             rng: 0x2026_1129,
             menu: None,
             update_dialog: None,
+            update_confirm: None,
             pe_entries_cache: RefCell::new(None),
             img_rows_cache: RefCell::new(None),
             hash_cache: RefCell::new(None),
@@ -325,9 +338,7 @@ impl AppState {
             // 直接覆盖写在断电/强杀时可能留下半截 JSON，导致设置和队列一起丢。
             let path = self.state_path();
             let tmp = format!("{path}.tmp");
-            if std::fs::write(&tmp, &s).is_ok()
-                && std::fs::rename(&tmp, &path).is_err()
-            {
+            if std::fs::write(&tmp, &s).is_ok() && std::fs::rename(&tmp, &path).is_err() {
                 let _ = std::fs::write(&path, &s);
                 let _ = std::fs::remove_file(&tmp);
             }
@@ -360,7 +371,8 @@ impl AppState {
         // 文件夹（如 preview2 的 ISO 被 preview5 沿用），把它视为旧默认而不是用户自选：
         // 恢复为当前 exe 的 ISO 目录，避免把新版本下载写回旧版本文件夹。
         let legacy_no_app_dir = v.get("app_dir").and_then(|x| x.as_str()).is_none();
-        if legacy_no_app_dir && self.dl_save_custom
+        if legacy_no_app_dir
+            && self.dl_save_custom
             && is_other_package_iso_dir(&self.dl_save_dir, &self.exe_dir)
         {
             self.dl_save_custom = false;
@@ -432,7 +444,11 @@ impl AppState {
                     continue;
                 };
                 let (sys, pick) = (sys as usize, pick as usize);
-                if mock::DL_SYSTEMS.get(sys).and_then(|x| x.versions.get(pick)).is_none() {
+                if mock::DL_SYSTEMS
+                    .get(sys)
+                    .and_then(|x| x.versions.get(pick))
+                    .is_none()
+                {
                     continue;
                 }
                 if queue.iter().any(|t| t.sys == sys && t.pick == pick) {
@@ -452,7 +468,10 @@ impl AppState {
                     missing: false,
                     pct: it.get("pct").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
                     bytes: it.get("bytes").and_then(|x| x.as_u64()).unwrap_or(0),
-                    err: it.get("err").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                    err: it
+                        .get("err")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
                     verified: it.get("verified").and_then(|x| x.as_bool()),
                     checking: false,
                     live: None,
@@ -472,10 +491,7 @@ impl AppState {
             if t.done {
                 continue;
             }
-            let is_pe = mock::DL_SYSTEMS
-                .get(t.sys)
-                .map(|s| s.pe)
-                .unwrap_or(false);
+            let is_pe = mock::DL_SYSTEMS.get(t.sys).map(|s| s.pe).unwrap_or(false);
             if is_pe {
                 // PE 永远放在当前 exe 的 PE 目录。
                 t.dir = self.job_dir(t.sys);
@@ -492,7 +508,11 @@ impl AppState {
         };
         for t in &mut queue {
             if t.done {
-                let dir = if t.dir.is_empty() { self.job_dir(t.sys) } else { t.dir.clone() };
+                let dir = if t.dir.is_empty() {
+                    self.job_dir(t.sys)
+                } else {
+                    t.dir.clone()
+                };
                 t.missing = !exists(&dir, t.sys, t.pick);
             }
         }
@@ -531,5 +551,4 @@ impl AppState {
     pub(super) fn target_key(&self) -> Option<(u32, u64)> {
         self.target().map(|p| (p.disk_index, p.offset))
     }
-
 }

@@ -1,0 +1,8 @@
+# 发布物必须自包含：MSVC 目标静态链接 CRT（vcruntime + UCRT），
+# 不能依赖用户系统预装 VC++ 运行库。测试/构建脚本同样适用。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Windows 7 宿主的 tier-3 构建同样静态链接 CRT。
+[target.x86_64-win7-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

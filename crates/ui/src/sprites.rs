@@ -34,7 +34,12 @@ const T2: [&[u8]; N] = table!("2"; card, card_sel, nav_hover, bar, card_dark);
 const T3: [&[u8]; N] = table!("3"; card, card_sel, nav_hover, bar, card_dark);
 
 fn bytes(id: SpriteId, tier: usize) -> &'static [u8] {
-    let t = match tier { 0 => &T0, 1 => &T1, 2 => &T2, _ => &T3 };
+    let t = match tier {
+        0 => &T0,
+        1 => &T1,
+        2 => &T2,
+        _ => &T3,
+    };
     t[id as usize]
 }
 
@@ -79,7 +84,12 @@ struct Sliced {
 impl Sliced {
     fn from_pixmap(pm: Pixmap, corner: f32, bleed: f32) -> Self {
         let parts = crop_nine(&pm, corner as u32).unwrap_or_default();
-        Self { pm, parts, corner, bleed }
+        Self {
+            pm,
+            parts,
+            corner,
+            bleed,
+        }
     }
 }
 
@@ -132,7 +142,13 @@ fn blit(dst: &mut Pixmap, src: &Pixmap, d: Rect) {
     let ky = d.height() / src.height() as f32;
     let t = Transform::from_scale(kx, ky).post_translate(d.x(), d.y());
     let paint = Paint {
-        shader: Pattern::new(src.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, t),
+        shader: Pattern::new(
+            src.as_ref(),
+            SpreadMode::Pad,
+            FilterQuality::Bilinear,
+            1.0,
+            t,
+        ),
         anti_alias: false,
         ..Default::default()
     };
@@ -173,7 +189,9 @@ pub fn draw(dst: &mut Pixmap, id: SpriteId, tier: usize, dpi: u32, rc: &RECT) {
     CACHE.with(|cache| {
         let s = {
             let mut c = cache.borrow_mut();
-            c.entry((tier, id)).or_insert_with(|| load(id, tier)).clone()
+            c.entry((tier, id))
+                .or_insert_with(|| load(id, tier))
+                .clone()
         };
         draw_loaded(dst, &s, tier, dpi, rc);
     });
@@ -188,7 +206,13 @@ mod tests {
         for (tier, dpi) in TIER_DPI.iter().enumerate() {
             let dpi = *dpi;
             let scale = dpi as f32 / 96.0;
-            for id in [SpriteId::Card, SpriteId::CardSel, SpriteId::NavHover, SpriteId::Bar, SpriteId::CardDark] {
+            for id in [
+                SpriteId::Card,
+                SpriteId::CardSel,
+                SpriteId::NavHover,
+                SpriteId::Bar,
+                SpriteId::CardDark,
+            ] {
                 let s = load(id, tier);
                 let (cs, bleed) = slice_metrics(tier, dpi, s.corner, s.bleed);
                 // 标准档位的档位 DPI == 当前 DPI：不应有任何额外缩放/漂移。
@@ -216,7 +240,10 @@ mod tests {
             // 与 Theme 的 9-slice 几何对齐：外扩约等于 8/26 设计像素 × dpi/96。
             let design_bleed = if id == SpriteId::Bar { 26.0 } else { 8.0 };
             let want = design_bleed * dpi as f32 / 96.0;
-            assert!((bleed - want).abs() <= 1.0, "{id:?}: bleed {bleed} vs {want}");
+            assert!(
+                (bleed - want).abs() <= 1.0,
+                "{id:?}: bleed {bleed} vs {want}"
+            );
         }
         // 非标准 DPI 的几何与 Theme::px 使用同一比例：Theme 圆角 8px@110dpi = 9px，
         // 烘焙 corner - bleed ≈ 8px 的设计半径，缩放后应接近 9px。
@@ -258,15 +285,33 @@ mod tests {
 
         // 目标 18×6：左右角仍 2px，中间块 6→14px 触发双线性缩放。
         let mut dst = Pixmap::new(18, 6).unwrap();
-        let rc = RECT { left: 0, top: 0, right: 18, bottom: 6 };
+        let rc = RECT {
+            left: 0,
+            top: 0,
+            right: 18,
+            bottom: 6,
+        };
         draw_loaded(&mut dst, &s, 0, 96, &rc);
         let px = |x: usize, y: usize| {
             let i = (y * 18 + x) * 4;
-            [dst.data()[i], dst.data()[i + 1], dst.data()[i + 2], dst.data()[i + 3]]
+            [
+                dst.data()[i],
+                dst.data()[i + 1],
+                dst.data()[i + 2],
+                dst.data()[i + 3],
+            ]
         };
         assert_eq!(px(1, 2), [255, 0, 0, 255], "左角内应保持纯红");
-        assert_eq!(px(2, 2), [0, 255, 0, 255], "左边界首个中块像素不得采到左角红色");
-        assert_eq!(px(15, 2), [0, 255, 0, 255], "右边界末个中块像素不得采到右角蓝色");
+        assert_eq!(
+            px(2, 2),
+            [0, 255, 0, 255],
+            "左边界首个中块像素不得采到左角红色"
+        );
+        assert_eq!(
+            px(15, 2),
+            [0, 255, 0, 255],
+            "右边界末个中块像素不得采到右角蓝色"
+        );
         assert_eq!(px(16, 2), [0, 0, 255, 255], "右角应保持纯蓝");
     }
 }

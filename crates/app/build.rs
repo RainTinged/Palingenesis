@@ -13,8 +13,9 @@ fn main() {
     let mut manifest = embed_manifest::new_manifest("Palingenesis.App");
     manifest = manifest.dpi_awareness(embed_manifest::manifest::DpiAwareness::PerMonitorV2);
     if std::env::var("PROFILE").as_deref() == Ok("release") {
-        manifest = manifest
-            .requested_execution_level(embed_manifest::manifest::ExecutionLevel::RequireAdministrator);
+        manifest = manifest.requested_execution_level(
+            embed_manifest::manifest::ExecutionLevel::RequireAdministrator,
+        );
     }
     embed_manifest::embed_manifest(manifest).expect("embed manifest failed");
     println!("cargo:rerun-if-changed=build.rs");
@@ -36,9 +37,9 @@ fn main() {
     // OUT_DIR = target\<profile>\build\<pkg>-<hash>\out，用 PROFILE 精确定位 target\<profile>。
     if let Ok(out) = std::env::var("OUT_DIR") {
         let profile = std::env::var("PROFILE").unwrap_or_default();
-        let profile_dir = std::path::Path::new(&out).ancestors().find(|p| {
-            p.file_name().and_then(|s| s.to_str()) == Some(profile.as_str())
-        });
+        let profile_dir = std::path::Path::new(&out)
+            .ancestors()
+            .find(|p| p.file_name().and_then(|s| s.to_str()) == Some(profile.as_str()));
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         if let Some(dir) = profile_dir {
             let tools_dir = dir.join("Tools");
@@ -47,17 +48,33 @@ fn main() {
             // 随包工具是发布运行的前提（vendor/ 已纳入版本控制）：缺失或复制失败必须让构建失败，
             // 不能像之前那样 `let _ = copy` 静默留下一个缺少 wimlib/aria2 的包。
             let tools = [
-                (manifest_dir.join("../../vendor/wimlib/libwim-15.dll"), tools_dir.join("libwim-15.dll")),
-                (manifest_dir.join("../../vendor/wimlib/wimlib-imagex.exe"), tools_dir.join("wimlib-imagex.exe")),
-                (manifest_dir.join("../../vendor/aria2/aria2c.exe"), tools_dir.join("aria2c.exe")),
+                (
+                    manifest_dir.join("../../vendor/wimlib/libwim-15.dll"),
+                    tools_dir.join("libwim-15.dll"),
+                ),
+                (
+                    manifest_dir.join("../../vendor/wimlib/wimlib-imagex.exe"),
+                    tools_dir.join("wimlib-imagex.exe"),
+                ),
+                (
+                    manifest_dir.join("../../vendor/aria2/aria2c.exe"),
+                    tools_dir.join("aria2c.exe"),
+                ),
             ];
             for (src, dst) in tools {
                 println!("cargo:rerun-if-changed={}", src.display());
                 if !src.is_file() {
-                    panic!("缺少随包工具 {}（发布包需要它；请恢复 vendor 目录）", src.display());
+                    panic!(
+                        "缺少随包工具 {}（发布包需要它；请恢复 vendor 目录）",
+                        src.display()
+                    );
                 }
                 std::fs::copy(&src, &dst).unwrap_or_else(|e| {
-                    panic!("复制随包工具 {} → {} 失败：{e}", src.display(), dst.display())
+                    panic!(
+                        "复制随包工具 {} → {} 失败：{e}",
+                        src.display(),
+                        dst.display()
+                    )
                 });
             }
         }
@@ -88,8 +105,10 @@ fn parse_ico(bytes: &[u8]) -> Result<Vec<IcoImage>, String> {
         let w = bytes[e];
         let h = bytes[e + 1];
         let bpp = u16::from_le_bytes([bytes[e + 6], bytes[e + 7]]);
-        let size = u32::from_le_bytes([bytes[e + 8], bytes[e + 9], bytes[e + 10], bytes[e + 11]]) as usize;
-        let off = u32::from_le_bytes([bytes[e + 12], bytes[e + 13], bytes[e + 14], bytes[e + 15]]) as usize;
+        let size =
+            u32::from_le_bytes([bytes[e + 8], bytes[e + 9], bytes[e + 10], bytes[e + 11]]) as usize;
+        let off = u32::from_le_bytes([bytes[e + 12], bytes[e + 13], bytes[e + 14], bytes[e + 15]])
+            as usize;
         if off + size > bytes.len() {
             return Err("ICO 数据越界".into());
         }
@@ -104,7 +123,10 @@ fn parse_ico(bytes: &[u8]) -> Result<Vec<IcoImage>, String> {
 }
 
 /// 生成只含 .rsrc 段的 COFF 对象（资源少，直接按字节拼）。
-fn build_icon_object(ico_path: &std::path::Path, out_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+fn build_icon_object(
+    ico_path: &std::path::Path,
+    out_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
     let imgs = parse_ico(&std::fs::read(ico_path).map_err(|e| e.to_string())?)?;
     let n = imgs.len();
     if n == 0 {
@@ -224,7 +246,7 @@ fn build_icon_object(ico_path: &std::path::Path, out_dir: &std::path::Path) -> R
     head.extend_from_slice(&2u32.to_le_bytes()); // 2 个符号（含 aux）
     head.extend_from_slice(&0u16.to_le_bytes()); // 可选头大小
     head.extend_from_slice(&0u16.to_le_bytes()); // characteristics
-    // 段头（40 字节）
+                                                 // 段头（40 字节）
     head.extend_from_slice(b".rsrc\0\0\0");
     head.extend_from_slice(&[0u8; 8]); // 虚拟大小 / 虚拟地址
     head.extend_from_slice(&(sec.len() as u32).to_le_bytes());
@@ -233,8 +255,8 @@ fn build_icon_object(ico_path: &std::path::Path, out_dir: &std::path::Path) -> R
     head.extend_from_slice(&0u32.to_le_bytes()); // 行号指针
     head.extend_from_slice(&rel_count.to_le_bytes());
     head.extend_from_slice(&0u16.to_le_bytes()); // 行号数
-    // .rsrc 常规只读初始化数据特性；与链接器 /MANIFEST:EMBED 生成的 .rsrc 一致
-    // （之前写 0xC0300040，两个 .rsrc 特性不同触发 LNK4078）。
+                                                 // .rsrc 常规只读初始化数据特性；与链接器 /MANIFEST:EMBED 生成的 .rsrc 一致
+                                                 // （之前写 0xC0300040，两个 .rsrc 特性不同触发 LNK4078）。
     head.extend_from_slice(&[0x40, 0x00, 0x00, 0x40]); // IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ
     obj[0..60].copy_from_slice(&head);
 

@@ -32,7 +32,12 @@ fn life_dot(c: &Canvas, t: &Theme, x: i32, cy: i32, life: u8) {
         _ => t.ink3,
     };
     let halo = pxv(t, 10);
-    c.round_rect(&rc(x - (halo - d) / 2, cy - halo / 2, halo, halo), t.card, t.card, halo / 2);
+    c.round_rect(
+        &rc(x - (halo - d) / 2, cy - halo / 2, halo, halo),
+        t.card,
+        t.card,
+        halo / 2,
+    );
     c.round_rect(&rc(x, cy - d / 2, d, d), color, color, d / 2);
 }
 
@@ -42,13 +47,32 @@ fn dl_pane(c: &Canvas, t: &Theme, r: &RECT, title: &str, right: &str) -> i32 {
     let pad = pxv(t, 14);
     let head_h = pxv(t, 38);
     let m = c.measure(title, t.font_body, W_STRONG);
-    c.text(r.left + pad, r.top + (head_h - m.cy) / 2, title, t.ink, t.font_body, W_STRONG);
+    c.text(
+        r.left + pad,
+        r.top + (head_h - m.cy) / 2,
+        title,
+        t.ink,
+        t.font_body,
+        W_STRONG,
+    );
     if !right.is_empty() {
         let mm = c.measure(right, t.font_mini, W_BODY);
-        c.text(r.right - pad - mm.cx, r.top + (head_h - mm.cy) / 2, right, t.ink3, t.font_mini, W_BODY);
+        c.text(
+            r.right - pad - mm.cx,
+            r.top + (head_h - mm.cy) / 2,
+            right,
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+        );
     }
     c.fill(
-        &RECT { left: r.left + 1, top: r.top + head_h, right: r.right - 1, bottom: r.top + head_h + 1 },
+        &RECT {
+            left: r.left + 1,
+            top: r.top + head_h,
+            right: r.right - 1,
+            bottom: r.top + head_h + 1,
+        },
         t.line,
     );
     r.top + head_h + 1
@@ -85,7 +109,14 @@ unsafe fn dl_soft_btn(
         (t.accent_soft, t.accent_line, t.accent)
     };
     c.round_rect(&r, bg, border, pxv(t, 6));
-    c.text(r.left + pad, y + (h - m.cy) / 2, label, fg, t.font_mini, W_STRONG);
+    c.text(
+        r.left + pad,
+        y + (h - m.cy) / 2,
+        label,
+        fg,
+        t.font_mini,
+        W_STRONG,
+    );
     app.push(kind, r, enabled, true);
 }
 
@@ -97,7 +128,14 @@ fn dl_miss_pill(c: &Canvas, t: &Theme, x_right: i32, y: i32, label: &str) {
     let w = m.cx + pad * 2;
     let r = rc(x_right - w, y, w, h);
     c.round_rect(&r, t.bg, t.line, pxv(t, 6));
-    c.text(r.left + pad, y + (h - m.cy) / 2, label, t.ink3, t.font_mini, W_STRONG);
+    c.text(
+        r.left + pad,
+        y + (h - m.cy) / 2,
+        label,
+        t.ink3,
+        t.font_mini,
+        W_STRONG,
+    );
 }
 
 /// 百分比文案：小于 10% 保留一位小数（大文件 1% 要几十秒，整数会像卡住）。
@@ -195,7 +233,11 @@ fn path_split(path: &str) -> (String, Vec<String>) {
         };
         return (prefix, segs);
     }
-    let segs = p.split('\\').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+    let segs = p
+        .split('\\')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
     (String::new(), segs)
 }
 
@@ -245,10 +287,21 @@ pub(super) fn fit_path_px(c: &Canvas, path: &str, size: i32, weight: i32, max_w:
 fn dt_pill(c: &Canvas, t: &Theme, r: &RECT, label: &str, good: bool, h: i32) -> i32 {
     let pw = c.measure(label, t.font_mini, W_STRONG).cx + pxv(t, 16);
     let pr = rc(r.right - pw, r.top + (h - pxv(t, 20)) / 2, pw, pxv(t, 20));
-    let (bg, fg) = if good { (t.ok_soft, t.ok) } else { (t.bg, t.ink3) };
+    let (bg, fg) = if good {
+        (t.ok_soft, t.ok)
+    } else {
+        (t.bg, t.ink3)
+    };
     c.round_rect(&pr, bg, bg, pxv(t, 5));
     let cy = c.measure(label, t.font_mini, W_STRONG).cy;
-    c.text(pr.left + pxv(t, 8), pr.top + (pxv(t, 20) - cy) / 2, label, fg, t.font_mini, W_STRONG);
+    c.text(
+        pr.left + pxv(t, 8),
+        pr.top + (pxv(t, 20) - cy) / 2,
+        label,
+        fg,
+        t.font_mini,
+        W_STRONG,
+    );
     h
 }
 
@@ -262,9 +315,24 @@ fn dt_row(c: &Canvas, t: &Theme, r: &RECT, k: &str, v: &str, h: i32) -> i32 {
     if vw <= vmax {
         c.text_right(r.right, ty, v, t.ink, t.font_mini, W_STRONG, false);
     } else {
-        c.text_ellipsis(&rc(r.right - vmax, ty, vmax, km.cy), v, t.ink, t.font_mini, W_STRONG, false);
+        c.text_ellipsis(
+            &rc(r.right - vmax, ty, vmax, km.cy),
+            v,
+            t.ink,
+            t.font_mini,
+            W_STRONG,
+            false,
+        );
     }
-    c.fill(&RECT { left: r.left, top: r.top + h, right: r.right, bottom: r.top + h + 1 }, t.line);
+    c.fill(
+        &RECT {
+            left: r.left,
+            top: r.top + h,
+            right: r.right,
+            bottom: r.top + h + 1,
+        },
+        t.line,
+    );
     h
 }
 
@@ -277,20 +345,49 @@ pub(super) fn dl_glyph(c: &Canvas, t: &Theme, kind: u8, cx: i32, cy: i32, color:
         0 => {
             c.line(cx, cy - px(6.0), cx, cy + px(4.0), color, w);
             c.polyline(
-                &[(cx - px(4.0), cy + px(1.0)), (cx, cy + px(5.0)), (cx + px(4.0), cy + px(1.0))],
+                &[
+                    (cx - px(4.0), cy + px(1.0)),
+                    (cx, cy + px(5.0)),
+                    (cx + px(4.0), cy + px(1.0)),
+                ],
                 color,
                 w,
             );
-            c.line(cx - px(6.0), cy + px(8.0), cx + px(6.0), cy + px(8.0), color, w);
+            c.line(
+                cx - px(6.0),
+                cy + px(8.0),
+                cx + px(6.0),
+                cy + px(8.0),
+                color,
+                w,
+            );
         }
         1 => {
             let pw = (t.px(3)).max(2);
-            c.line(cx - px(3.0), cy - px(5.0), cx - px(3.0), cy + px(5.0), color, pw);
-            c.line(cx + px(3.0), cy - px(5.0), cx + px(3.0), cy + px(5.0), color, pw);
+            c.line(
+                cx - px(3.0),
+                cy - px(5.0),
+                cx - px(3.0),
+                cy + px(5.0),
+                color,
+                pw,
+            );
+            c.line(
+                cx + px(3.0),
+                cy - px(5.0),
+                cx + px(3.0),
+                cy + px(5.0),
+                color,
+                pw,
+            );
         }
         2 => {
             c.polyline(
-                &[(cx - px(5.0), cy), (cx - px(1.0), cy + px(4.0)), (cx + px(5.0), cy - px(4.0))],
+                &[
+                    (cx - px(5.0), cy),
+                    (cx - px(1.0), cy + px(4.0)),
+                    (cx + px(5.0), cy - px(4.0)),
+                ],
                 color,
                 w + 1,
             );
@@ -306,7 +403,6 @@ pub(super) fn dl_glyph(c: &Canvas, t: &Theme, kind: u8, cx: i32, cy: i32, color:
         }
     }
 }
-
 
 /// 队列弹层：挂在「队列」按钮正下方（右边缘对齐），最多显示 3 条。
 unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom: i32) {
@@ -360,7 +456,12 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
     if empty {
         let cy = y + row_h / 2;
         c.text_ellipsis(
-            &rc(pad + pxv(t, 4), cy - sm.cy / 2, w - pad * 2 - pxv(t, 4), sm.cy),
+            &rc(
+                pad + pxv(t, 4),
+                cy - sm.cy / 2,
+                w - pad * 2 - pxv(t, 4),
+                sm.cy,
+            ),
             "暂无下载任务 · 在版本列表点「下载」",
             t.ink3,
             t.font_mini,
@@ -426,7 +527,12 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
         let name_max = (w - pad - ops_w - status_w - pxv(t, 14) - name_x).max(pxv(t, 60));
 
         // 行悬停底色（Edge 有）：整行先登记一个不触发动作的区域，按钮后登记优先命中
-        let row_rc = rc(pad - pxv(t, 6), y + pxv(t, 2), w - pad * 2 + pxv(t, 12), row_h - pxv(t, 4));
+        let row_rc = rc(
+            pad - pxv(t, 6),
+            y + pxv(t, 2),
+            w - pad * 2 + pxv(t, 12),
+            row_h - pxv(t, 4),
+        );
         let row_id = app.elems.len();
         let row_hover = app.hover == Some(row_id);
         app.push(ElemKind::Blank, row_rc, true, true);
@@ -467,7 +573,8 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
             format!("{} · 正在校验 SHA-256…", v.size)
         } else {
             let (spd, eta) = live_now
-                .as_ref().map(|(_, s, e)| (*s, e.clone()))
+                .as_ref()
+                .map(|(_, s, e)| (*s, e.clone()))
                 .unwrap_or((0, None));
             let spd = if spd > 0 {
                 format!("{}/s · ", file_size_text(spd))
@@ -479,10 +586,21 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
         };
 
         // 文件名（已完成的行：点文件名 = 打开镜像，悬停显示下划线）
-        let name_w = c.measure(v.file, t.font_mini, W_STRONG).cx.min(name_max).max(pxv(t, 20));
+        let name_w = c
+            .measure(v.file, t.font_mini, W_STRONG)
+            .cx
+            .min(name_max)
+            .max(pxv(t, 20));
         let name_id = app.elems.len();
         let name_hover = app.hover == Some(name_id);
-        c.text_ellipsis(&rc(name_x, name_y, name_max, nm.cy), v.file, t.ink, t.font_mini, W_STRONG, false);
+        c.text_ellipsis(
+            &rc(name_x, name_y, name_max, nm.cy),
+            v.file,
+            t.ink,
+            t.font_mini,
+            W_STRONG,
+            false,
+        );
         if done && !missing {
             if name_hover {
                 c.line(
@@ -494,13 +612,30 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
                     t.px(1).max(1),
                 );
             }
-            app.push(ElemKind::Act(Action::DlOpenFile(task.sys, task.pick)), rc(name_x, name_y, name_w, nm.cy), true, true);
+            app.push(
+                ElemKind::Act(Action::DlOpenFile(task.sys, task.pick)),
+                rc(name_x, name_y, name_w, nm.cy),
+                true,
+                true,
+            );
         }
-        c.text_ellipsis(&rc(name_x, sub_y, name_max, sm.cy), &sub, t.ink3, t.font_mini, W_BODY, false);
+        c.text_ellipsis(
+            &rc(name_x, sub_y, name_max, sm.cy),
+            &sub,
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+            false,
+        );
 
         // 行内细进度条（浏览器式）
         let bar_h = pxv(t, 4);
-        let bar = rc(name_x, y + row_h - pxv(t, 9), (w - pad - name_x).max(pxv(t, 40)), bar_h);
+        let bar = rc(
+            name_x,
+            y + row_h - pxv(t, 9),
+            (w - pad - name_x).max(pxv(t, 40)),
+            bar_h,
+        );
         c.round_rect(&bar, t.line, t.line, bar_h / 2);
         let (frac, bar_col) = if missing {
             (0.0f32, t.ink3)
@@ -518,30 +653,75 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
         if frac > 0.0 {
             let fw = ((bar.right - bar.left) as f32 * frac) as i32;
             if fw > pxv(t, 6) {
-                c.round_rect(&rc(bar.left, bar.top, fw, bar_h), bar_col, bar_col, bar_h / 2);
+                c.round_rect(
+                    &rc(bar.left, bar.top, fw, bar_h),
+                    bar_col,
+                    bar_col,
+                    bar_h / 2,
+                );
             }
         }
 
         if missing {
             let status = "文件已删除";
             let stm = c.measure(status, t.font_mini, W_STRONG);
-            c.text_right(st_r, cy - stm.cy / 2, status, t.ink3, t.font_mini, W_STRONG, false);
+            c.text_right(
+                st_r,
+                cy - stm.cy / 2,
+                status,
+                t.ink3,
+                t.font_mini,
+                W_STRONG,
+                false,
+            );
         } else if done {
             let status = "已完成";
             let stm = c.measure(status, t.font_mini, W_STRONG);
-            c.text_right(st_r, cy - stm.cy / 2, status, t.ok, t.font_mini, W_STRONG, false);
+            c.text_right(
+                st_r,
+                cy - stm.cy / 2,
+                status,
+                t.ok,
+                t.font_mini,
+                W_STRONG,
+                false,
+            );
         } else if failed {
             let status = "下载失败";
             let stm = c.measure(status, t.font_mini, W_STRONG);
-            c.text_right(st_r, cy - stm.cy / 2, status, t.danger, t.font_mini, W_STRONG, false);
+            c.text_right(
+                st_r,
+                cy - stm.cy / 2,
+                status,
+                t.danger,
+                t.font_mini,
+                W_STRONG,
+                false,
+            );
         } else if running {
             let status = format!("下载中 {}", pct_text(pct));
             let stm = c.measure(&status, t.font_mini, W_STRONG);
-            c.text_right(st_r, cy - stm.cy / 2, &status, t.accent, t.font_mini, W_STRONG, false);
+            c.text_right(
+                st_r,
+                cy - stm.cy / 2,
+                &status,
+                t.accent,
+                t.font_mini,
+                W_STRONG,
+                false,
+            );
         } else {
             let status = format!("已暂停 {}", pct_text(task.pct));
             let stm = c.measure(&status, t.font_mini, W_STRONG);
-            c.text_right(st_r, cy - stm.cy / 2, &status, t.warn, t.font_mini, W_STRONG, false);
+            c.text_right(
+                st_r,
+                cy - stm.cy / 2,
+                &status,
+                t.warn,
+                t.font_mini,
+                W_STRONG,
+                false,
+            );
         }
 
         // 按钮（右→左）：完成 = 进入安装 / 文件夹 / 取消；其余 = 文件夹 / 暂停|继续|重试 / 取消
@@ -549,20 +729,93 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
         let right_x = w - pad;
         let gap = pxv(t, 6);
         if done && !missing {
-            let pe = mock::DL_SYSTEMS.get(task.sys).map(|s| s.pe).unwrap_or(false);
-            q_btn(app, c, t, right_x, cy, "取消", Action::DlQueueRemove(i), true, false);
-            q_btn(app, c, t, right_x - bw - gap, cy, "文件夹", Action::DlOpenDir(task.sys, task.pick), false, false);
+            let pe = mock::DL_SYSTEMS
+                .get(task.sys)
+                .map(|s| s.pe)
+                .unwrap_or(false);
+            q_btn(
+                app,
+                c,
+                t,
+                right_x,
+                cy,
+                "取消",
+                Action::DlQueueRemove(i),
+                true,
+                false,
+            );
+            q_btn(
+                app,
+                c,
+                t,
+                right_x - bw - gap,
+                cy,
+                "文件夹",
+                Action::DlOpenDir(task.sys, task.pick),
+                false,
+                false,
+            );
             let act_x = right_x - bw - gap - b_dir - gap;
             if pe {
-                q_btn(app, c, t, act_x, cy, "PE 写入", Action::DlPeWrite(task.sys, task.pick), false, true);
+                q_btn(
+                    app,
+                    c,
+                    t,
+                    act_x,
+                    cy,
+                    "PE 写入",
+                    Action::DlPeWrite(task.sys, task.pick),
+                    false,
+                    true,
+                );
             } else {
-                q_btn(app, c, t, act_x, cy, "进入安装", Action::DlInstallAt(task.sys, task.pick), false, true);
+                q_btn(
+                    app,
+                    c,
+                    t,
+                    act_x,
+                    cy,
+                    "进入安装",
+                    Action::DlInstallAt(task.sys, task.pick),
+                    false,
+                    true,
+                );
             }
         } else if missing {
-            q_btn(app, c, t, right_x, cy, "取消", Action::DlQueueRemove(i), true, false);
-            q_btn(app, c, t, right_x - bw - gap, cy, "重新下载", Action::DlQueueResume(i), false, false);
+            q_btn(
+                app,
+                c,
+                t,
+                right_x,
+                cy,
+                "取消",
+                Action::DlQueueRemove(i),
+                true,
+                false,
+            );
+            q_btn(
+                app,
+                c,
+                t,
+                right_x - bw - gap,
+                cy,
+                "重新下载",
+                Action::DlQueueResume(i),
+                false,
+                false,
+            );
         } else {
-            q_btn(app, c, t, right_x, cy, "取消", Action::DlQueueRemove(i), true, false);
+            q_btn(
+                app,
+                c,
+                t,
+                right_x,
+                cy,
+                "取消",
+                Action::DlQueueRemove(i),
+                true,
+                false,
+            );
             let (lbl, act) = if failed {
                 ("重试", Action::DlQueueResume(i))
             } else if paused {
@@ -594,14 +847,27 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
         let track = rc(bar_x, top, pxv(t, 3), bot - top);
         c.round_rect(&track, t.line, t.line, pxv(t, 2));
         let frac = QUEUE_VISIBLE as f32 / total_n as f32;
-        let th = (((bot - top) as f32 * frac) as i32).max(pxv(t, 16)).min(bot - top);
-        let ty = top + (((bot - top - th) as f32) * (start as f32 / max_scroll.max(1) as f32)) as i32;
+        let th = (((bot - top) as f32 * frac) as i32)
+            .max(pxv(t, 16))
+            .min(bot - top);
+        let ty =
+            top + (((bot - top - th) as f32) * (start as f32 / max_scroll.max(1) as f32)) as i32;
         let thumb = rc(bar_x, ty, pxv(t, 3), th);
         c.round_rect(&thumb, t.sbar, t.sbar, pxv(t, 2));
         let (ox, oy) = (app.origin_x, app.origin_y);
         app.sbar_queue = Some(SbarGeom {
-            track: rc(track.left + ox, track.top + oy, track.right - track.left, track.bottom - track.top),
-            thumb: rc(thumb.left + ox, thumb.top + oy, thumb.right - thumb.left, thumb.bottom - thumb.top),
+            track: rc(
+                track.left + ox,
+                track.top + oy,
+                track.right - track.left,
+                track.bottom - track.top,
+            ),
+            thumb: rc(
+                thumb.left + ox,
+                thumb.top + oy,
+                thumb.right - thumb.left,
+                thumb.bottom - thumb.top,
+            ),
             max: max_scroll as i32,
         });
     } else {
@@ -611,16 +877,36 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
     // 底部：只有「已完成 / 失败」记录时才出现一条紧凑的「清空记录」
     if foot_h > 0 {
         let fy = y0 + h - foot_h;
-        c.fill(&RECT { left: pxv(t, 10), top: fy, right: w - pxv(t, 10), bottom: fy + 1 }, t.line);
+        c.fill(
+            &RECT {
+                left: pxv(t, 10),
+                top: fy,
+                right: w - pxv(t, 10),
+                bottom: fy + 1,
+            },
+            t.line,
+        );
         let cm = c.measure("清空记录", t.font_mini, W_STRONG);
         let cx = w - pad - cm.cx;
         let cy2 = fy + foot_h / 2;
-        let r = rc(cx - pxv(t, 6), cy2 - pxv(t, 12), cm.cx + pxv(t, 12), pxv(t, 24));
+        let r = rc(
+            cx - pxv(t, 6),
+            cy2 - pxv(t, 12),
+            cm.cx + pxv(t, 12),
+            pxv(t, 24),
+        );
         let hovered = app.hover == Some(app.elems.len());
         if hovered {
             c.round_rect(&r, t.bg, t.bg, pxv(t, 5));
         }
-        c.text(cx, cy2 - cm.cy / 2, "清空记录", t.accent, t.font_mini, W_STRONG);
+        c.text(
+            cx,
+            cy2 - cm.cy / 2,
+            "清空记录",
+            t.accent,
+            t.font_mini,
+            W_STRONG,
+        );
         app.push(ElemKind::Act(Action::DlQueueClear), r, true, true);
     }
 
@@ -629,7 +915,11 @@ unsafe fn dl_queue_panel(app: &mut AppState, c: &Canvas, t: &Theme, limit_bottom
     let shifted = |r: RECT| rc(r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top);
     app.queue_rect = shifted(app.queue_rect);
     if let Some(g) = app.sbar_queue {
-        app.sbar_queue = Some(SbarGeom { track: shifted(g.track), thumb: shifted(g.thumb), max: g.max });
+        app.sbar_queue = Some(SbarGeom {
+            track: shifted(g.track),
+            thumb: shifted(g.thumb),
+            max: g.max,
+        });
     }
     for e in app.elems.iter_mut().skip(elem_start) {
         e.rc = shifted(e.rc);
@@ -699,7 +989,14 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             (t.card, t.line, if s.life == 2 { t.ink3 } else { t.ink2 })
         };
         c.round_rect(&r, bg, border, pxv(t, 8));
-        c.text(tx + pxv(t, 14), cols_top + (tab_h - m.cy) / 2, s.name, fg, t.font_body, W_STRONG);
+        c.text(
+            tx + pxv(t, 14),
+            cols_top + (tab_h - m.cy) / 2,
+            s.name,
+            fg,
+            t.font_body,
+            W_STRONG,
+        );
         app.push(ElemKind::DlSys(i), r, true, true);
         tx += tw + pxv(t, 8);
     }
@@ -727,7 +1024,14 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             (t.bg, t.line_strong, t.ink3)
         };
         c.round_rect(&r, bg, bd, pxv(t, 8));
-        c.text(r.left + pxv(t, 14), r.top + (tab_h - cm.cy) / 2, &chip_label, fg, t.font_body, W_STRONG);
+        c.text(
+            r.left + pxv(t, 14),
+            r.top + (tab_h - cm.cy) / 2,
+            &chip_label,
+            fg,
+            t.font_body,
+            W_STRONG,
+        );
         let cx = r.right - pxv(t, 13);
         let cy = r.top + tab_h / 2;
         // polyline 不会自动闭合；原来三点的三角形少画了一条边，像个右箭头。
@@ -772,9 +1076,26 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         let m1 = format!("{} 已停止公开下载。", sys.name);
         let m2 = "本地已有镜像可直接在「系统安装」里使用。";
         let cy = c.measure(&m1, t.font_body, W_STRONG).cy;
-        c.text_center(&rc(mid.left, body + pxv(t, 26), mid.right - mid.left, cy), &m1, t.ink2, t.font_body, W_STRONG);
+        c.text_center(
+            &rc(mid.left, body + pxv(t, 26), mid.right - mid.left, cy),
+            &m1,
+            t.ink2,
+            t.font_body,
+            W_STRONG,
+        );
         let cy2 = c.measure(m2, t.font_mini, W_BODY).cy;
-        c.text_center(&rc(mid.left, body + pxv(t, 26) + cy + pxv(t, 6), mid.right - mid.left, cy2), m2, t.ink3, t.font_mini, W_BODY);
+        c.text_center(
+            &rc(
+                mid.left,
+                body + pxv(t, 26) + cy + pxv(t, 6),
+                mid.right - mid.left,
+                cy2,
+            ),
+            m2,
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+        );
     } else {
         let act_w = pxv(t, 70);
         // 列宽自适应：窄窗口只留「版本 / 日期 / 大小 / 操作」
@@ -784,7 +1105,12 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             if ry + row_h > mid.bottom - pxv(t, 6) {
                 break;
             }
-            let row = rc(mid.left + pxv(t, 6), ry, mid_w - pxv(t, 12), row_h - pxv(t, 4));
+            let row = rc(
+                mid.left + pxv(t, 6),
+                ry,
+                mid_w - pxv(t, 12),
+                row_h - pxv(t, 4),
+            );
             // 先登记整行（选中），再画行内按钮 → 按钮后登记，命中优先
             app.push(ElemKind::DlVer(i), row, true, true);
             let id = app.elems.len() - 1;
@@ -821,21 +1147,49 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 let lm = c.measure(v.life_text, t.font_mini, W_BODY);
                 let x0 = cur - lm.cx - pxv(t, 12);
                 life_dot(c, t, x0 + pxv(t, 3), ty + lm.cy / 2, v.life);
-                c.text(x0 + pxv(t, 12), ty, v.life_text, t.ink3, t.font_mini, W_BODY);
+                c.text(
+                    x0 + pxv(t, 12),
+                    ty,
+                    v.life_text,
+                    t.ink3,
+                    t.font_mini,
+                    W_BODY,
+                );
                 cur -= state_w + g;
             }
             let ver_w = (cur - pxv(t, 4)).max(pxv(t, 56));
             let vm = c.measure(v.v, t.font_body, W_STRONG);
-            c.text_ellipsis(&rc(li, row.top + pxv(t, 7), ver_w, vm.cy), v.v, t.ink, t.font_body, W_STRONG, false);
+            c.text_ellipsis(
+                &rc(li, row.top + pxv(t, 7), ver_w, vm.cy),
+                v.v,
+                t.ink,
+                t.font_body,
+                W_STRONG,
+                false,
+            );
             if v.rec && ver_w > vm.cx + pxv(t, 46) {
-                widgets::badge(c, t, li + vm.cx + pxv(t, 6), row.top + pxv(t, 8), "推荐", BadgeKind::Accent);
+                widgets::badge(
+                    c,
+                    t,
+                    li + vm.cx + pxv(t, 6),
+                    row.top + pxv(t, 8),
+                    "推荐",
+                    BadgeKind::Accent,
+                );
             }
             // 列表里只显示主版本号（26300），完整内部版本（26300.9457）放到右栏详情；
             // PE 这类没有内部版本的条目就不画这一行
             let major = build_major(v.build);
             if major != "—" {
                 let bm = c.measure_mono(major, t.font_mini, W_BODY);
-                c.text_ellipsis(&rc(li, row.top + pxv(t, 27), ver_w, bm.cy), major, t.ink3, t.font_mini, W_BODY, true);
+                c.text_ellipsis(
+                    &rc(li, row.top + pxv(t, 27), ver_w, bm.cy),
+                    major,
+                    t.ink3,
+                    t.font_mini,
+                    W_BODY,
+                    true,
+                );
             }
             // 操作列：标记只跟任务身份走
             let task = app.dl_queued(app.dl_sys, i).and_then(|q| {
@@ -849,7 +1203,14 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             if let Some((qi, paused_t, failed_t, done_t, pct_t)) = task {
                 let cy = row.top + (row_h - pxv(t, 4)) / 2;
                 if done_t {
-                    c.text(row.right - pxv(t, 10) - c.measure("已完成", t.font_mini, W_STRONG).cx, cy - pxv(t, 7), "已完成", t.ok, t.font_mini, W_STRONG);
+                    c.text(
+                        row.right - pxv(t, 10) - c.measure("已完成", t.font_mini, W_STRONG).cx,
+                        cy - pxv(t, 7),
+                        "已完成",
+                        t.ok,
+                        t.font_mini,
+                        W_STRONG,
+                    );
                 } else if failed_t {
                     // 下载失败：红字，点这块重试
                     let txt = "下载失败";
@@ -923,44 +1284,154 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
     let rows_n = if v.is_some() { 8 } else { 1 };
     let avail = (right.bottom - pxv(t, 14) - save_h - pxv(t, 10) - dr.top).max(0);
     let row_h = (avail / rows_n).clamp(pxv(t, 28), pxv(t, 40));
-if let Some(v) = v {
+    if let Some(v) = v {
         let mut dy = dr.top;
-        dy += dt_row(c, t, &rc(dr.left, dy, dr.right - dr.left, 0), "版本", &if sys.name == "PE" { v.v.to_string() } else { format!("{} · {}", sys.name, v.v) }, row_h);
-        dy += dt_row(c, t, &rc(dr.left, dy, dr.right - dr.left, 0), "内部版本", v.build, row_h);
-        dy += dt_row(c, t, &rc(dr.left, dy, dr.right - dr.left, 0), "发布日期", v.date, row_h);
+        dy += dt_row(
+            c,
+            t,
+            &rc(dr.left, dy, dr.right - dr.left, 0),
+            "版本",
+            &if sys.name == "PE" {
+                v.v.to_string()
+            } else {
+                format!("{} · {}", sys.name, v.v)
+            },
+            row_h,
+        );
+        dy += dt_row(
+            c,
+            t,
+            &rc(dr.left, dy, dr.right - dr.left, 0),
+            "内部版本",
+            v.build,
+            row_h,
+        );
+        dy += dt_row(
+            c,
+            t,
+            &rc(dr.left, dy, dr.right - dr.left, 0),
+            "发布日期",
+            v.date,
+            row_h,
+        );
         // 支持状态（带状态点，用 pill 表达）
         {
             let km = c.measure("支持状态", t.font_mini, W_BODY);
-            c.text(dr.left, dy + (row_h - km.cy) / 2, "支持状态", t.ink3, t.font_mini, W_BODY);
+            c.text(
+                dr.left,
+                dy + (row_h - km.cy) / 2,
+                "支持状态",
+                t.ink3,
+                t.font_mini,
+                W_BODY,
+            );
             let label = v.life_text;
             let pw = c.measure(label, t.font_mini, W_STRONG).cx + pxv(t, 22);
             let pr = rc(dr.right - pw, dy + (row_h - pxv(t, 20)) / 2, pw, pxv(t, 20));
-            let (bg, fg) = if v.life == 0 { (t.ok_soft, t.ok) } else { (t.warn_soft, t.warn) };
+            let (bg, fg) = if v.life == 0 {
+                (t.ok_soft, t.ok)
+            } else {
+                (t.warn_soft, t.warn)
+            };
             c.round_rect(&pr, bg, bg, pxv(t, 5));
             life_dot(c, t, pr.left + pxv(t, 8), pr.top + pxv(t, 10), v.life);
-            c.text(pr.left + pxv(t, 16), pr.top + (pxv(t, 20) - km.cy) / 2, label, fg, t.font_mini, W_STRONG);
-            c.fill(&RECT { left: dr.left, top: dy + row_h, right: dr.right, bottom: dy + row_h + 1 }, t.line);
+            c.text(
+                pr.left + pxv(t, 16),
+                pr.top + (pxv(t, 20) - km.cy) / 2,
+                label,
+                fg,
+                t.font_mini,
+                W_STRONG,
+            );
+            c.fill(
+                &RECT {
+                    left: dr.left,
+                    top: dy + row_h,
+                    right: dr.right,
+                    bottom: dy + row_h + 1,
+                },
+                t.line,
+            );
             dy += row_h;
         }
-        dy += dt_row(c, t, &rc(dr.left, dy, dr.right - dr.left, 0), "语言 / 架构", "简体中文 · x64", row_h);
-        dy += dt_row(c, t, &rc(dr.left, dy, dr.right - dr.left, 0), "文件大小", v.size, row_h);
-        dy += dt_row(c, t, &rc(dr.left, dy, dr.right - dr.left, 0), "格式", &file_ext(v.file), row_h);
+        dy += dt_row(
+            c,
+            t,
+            &rc(dr.left, dy, dr.right - dr.left, 0),
+            "语言 / 架构",
+            "简体中文 · x64",
+            row_h,
+        );
+        dy += dt_row(
+            c,
+            t,
+            &rc(dr.left, dy, dr.right - dr.left, 0),
+            "文件大小",
+            v.size,
+            row_h,
+        );
+        dy += dt_row(
+            c,
+            t,
+            &rc(dr.left, dy, dr.right - dr.left, 0),
+            "格式",
+            &file_ext(v.file),
+            row_h,
+        );
         // 校验：pill
         {
             let r = rc(dr.left, dy, dr.right - dr.left, 0);
             let km = c.measure("校验", t.font_mini, W_BODY);
-            c.text(r.left, r.top + (row_h - km.cy) / 2, "校验", t.ink3, t.font_mini, W_BODY);
-            dy += dt_pill(c, t, &r, if v.sha256.is_empty() { "暂无" } else { "SHA-256 可用" }, !v.sha256.is_empty(), row_h);
-            c.fill(&RECT { left: dr.left, top: dy, right: dr.right, bottom: dy + 1 }, t.line);
+            c.text(
+                r.left,
+                r.top + (row_h - km.cy) / 2,
+                "校验",
+                t.ink3,
+                t.font_mini,
+                W_BODY,
+            );
+            dy += dt_pill(
+                c,
+                t,
+                &r,
+                if v.sha256.is_empty() {
+                    "暂无"
+                } else {
+                    "SHA-256 可用"
+                },
+                !v.sha256.is_empty(),
+                row_h,
+            );
+            c.fill(
+                &RECT {
+                    left: dr.left,
+                    top: dy,
+                    right: dr.right,
+                    bottom: dy + 1,
+                },
+                t.line,
+            );
         }
     } else {
-        dt_row(c, t, &rc(dr.left, dr.top, dr.right - dr.left, 0), "状态", "无公开版本", row_h);
+        dt_row(
+            c,
+            t,
+            &rc(dr.left, dr.top, dr.right - dr.left, 0),
+            "状态",
+            "无公开版本",
+            row_h,
+        );
     }
 
     // 保存位置：贴面板底。单行字段（路径 + 「更改」），整块可点
     let field_h = pxv(t, 34);
     let change_w = c.measure("更改", t.font_mini, W_STRONG).cx + pxv(t, 16);
-    let save_path = fit_path(c, t, &app.dl_save_dir, right_w - pad * 2 - pxv(t, 18) - change_w);
+    let save_path = fit_path(
+        c,
+        t,
+        &app.dl_save_dir,
+        right_w - pad * 2 - pxv(t, 18) - change_w,
+    );
     let block_h = pxv(t, 16) + pxv(t, 6) + field_h;
     let sx = right.left + pad;
     let sw = right_w - pad * 2;
@@ -977,7 +1448,12 @@ if let Some(v) = v {
     );
     let pc = c.measure_mono("汉", t.font_mini, W_BODY).cy;
     c.text_ellipsis(
-        &rc(field.left + pxv(t, 9), field.top + (field_h - pc) / 2, sw - pxv(t, 18) - change_w, pc),
+        &rc(
+            field.left + pxv(t, 9),
+            field.top + (field_h - pc) / 2,
+            sw - pxv(t, 18) - change_w,
+            pc,
+        ),
         &save_path,
         if hovered { t.accent } else { t.ink2 },
         t.font_mini,
@@ -1001,4 +1477,3 @@ if let Some(v) = v {
     }
     view_h
 }
-

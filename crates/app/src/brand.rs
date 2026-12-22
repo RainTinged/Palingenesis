@@ -14,7 +14,12 @@ const MARK_PNG: &[u8] = include_bytes!("../assets/brand-mark.png");
 pub fn mark(c: &Canvas, x: i32, y: i32, size: i32, color: u32) {
     c.icon_png(
         MARK_PNG,
-        &RECT { left: x, top: y, right: x + size, bottom: y + size },
+        &RECT {
+            left: x,
+            top: y,
+            right: x + size,
+            bottom: y + size,
+        },
         color,
     );
 }

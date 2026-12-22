@@ -241,9 +241,7 @@ impl AppState {
                 .as_ref()
                 .and_then(|s| s.lock().ok().map(|g| g.guid.clone()))
                 .filter(|g| !g.is_empty())
-                .or_else(|| {
-                    palingenesis_core::deploy::find_task().map(|(_, _, t)| t.bcd_guid)
-                })
+                .or_else(|| palingenesis_core::deploy::find_task().map(|(_, _, t)| t.bcd_guid))
                 .filter(|g| !g.is_empty())
                 .unwrap_or_else(|| "{guid}".to_string());
             let vol = if target_vol.is_empty() {
@@ -339,7 +337,9 @@ impl AppState {
     /// PE 部署（`--pe-task`）：起后台线程跑真实部署，界面按 `pe_prog` 显示。
     /// 真实 PE 部署 worker 是否仍在运行（--pe-task 与 WinPE 全新安装直接部署共用）。
     pub fn pe_deploy_running(&self) -> bool {
-        self.pe_task_worker.as_ref().is_some_and(|h| !h.is_finished())
+        self.pe_task_worker
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
     }
 
     /// 桌面端第 5 步：正在准备 PE，或已准备就绪等待重启。
@@ -496,10 +496,7 @@ impl AppState {
             None => "wim".to_string(),
         };
         let prefix = format!("{}:", store_c.to_ascii_lowercase());
-        let is_swm = matches!(
-            img.kind,
-            Some(palingenesis_core::images::SourceKind::Swm)
-        );
+        let is_swm = matches!(img.kind, Some(palingenesis_core::images::SourceKind::Swm));
         // SWM：任务和复制都以全部卷为单位，不能只处理首卷。
         let source_paths: Vec<String> = if is_swm {
             let mut v = if img.parts.is_empty() {
@@ -706,7 +703,11 @@ impl AppState {
             return;
         }
         // 后台线程还在跑时不能只清 UI：先发取消令牌，等 tick(10) 确认 worker 已结束后再做 BCD/负载清理。
-        if self.pe_setup_worker.as_ref().is_some_and(|h| !h.is_finished()) {
+        if self
+            .pe_setup_worker
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
+        {
             if let Some(c) = &self.pe_setup_cancel {
                 c.store(true, std::sync::atomic::Ordering::SeqCst);
             }
@@ -734,31 +735,35 @@ impl AppState {
             return;
         }
         let arc = self.pe_setup.clone();
-        let (guid, rd, store, boot_store, mut logs) = match arc.as_ref().and_then(|a| a.lock().ok().map(|g| g.clone())) {
-            Some(g) => (
-                g.guid.clone(),
-                g.rd_guid.clone(),
-                g.storage.chars().next(),
-                g.boot_storage.chars().next(),
-                g.log.clone(),
-            ),
-            None => {
-                let t = palingenesis_core::deploy::find_task().map(|(_, _, t)| t);
-                let store = t
-                    .as_ref()
-                    .and_then(|t| t.storage_vol.chars().next())
-                    .filter(|c| *c != '—');
-                let boot_store = t
-                    .as_ref()
-                    .and_then(|t| t.boot_vol.chars().next())
-                    .filter(|c| c.is_ascii_alphabetic());
-                let guid = t
-                    .as_ref()
-                    .map(|t| t.bcd_guid.clone())
-                    .unwrap_or_default();
-                (guid, String::new(), store, boot_store, self.pe_logs_keep.clone())
-            }
-        };
+        let (guid, rd, store, boot_store, mut logs) =
+            match arc.as_ref().and_then(|a| a.lock().ok().map(|g| g.clone())) {
+                Some(g) => (
+                    g.guid.clone(),
+                    g.rd_guid.clone(),
+                    g.storage.chars().next(),
+                    g.boot_storage.chars().next(),
+                    g.log.clone(),
+                ),
+                None => {
+                    let t = palingenesis_core::deploy::find_task().map(|(_, _, t)| t);
+                    let store = t
+                        .as_ref()
+                        .and_then(|t| t.storage_vol.chars().next())
+                        .filter(|c| *c != '—');
+                    let boot_store = t
+                        .as_ref()
+                        .and_then(|t| t.boot_vol.chars().next())
+                        .filter(|c| c.is_ascii_alphabetic());
+                    let guid = t.as_ref().map(|t| t.bcd_guid.clone()).unwrap_or_default();
+                    (
+                        guid,
+                        String::new(),
+                        store,
+                        boot_store,
+                        self.pe_logs_keep.clone(),
+                    )
+                }
+            };
         if logs.is_empty() {
             logs = self.pe_logs_keep.clone();
         }
@@ -816,5 +821,4 @@ impl AppState {
         self.pe_revoked = true;
         self.pe_restarting = false;
     }
-
 }

@@ -55,13 +55,7 @@ pub fn from_snapshot(s: &Snapshot, ctx: Ctx) -> Vec<Part> {
             if !is_target(p) {
                 continue;
             }
-            let mut part = make(
-                d.index,
-                PartStyle::Gpt == d.style,
-                has_esp,
-                d.dynamic,
-                p,
-            );
+            let mut part = make(d.index, PartStyle::Gpt == d.style, has_esp, d.dynamic, p);
             if probe_old && !part.current && has_windows(part.letter) {
                 part.old_system = true;
                 part.status = "原系统".to_string();
@@ -194,7 +188,9 @@ pub fn first_unlocked(
     ctx: Ctx,
     firm: Option<crate::hw::FirmKind>,
 ) -> Option<usize> {
-    parts.iter().position(|p| row_lock(p, os, ctx, firm).is_none())
+    parts
+        .iter()
+        .position(|p| row_lock(p, os, ctx, firm).is_none())
 }
 
 /// 部署前检查（真实分区字段）。
@@ -206,7 +202,10 @@ pub fn preflight(ctx: Ctx, p: &Part, img_drive: &str, img_same_disk: bool) -> Ve
         title: "镜像安全",
         ok: !on_target,
         note: if on_target {
-            format!("镜像就在要格式化的 {} 上，格式化后会读不到，需先移到其他分区或 U 盘", p.vol)
+            format!(
+                "镜像就在要格式化的 {} 上，格式化后会读不到，需先移到其他分区或 U 盘",
+                p.vol
+            )
         } else if img_same_disk {
             format!("{img_drive} 上的镜像与目标在同一磁盘，但属于其他分区，不会被格式化")
         } else {
@@ -245,7 +244,8 @@ pub fn move_candidates(parts: &[Part], target: usize) -> Vec<(usize, String)> {
             )
         })
         .collect()
-}#[cfg(test)]
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::hw::FirmKind;
@@ -294,7 +294,10 @@ mod tests {
             Some("该磁盘没有 EFI 分区，无法写入引导")
         );
         let b = p(true, true, false, true);
-        assert_eq!(row_lock(&b, OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)), None);
+        assert_eq!(
+            row_lock(&b, OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)),
+            None
+        );
     }
 
     #[test]
@@ -303,7 +306,10 @@ mod tests {
         assert!(row_lock(&gpt, OsVer::Win11, Ctx::Desktop, Some(FirmKind::Bios)).is_some());
         let mbr = p(false, false, false, true);
         assert!(row_lock(&mbr, OsVer::Win7, Ctx::Desktop, Some(FirmKind::Uefi)).is_some());
-        assert_eq!(row_lock(&mbr, OsVer::Win7, Ctx::Desktop, Some(FirmKind::Bios)), None);
+        assert_eq!(
+            row_lock(&mbr, OsVer::Win7, Ctx::Desktop, Some(FirmKind::Bios)),
+            None
+        );
     }
 
     #[test]
@@ -326,7 +332,10 @@ mod tests {
         mbr.primary = true;
         // Win7 桌面上没有 GetFirmwareType，固件类型可能读不到；不因未知而误锁。
         assert_eq!(row_lock(&mbr, OsVer::Win7, Ctx::Desktop, None), None);
-        assert_eq!(row_lock(&mbr, OsVer::Win7, Ctx::Desktop, Some(FirmKind::Bios)), None);
+        assert_eq!(
+            row_lock(&mbr, OsVer::Win7, Ctx::Desktop, Some(FirmKind::Bios)),
+            None
+        );
         assert_eq!(
             row_lock(&mbr, OsVer::Win7, Ctx::Desktop, Some(FirmKind::Uefi)),
             Some("Win7 在 UEFI 固件下需要 Legacy/CSM")

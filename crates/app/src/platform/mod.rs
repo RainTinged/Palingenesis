@@ -2,12 +2,12 @@
 
 use super::*;
 
-mod launch;
 mod actions;
-mod window;
+mod launch;
 pub(crate) mod update;
-pub(crate) use launch::*;
+mod window;
 pub(crate) use actions::*;
+pub(crate) use launch::*;
 pub(crate) use window::*;
 
 /// 界面缩放百分比。默认 100%：窗口大小必须跟系统 DPI 走，
@@ -33,7 +33,10 @@ pub(super) unsafe fn ui_dpi(hwnd: HWND) -> u32 {
 }
 
 pub(super) unsafe fn system_dpi() -> u32 {
-    if let Some(f) = GetProcAddress(GetModuleHandleW(w!("user32.dll")).unwrap(), s!("GetDpiForSystem")) {
+    if let Some(f) = GetProcAddress(
+        GetModuleHandleW(w!("user32.dll")).unwrap(),
+        s!("GetDpiForSystem"),
+    ) {
         let f: unsafe extern "system" fn() -> u32 = std::mem::transmute(f);
         let d = f();
         if d != 0 {
@@ -47,7 +50,10 @@ pub(super) unsafe fn system_dpi() -> u32 {
 }
 
 pub(super) unsafe fn window_dpi(hwnd: HWND) -> u32 {
-    if let Some(f) = GetProcAddress(GetModuleHandleW(w!("user32.dll")).unwrap(), s!("GetDpiForWindow")) {
+    if let Some(f) = GetProcAddress(
+        GetModuleHandleW(w!("user32.dll")).unwrap(),
+        s!("GetDpiForWindow"),
+    ) {
         let f: unsafe extern "system" fn(HWND) -> u32 = std::mem::transmute(f);
         let d = f(hwnd);
         if d != 0 {
@@ -59,7 +65,11 @@ pub(super) unsafe fn window_dpi(hwnd: HWND) -> u32 {
 
 pub(super) unsafe fn app_of(hwnd: HWND) -> Option<&'static mut AppState> {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if ptr == 0 { None } else { Some(&mut *(ptr as *mut AppState)) }
+    if ptr == 0 {
+        None
+    } else {
+        Some(&mut *(ptr as *mut AppState))
+    }
 }
 
 pub(super) unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
@@ -72,41 +82,94 @@ pub(super) unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
 pub(super) unsafe fn sync_timers(hwnd: HWND, app: &AppState) {
     let wants = [
         // 下载定时器与所在页无关：离开安装页任务后台继续（HANDOFF §2）。
-        (2, app.dl_queue.iter().any(|t| t.live.is_some()) || app.dl_retiring_busy(), 240),
+        (
+            2,
+            app.dl_queue.iter().any(|t| t.live.is_some()) || app.dl_retiring_busy(),
+            240,
+        ),
         (3, app.bk_job.is_some(), 280),
         (4, false, 280),
         (5, app.img_move.is_some(), 260),
         // 开始页：PE 下载 / 写入的演示进度
-        (6, app.st_dl.as_ref().map(|p| !p.done).unwrap_or(false)
-            || app.st_wr.as_ref().map(|p| !p.done).unwrap_or(false)
-            || app.st_r_ctl.is_some(), 120),
+        (
+            6,
+            app.st_dl.as_ref().map(|p| !p.done).unwrap_or(false)
+                || app.st_wr.as_ref().map(|p| !p.done).unwrap_or(false)
+                || app.st_r_ctl.is_some(),
+            120,
+        ),
         // 开始页切屏动画（16ms）
         (7, app.slide_t0.is_some(), 16),
         // PE 写入页：U 盘扫描 / 插拔轮询（1s）
-        (8, app.page == PAGE_PEWRITE && app.st_wr.is_none() && app.st_r.is_none(), 1000),
+        (
+            8,
+            app.page == PAGE_PEWRITE && app.st_wr.is_none() && app.st_r.is_none(),
+            1000,
+        ),
         // 系统安装第 1 步：ISO\ 目录变化轮询（复制进去的镜像自动识别）
         (9, app.page == PAGE_INSTALL && app.step == 1, 800),
         // 系统安装第 5 步：PE 准备是后台线程在写状态，必须定时重绘；
         // 就绪后继续跑，用于 60 秒自动重启倒计时（桌面模式）；
         // 失败或用户取消后停机，避免无意义的重绘。
-        (10, app.page == PAGE_INSTALL && app.step == state::STEP_DEPLOY
-            && app.pe_setup.as_ref().map(|s| s.try_lock().map(|g| {
-                !g.failed() && !app.prep_restart_canceled
-            }).unwrap_or(true)).unwrap_or(false), 150),
+        (
+            10,
+            app.page == PAGE_INSTALL
+                && app.step == state::STEP_DEPLOY
+                && app
+                    .pe_setup
+                    .as_ref()
+                    .map(|s| {
+                        s.try_lock()
+                            .map(|g| !g.failed() && !app.prep_restart_canceled)
+                            .unwrap_or(true)
+                    })
+                    .unwrap_or(false),
+            150,
+        ),
         // 系统安装第 3 步：PE 获取后台任务轮询 + 就绪后 30 秒自动进入确认。
-        (14, app.page == PAGE_INSTALL && app.step == state::STEP_PE_GET
-            && app.peget_needs_tick(), 200),
+        (
+            14,
+            app.page == PAGE_INSTALL && app.step == state::STEP_PE_GET && app.peget_needs_tick(),
+            200,
+        ),
         // PE 部署：后台线程写进度，界面每 300ms 刷一次；
         // 完成后继续跑，直到 60 秒倒计时结束（让「N 秒后自动重启」逐秒更新）。
-        (20, app.pe_prog.as_ref().map(|p| p.try_lock().map(|g| {
-            if g.done { g.reboot_at.is_some() } else { !g.failed() }
-        }).unwrap_or(true)).unwrap_or(false), 300),
+        (
+            20,
+            app.pe_prog
+                .as_ref()
+                .map(|p| {
+                    p.try_lock()
+                        .map(|g| {
+                            if g.done {
+                                g.reboot_at.is_some()
+                            } else {
+                                !g.failed()
+                            }
+                        })
+                        .unwrap_or(true)
+                })
+                .unwrap_or(false),
+            300,
+        ),
         // 硬件页：新快照到达后的短扫描动效（约 1.2s，结束后自动停表）
-        (11, app.page == state::PAGE_HARDWARE && app.hw_anim_t0.is_some(), 33),
+        (
+            11,
+            app.page == state::PAGE_HARDWARE && app.hw_anim_t0.is_some(),
+            33,
+        ),
         // 硬件页：内存卡实时采样（只读一次 GlobalMemoryStatusEx，不重扫硬件）
-        (12, app.page == state::PAGE_HARDWARE && app.hw.is_some() && app.hw_anim_t0.is_none(), 1000),
+        (
+            12,
+            app.page == state::PAGE_HARDWARE && app.hw.is_some() && app.hw_anim_t0.is_none(),
+            1000,
+        ),
         // 硬件页：主卡轨道高亮弧持续旋转（约 12.5fps；角度按时间计算，避免动画结束回弹）
-        (13, app.page == state::PAGE_HARDWARE && app.hw.is_some() && app.hw_orbit_t0.is_some(), 80),
+        (
+            13,
+            app.page == state::PAGE_HARDWARE && app.hw.is_some() && app.hw_orbit_t0.is_some(),
+            80,
+        ),
         // 系统备份页：环境快照（目录可写/剩余空间）过期才在 tick 中刷新，不再每帧探测磁盘
         (15, app.page == state::PAGE_BACKUP, 1000),
     ];
@@ -272,9 +335,11 @@ pub(super) unsafe fn pick_pe_iso_on_sta(hwnd: HWND) -> Option<String> {
     let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let initialized = hr.is_ok();
     let out = (|| -> Option<String> {
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         if let Ok(opts) = dialog.GetOptions() {
-            let _ = dialog.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+            let _ = dialog
+                .SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
         }
         let _ = dialog.SetTitle(w!("选择本地 PE 镜像（ISO）"));
         let filters = [
@@ -318,7 +383,8 @@ pub(super) unsafe fn pick_peget_local_on_sta(hwnd: HWND) -> Option<String> {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         if let Ok(opts) = dialog.GetOptions() {
-            let _ = dialog.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+            let _ = dialog
+                .SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
         }
         let _ = dialog.SetTitle(w!("选择本地 PE 镜像（WIM / ISO）"));
         let filters = [
@@ -401,13 +467,17 @@ pub(super) unsafe fn pick_images_on_sta(hwnd: HWND) -> Vec<String> {
     let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let initialized = hr.is_ok();
     let out = (|| -> Vec<String> {
-        let dialog: IFileOpenDialog = match CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) {
-            Ok(d) => d,
-            Err(_) => return Vec::new(),
-        };
+        let dialog: IFileOpenDialog =
+            match CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) {
+                Ok(d) => d,
+                Err(_) => return Vec::new(),
+            };
         if let Ok(opts) = dialog.GetOptions() {
             let _ = dialog.SetOptions(
-                opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT,
+                opts | FOS_FILEMUSTEXIST
+                    | FOS_PATHMUSTEXIST
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_ALLOWMULTISELECT,
             );
         }
         let _ = dialog.SetTitle(w!("选择系统镜像（可多选）"));
@@ -430,8 +500,12 @@ pub(super) unsafe fn pick_images_on_sta(hwnd: HWND) -> Vec<String> {
         if let Ok(items) = dialog.GetResults() {
             if let Ok(n) = items.GetCount() {
                 for i in 0..n {
-                    let Ok(item) = items.GetItemAt(i) else { continue };
-                    let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+                    let Ok(item) = items.GetItemAt(i) else {
+                        continue;
+                    };
+                    let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+                        continue;
+                    };
                     if let Ok(s) = p.to_string() {
                         out.push(s);
                     }
@@ -468,10 +542,11 @@ pub(super) unsafe fn pick_files_on_sta(
     let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let initialized = hr.is_ok();
     let out = (|| -> Vec<String> {
-        let dialog: IFileOpenDialog = match CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) {
-            Ok(d) => d,
-            Err(_) => return Vec::new(),
-        };
+        let dialog: IFileOpenDialog =
+            match CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) {
+                Ok(d) => d,
+                Err(_) => return Vec::new(),
+            };
         if let Ok(opts) = dialog.GetOptions() {
             let mut o = opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM;
             if multi {
@@ -481,8 +556,14 @@ pub(super) unsafe fn pick_files_on_sta(
         }
         let tw: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
         let _ = dialog.SetTitle(windows::core::PCWSTR(tw.as_ptr()));
-        let nw: Vec<u16> = filter_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let sw: Vec<u16> = filter_spec.encode_utf16().chain(std::iter::once(0)).collect();
+        let nw: Vec<u16> = filter_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let sw: Vec<u16> = filter_spec
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let filters = [COMDLG_FILTERSPEC {
             pszName: windows::core::PCWSTR(nw.as_ptr()),
             pszSpec: windows::core::PCWSTR(sw.as_ptr()),
@@ -496,8 +577,12 @@ pub(super) unsafe fn pick_files_on_sta(
             if let Ok(items) = dialog.GetResults() {
                 if let Ok(n) = items.GetCount() {
                     for i in 0..n {
-                        let Ok(item) = items.GetItemAt(i) else { continue };
-                        let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+                        let Ok(item) = items.GetItemAt(i) else {
+                            continue;
+                        };
+                        let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+                            continue;
+                        };
                         if let Ok(s) = p.to_string() {
                             out.push(s);
                         }
@@ -532,9 +617,11 @@ pub(super) unsafe fn pick_folder_on_sta(hwnd: HWND, title: &str) -> Option<Strin
     let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let initialized = hr.is_ok();
     let out = (|| -> Option<String> {
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         if let Ok(opts) = dialog.GetOptions() {
-            let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+            let _ =
+                dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
         }
         let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
         let _ = dialog.SetTitle(windows::core::PCWSTR(title_wide.as_ptr()));
@@ -552,4 +639,3 @@ pub(super) unsafe fn pick_folder_on_sta(hwnd: HWND, title: &str) -> Option<Strin
     }
     out
 }
-

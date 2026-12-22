@@ -31,9 +31,23 @@ impl OsVer {
             OsVer::Win7 => &["旗舰版", "专业版", "家庭高级版", "家庭普通版"],
             // 与镜像行「N 个版本」一致：Win10 多版本 ISO 为 8 个，Win11 为 6 个。
             OsVer::Win10 => &[
-                "专业版", "教育版", "家庭中国版", "企业版 LTSC", "家庭版", "专业教育版", "专业工作站版", "企业版",
+                "专业版",
+                "教育版",
+                "家庭中国版",
+                "企业版 LTSC",
+                "家庭版",
+                "专业教育版",
+                "专业工作站版",
+                "企业版",
             ],
-            OsVer::Win11 => &["专业版", "家庭版", "教育版", "专业教育版", "专业工作站版", "企业版"],
+            OsVer::Win11 => &[
+                "专业版",
+                "家庭版",
+                "教育版",
+                "专业教育版",
+                "专业工作站版",
+                "企业版",
+            ],
         }
     }
 }
@@ -141,12 +155,16 @@ mod tests {
                 assert!(
                     !v.url.starts_with("http://"),
                     "{} {} 仍是明文 HTTP：{}",
-                    sys.name, v.v, v.url
+                    sys.name,
+                    v.v,
+                    v.url
                 );
                 assert!(
                     v.url.is_empty() || v.url.starts_with("https://"),
                     "{} {} 的 URL 不是 https：{}",
-                    sys.name, v.v, v.url
+                    sys.name,
+                    v.v,
+                    v.url
                 );
             }
         }

@@ -23,3 +23,5 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Release build
         run: cargo build --locked --release -p palingenesis
+      - name: Verify self-contained runtime imports
+        run: .\scripts\check-runtime-deps.ps1

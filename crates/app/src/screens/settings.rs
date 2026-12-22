@@ -22,7 +22,14 @@ fn set_sub(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, text: &str) {
     if w < pxv(t, 40) {
         return;
     }
-    c.text_ellipsis(&rc(x, y, w, pxv(t, 20)), text, t.ink2, t.font_mini, W_BODY, false);
+    c.text_ellipsis(
+        &rc(x, y, w, pxv(t, 20)),
+        text,
+        t.ink2,
+        t.font_mini,
+        W_BODY,
+        false,
+    );
 }
 
 /// 路径中间省略：等宽字按字宽估算，保留头尾；估算落空时回退逐字收缩。
@@ -63,16 +70,34 @@ unsafe fn stepper(app: &mut AppState, c: &Canvas, t: &Theme, right: i32, y: i32,
 
     let lr = rc(x, y, cell, t.btn_h);
     let lon = app.hover == Some(app.elems.len()) && val > 1;
-    let lc = if lon { t.accent } else if val > 1 { t.ink } else { t.ink3 };
+    let lc = if lon {
+        t.accent
+    } else if val > 1 {
+        t.ink
+    } else {
+        t.ink3
+    };
     c.text_center(&lr, "−", lc, t.font_body, W_BODY);
     app.push(ElemKind::StepBtn(-1, ctrl), lr, val > 1, true);
 
     let num = val.to_string();
-    c.text_center(&rc(x + cell, y, numw, t.btn_h), &num, t.ink, t.font_caption, W_STRONG);
+    c.text_center(
+        &rc(x + cell, y, numw, t.btn_h),
+        &num,
+        t.ink,
+        t.font_caption,
+        W_STRONG,
+    );
 
     let rr = rc(x + cell + numw, y, cell, t.btn_h);
     let ron = app.hover == Some(app.elems.len()) && val < 16;
-    let rc2 = if ron { t.accent } else if val < 16 { t.ink } else { t.ink3 };
+    let rc2 = if ron {
+        t.accent
+    } else if val < 16 {
+        t.ink
+    } else {
+        t.ink3
+    };
     c.text_center(&rr, "+", rc2, t.font_body, W_BODY);
     app.push(ElemKind::StepBtn(1, ctrl), rr, val < 16, true);
     total
@@ -113,7 +138,18 @@ unsafe fn path_set_row(
         t.font_mini,
         W_BODY,
     );
-    btn(app, c, t, bx, y + pv, "更改", BtnVariant::Ghost, true, action, false);
+    btn(
+        app,
+        c,
+        t,
+        bx,
+        y + pv,
+        "更改",
+        BtnVariant::Ghost,
+        true,
+        action,
+        false,
+    );
 }
 
 pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
@@ -133,7 +169,14 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
     {
         let dw = dd_w(c, t, DD_SET_LANG).max(pxv(t, 176));
         let sy = set_row(c, t, y, w, row_h, pad, "界面语言");
-        set_sub(c, t, pad, sy, w - pad * 2 - dw - ctrl_gap, "当前版本仅支持简体中文");
+        set_sub(
+            c,
+            t,
+            pad,
+            sy,
+            w - pad * 2 - dw - ctrl_gap,
+            "当前版本仅支持简体中文",
+        );
         dropdown_right(app, c, t, right, y + pv, DD_SET_LANG, pxv(t, 176));
         y += row_h + gap;
     }
@@ -229,7 +272,14 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
     {
         let dw = dd_w(c, t, DD_SET_LOG).max(pxv(t, 176));
         let sy = set_row(c, t, y, w, row_h, pad, "日志级别");
-        set_sub(c, t, pad, sy, w - pad * 2 - dw - ctrl_gap, "部署日志的详细程度");
+        set_sub(
+            c,
+            t,
+            pad,
+            sy,
+            w - pad * 2 - dw - ctrl_gap,
+            "部署日志的详细程度",
+        );
         dropdown_right(app, c, t, right, y + pv, DD_SET_LOG, pxv(t, 176));
         y += row_h + gap;
     }
@@ -256,8 +306,26 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         let ver = crate::APP_VERSION_TAG;
         let vw = c.measure_mono(ver, t.font_mini, W_BODY).cx;
         let sy = set_row(c, t, y, w, row_h, pad, "检查更新");
-        set_sub(c, t, pad, sy, w - pad * 2 - bw - vw - ctrl_gap * 2, "仅连接 GitHub Releases，不收集设备信息");
-        btn(app, c, t, right - bw, y + pv, "检查更新", BtnVariant::Ghost, true, Action::CheckUpdate, false);
+        set_sub(
+            c,
+            t,
+            pad,
+            sy,
+            w - pad * 2 - bw - vw - ctrl_gap * 2,
+            "仅连接 GitHub Releases，不收集设备信息",
+        );
+        btn(
+            app,
+            c,
+            t,
+            right - bw,
+            y + pv,
+            "检查更新",
+            BtnVariant::Ghost,
+            true,
+            Action::CheckUpdate,
+            false,
+        );
         c.mono_text(
             right - bw - ctrl_gap - vw,
             y + (row_h - c.measure_mono(ver, t.font_mini, W_BODY).cy) / 2,
@@ -273,8 +341,7 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
     {
         let def_dir = format!("{}\\ISO\\", app.exe_dir.trim_end_matches('\\'));
         let rb = app.reg_backup_dir.trim();
-        let rb_dirty =
-            !rb.is_empty() && !rb.eq_ignore_ascii_case(&app.reg_backup_default_dir());
+        let rb_dirty = !rb.is_empty() && !rb.eq_ignore_ascii_case(&app.reg_backup_default_dir());
         let dirty = app.dl_conn != 8
             || app.dl_save_dir != def_dir
             || app.scan_root != palingenesis_core::images::default_root()
@@ -319,4 +386,3 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
 
     y + t.sp2
 }
-

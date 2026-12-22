@@ -3,7 +3,12 @@
 use super::*;
 
 pub(crate) fn rc(x: i32, y: i32, w: i32, h: i32) -> RECT {
-    RECT { left: x, top: y, right: x + w, bottom: y + h }
+    RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
 }
 
 /// 第 1 步「空态卡片」与下方「导流条」共用的图标块规格（逻辑 px）。
@@ -33,8 +38,16 @@ pub(crate) unsafe fn btn(
     let r = rc(x, y, w, h);
     let id = app.elems.len();
     widgets::button(
-        c, t, &r, label, variant,
-        BtnState { hovered: app.hover == Some(id), pressed: app.pressed == Some(id), enabled },
+        c,
+        t,
+        &r,
+        label,
+        variant,
+        BtnState {
+            hovered: app.hover == Some(id),
+            pressed: app.pressed == Some(id),
+            enabled,
+        },
     );
     app.push(ElemKind::Act(action), r, enabled, true);
     w
@@ -47,13 +60,27 @@ pub(crate) unsafe fn btn_w(c: &Canvas, t: &Theme, label: &str, small: bool) -> i
 }
 
 /// 页标题 + 导语（从 y0 起画）。
-pub(crate) unsafe fn head(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, y0: i32, title: &str, lede: &str) -> i32 {
+pub(crate) unsafe fn head(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    w: i32,
+    y0: i32,
+    title: &str,
+    lede: &str,
+) -> i32 {
     let _ = w;
     c.text(0, y0, title, t.ink, t.font_title, W_TITLE);
     let th = c.measure(title, t.font_title, W_TITLE).cy;
     let mut y = y0 + th + t.sp1;
     if !lede.is_empty() {
-        let lines = widgets::wrap_lines(c, lede, t.font_body, W_BODY, app.viewport.right - app.viewport.left - t.content_side * 2);
+        let lines = widgets::wrap_lines(
+            c,
+            lede,
+            t.font_body,
+            W_BODY,
+            app.viewport.right - app.viewport.left - t.content_side * 2,
+        );
         let lh = c.measure("汉", t.font_body, W_BODY).cy;
         for ln in &lines {
             c.text(0, y, ln, t.ink2, t.font_body, W_BODY);
@@ -88,7 +115,15 @@ impl ListBox {
 }
 
 /// 计算容器几何并夹紧滚动量（内衬 4、行距 4，随 DPI 缩放）。
-pub(crate) fn list_box(t: &Theme, y: i32, w: i32, n: i32, row_h: i32, max_h: i32, scroll: &mut i32) -> ListBox {
+pub(crate) fn list_box(
+    t: &Theme,
+    y: i32,
+    w: i32,
+    n: i32,
+    row_h: i32,
+    max_h: i32,
+    scroll: &mut i32,
+) -> ListBox {
     let pad = t.sp1;
     let gap = t.sp1;
     let content = if n > 0 { n * row_h + (n - 1) * gap } else { 0 };
@@ -112,7 +147,15 @@ pub(crate) fn list_box(t: &Theme, y: i32, w: i32, n: i32, row_h: i32, max_h: i32
 }
 
 /// 4px 悬浮滚动条：落在行块右侧让出的车道里（仅内容超高时出现，可拖动）。
-pub(crate) unsafe fn list_scrollbar(app: &mut AppState, c: &Canvas, t: &Theme, l: &ListBox, x0: i32, w: i32, kind: SbarKind) {
+pub(crate) unsafe fn list_scrollbar(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    l: &ListBox,
+    x0: i32,
+    w: i32,
+    kind: SbarKind,
+) {
     let set = |app: &mut AppState, g: Option<SbarGeom>| match kind {
         SbarKind::ImgList => app.sbar_img = g,
         SbarKind::EdList => app.sbar_ed = g,
@@ -134,8 +177,18 @@ pub(crate) unsafe fn list_scrollbar(app: &mut AppState, c: &Canvas, t: &Theme, l
     let (ox, oy) = (app.origin_x, app.origin_y);
     let track = rc(x, track_top, sbw, view);
     let g = SbarGeom {
-        track: rc(track.left + ox, track.top + oy, track.right - track.left, track.bottom - track.top),
-        thumb: rc(thumb.left + ox, thumb.top + oy, thumb.right - thumb.left, thumb.bottom - thumb.top),
+        track: rc(
+            track.left + ox,
+            track.top + oy,
+            track.right - track.left,
+            track.bottom - track.top,
+        ),
+        thumb: rc(
+            thumb.left + ox,
+            thumb.top + oy,
+            thumb.right - thumb.left,
+            thumb.bottom - thumb.top,
+        ),
         max: l.max_scroll,
     };
     set(app, Some(g));
@@ -246,7 +299,11 @@ pub(crate) unsafe fn image_list(
 
     // 标题行：镜像文件 + 自动识别 ✓ + [浏览…]，三者共一条墨迹中线（不再用 y-6 凑）。
     let head_h = px(30);
-    let base = c.baseline_of(c.vcenter_y(y, head_h, t.font_caption, W_STRONG, false), t.font_caption, W_STRONG);
+    let base = c.baseline_of(
+        c.vcenter_y(y, head_h, t.font_caption, W_STRONG, false),
+        t.font_caption,
+        W_STRONG,
+    );
     let label = if pe { "① PE 镜像" } else { "镜像文件" };
     c.text_baseline(0, base, label, t.ink3, t.font_caption, W_STRONG, false);
     let lw = c.measure(label, t.font_caption, W_STRONG).cx;
@@ -259,10 +316,7 @@ pub(crate) unsafe fn image_list(
     let auto_n = images.iter().filter(|i| !i.manual).count();
     let manual_n = images.len().saturating_sub(auto_n);
     let (sub, sub_color) = if scanning {
-        (
-            format!("正在扫描… 已找到 {} 个", images.len()),
-            t.accent,
-        )
+        (format!("正在扫描… 已找到 {} 个", images.len()), t.accent)
     } else if manual_n == 0 {
         (format!("{auto_n} 个 · 自动识别"), t.ink3)
     } else {
@@ -285,7 +339,18 @@ pub(crate) unsafe fn image_list(
         c.text_baseline(lx, base, "重新扫描", t.accent, small, W_BODY, false);
     }
     let bw = btn_w(c, t, "浏览…", true);
-    btn(app, c, t, w - bw, y, "浏览…", BtnVariant::Ghost, true, Action::Browse, true);
+    btn(
+        app,
+        c,
+        t,
+        w - bw,
+        y,
+        "浏览…",
+        BtnVariant::Ghost,
+        true,
+        Action::Browse,
+        true,
+    );
     // 扫描中给一个「停止扫描」（已扫到的条目保留）
     if scanning && !pe {
         let sw = btn_w(c, t, "停止扫描", true);
@@ -306,7 +371,15 @@ pub(crate) unsafe fn image_list(
 
     let row_h = px(50);
     let mut scroll = app.img_list.scroll;
-    let l = list_box(t, y, w, images.len() as i32, row_h, max_h.min(px(190)), &mut scroll);
+    let l = list_box(
+        t,
+        y,
+        w,
+        images.len() as i32,
+        row_h,
+        max_h.min(px(190)),
+        &mut scroll,
+    );
     app.img_list.scroll = scroll;
     app.img_list.rect = l.view;
     app.img_list.max = l.max_scroll;
@@ -320,7 +393,11 @@ pub(crate) unsafe fn image_list(
     let lh_sub = c.measure("汉", small, W_BODY).cy;
     let sep = t.sp1;
     // 行内裁剪：滚出容器的行填充与文字一起裁，容器圆角/描边不受影响。
-    let clip = if l.max_scroll > 0 { Some(c.clip(&l.view)) } else { None };
+    let clip = if l.max_scroll > 0 {
+        Some(c.clip(&l.view))
+    } else {
+        None
+    };
     for (i, im) in images.iter().enumerate() {
         let rt = l.row_top(i as i32);
         if rt + row_h <= l.view.top || rt >= l.view.bottom {
@@ -329,7 +406,11 @@ pub(crate) unsafe fn image_list(
         let r = rc(l.pad, rt, l.content_w, row_h);
         let selected = im.src_index == sel && im.broken.is_none();
         let broken = im.broken.is_some();
-        let kind = if pe { ElemKind::PeRow(im.src_index) } else { ElemKind::ImgRow(im.src_index) };
+        let kind = if pe {
+            ElemKind::PeRow(im.src_index)
+        } else {
+            ElemKind::ImgRow(im.src_index)
+        };
         // 命中区裁到可视盒：滚出去的行不可点。
         let vt = rt.max(l.view.top);
         let vb = (rt + row_h).min(l.view.bottom);
@@ -341,20 +422,16 @@ pub(crate) unsafe fn image_list(
             c.round_rect(&r, t.accent_soft, t.accent_soft, row_r);
         }
 
-        let (b1, b2) = two_line_baselines(
-            c,
-            rt,
-            row_h,
-            t.font_caption,
-            W_STRONG,
-            t.sp1,
-            t.px(11),
-        );
+        let (b1, b2) = two_line_baselines(c, rt, row_h, t.font_caption, W_STRONG, t.sp1, t.px(11));
         // radio 在行内垂直居中（两行文字整体居中，指示器跟随行中心）
         widgets::radio(c, t, l.pad + px(10), rt + (row_h - rd) / 2, selected);
 
         // 右侧 chip：损坏 / 校验失败 / 已选（同尺寸、同基线规则）
-        let bad_label = if im.hash == Some(false) { "校验失败" } else { "损坏" };
+        let bad_label = if im.hash == Some(false) {
+            "校验失败"
+        } else {
+            "损坏"
+        };
         let (chip_w, chip_h) = if broken {
             chip_size(c, t, bad_label)
         } else if selected {
@@ -382,7 +459,15 @@ pub(crate) unsafe fn image_list(
         };
 
         let name_rc = rc(tx, b1 - lh_name, (text_right - tx).max(0), lh_name);
-        c.text_baseline_ellipsis(&name_rc, b1, &im.name, t.ink, t.font_caption, W_STRONG, true);
+        c.text_baseline_ellipsis(
+            &name_rc,
+            b1,
+            &im.name,
+            t.ink,
+            t.font_caption,
+            W_STRONG,
+            true,
+        );
 
         // 副行：仅路径等宽，分隔符 / 大小 / 版本数用比例字体；无路径（盘符根）时直接省略该段
         let path = im.path.clone();
@@ -390,7 +475,15 @@ pub(crate) unsafe fn image_list(
         if !path.is_empty() {
             let avail = (text_right - tx - px(110)).max(px(60));
             let path_w = c.measure_mono(&path, small, W_BODY).cx.min(avail);
-            c.text_baseline_ellipsis(&rc(tx, b2 - lh_sub, avail, lh_sub), b2, &path, t.ink3, small, W_BODY, true);
+            c.text_baseline_ellipsis(
+                &rc(tx, b2 - lh_sub, avail, lh_sub),
+                b2,
+                &path,
+                t.ink3,
+                small,
+                W_BODY,
+                true,
+            );
             x += path_w;
             x += sep;
             c.text_baseline(x, b2, "·", t.ink3, small, W_BODY, false);
@@ -430,11 +523,23 @@ pub(crate) unsafe fn image_list(
                 x += sep;
                 c.text_baseline(x, b2, "·", t.ink3, small, W_BODY, false);
                 x += c.measure("·", small, W_BODY).cx + sep;
-                c.text_baseline_ellipsis(&rc(x, b2 - lh_sub, (text_right - x).max(0), lh_sub), b2, &ed, t.ink3, small, W_BODY, false);
+                c.text_baseline_ellipsis(
+                    &rc(x, b2 - lh_sub, (text_right - x).max(0), lh_sub),
+                    b2,
+                    &ed,
+                    t.ink3,
+                    small,
+                    W_BODY,
+                    false,
+                );
                 x += c.measure(&ed, small, W_BODY).cx;
             }
             // 来源 / 已校验 / 副本数：都按「放得下才画」追加到副行末尾
-            let src = if im.manual { "手动选择" } else { "自动识别" };
+            let src = if im.manual {
+                "手动选择"
+            } else {
+                "自动识别"
+            };
             sub_seg(
                 c,
                 t,
@@ -486,7 +591,12 @@ pub(crate) unsafe fn image_list(
             );
             let hot = app.hover == Some(did);
             if hot {
-                c.round_rect(&rc(dots_x, dot_top, dots_w, px(24)), t.bg, t.line_strong, px(6));
+                c.round_rect(
+                    &rc(dots_x, dot_top, dots_w, px(24)),
+                    t.bg,
+                    t.line_strong,
+                    px(6),
+                );
             }
             let cx = dots_x + dots_w / 2;
             let cy = rt + row_h / 2;
@@ -509,7 +619,14 @@ pub(crate) unsafe fn image_list(
 }
 
 /// 在 [top, top+h) 内按主字号垂直居中，返回**共用基线**（混排不同字体/字号时用它对齐）。
-pub(crate) unsafe fn center_baseline(c: &Canvas, t: &Theme, top: i32, h: i32, size: i32, weight: i32) -> i32 {
+pub(crate) unsafe fn center_baseline(
+    c: &Canvas,
+    t: &Theme,
+    top: i32,
+    h: i32,
+    size: i32,
+    weight: i32,
+) -> i32 {
     let _ = t;
     c.baseline_of(c.vcenter_y(top, h, size, weight, false), size, weight)
 }
@@ -591,7 +708,11 @@ pub fn footer_model(app: &AppState) -> FooterModel {
             let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
             if running && p.as_ref().is_some_and(|g| g.phase <= 1) {
                 let cancel_requested = palingenesis_core::deploy::pe_cancel_requested();
-                let cancel_label = if cancel_requested { "正在取消…" } else { "取消部署" };
+                let cancel_label = if cancel_requested {
+                    "正在取消…"
+                } else {
+                    "取消部署"
+                };
                 buttons.push((
                     cancel_label.to_string(),
                     BtnVariant::Ghost,
@@ -626,14 +747,34 @@ pub fn footer_model(app: &AppState) -> FooterModel {
             hint = Some("已开启清空其他硬盘，请先勾选确认".into());
             hint_danger = true;
         }
-        buttons.push(("全部恢复默认".to_string(), BtnVariant::Ghost, true, Action::AdvResetOptions));
-        buttons.push(("取消".to_string(), BtnVariant::Ghost, true, Action::AdvCancel));
-        buttons.push(("保存并返回".to_string(), BtnVariant::Primary, !blocked && hint.is_none(), Action::AdvClose));
+        buttons.push((
+            "全部恢复默认".to_string(),
+            BtnVariant::Ghost,
+            true,
+            Action::AdvResetOptions,
+        ));
+        buttons.push((
+            "取消".to_string(),
+            BtnVariant::Ghost,
+            true,
+            Action::AdvCancel,
+        ));
+        buttons.push((
+            "保存并返回".to_string(),
+            BtnVariant::Primary,
+            !blocked && hint.is_none(),
+            Action::AdvClose,
+        ));
     } else if app.page == PAGE_INSTALL {
         match app.step {
             1 => {
                 let ok = app.selected_source().is_some();
-                buttons.push(("下一步：选择目标分区".to_string(), BtnVariant::Primary, ok, Action::Next));
+                buttons.push((
+                    "下一步：选择目标分区".to_string(),
+                    BtnVariant::Primary,
+                    ok,
+                    Action::Next,
+                ));
             }
             2 => {
                 buttons.push(("上一步".to_string(), BtnVariant::Ghost, true, Action::Back));
@@ -641,7 +782,12 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                     .target()
                     .map(|p| app.part_lock(p).is_none())
                     .unwrap_or(false);
-                buttons.push(("下一步：确认".to_string(), BtnVariant::Primary, ok, Action::Next));
+                buttons.push((
+                    "下一步：确认".to_string(),
+                    BtnVariant::Primary,
+                    ok,
+                    Action::Next,
+                ));
             }
             3 => {
                 // PE 获取进行中时，把“上一步”明确成停止获取（Back 会取消后台任务并保留可续传文件）。
@@ -653,7 +799,11 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                         | PeGetPhase::LocalChecking
                 );
                 buttons.push((
-                    if peget_busy { "停止获取并返回".to_string() } else { "上一步".to_string() },
+                    if peget_busy {
+                        "停止获取并返回".to_string()
+                    } else {
+                        "上一步".to_string()
+                    },
                     BtnVariant::Ghost,
                     true,
                     Action::Back,
@@ -673,7 +823,12 @@ pub fn footer_model(app: &AppState) -> FooterModel {
             4 => {
                 buttons.push(("上一步".to_string(), BtnVariant::Ghost, true, Action::Back));
                 let ok = app.confirmed && !app.preflight_bad_shared();
-                buttons.push(("开始部署（不可逆）".to_string(), BtnVariant::Danger, ok, Action::StartDeploy));
+                buttons.push((
+                    "开始部署（不可逆）".to_string(),
+                    BtnVariant::Danger,
+                    ok,
+                    Action::StartDeploy,
+                ));
             }
             _ => {
                 if app.ctx == Ctx::PeFresh {
@@ -686,7 +841,11 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                         let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
                         if running && p.as_ref().is_some_and(|g| g.phase <= 1) {
                             let cancel_requested = palingenesis_core::deploy::pe_cancel_requested();
-                            let cancel_label = if cancel_requested { "正在取消…" } else { "取消部署" };
+                            let cancel_label = if cancel_requested {
+                                "正在取消…"
+                            } else {
+                                "取消部署"
+                            };
                             buttons.push((
                                 cancel_label.to_string(),
                                 BtnVariant::Ghost,
@@ -737,12 +896,28 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                         }
                     }
                     if revoked {
-                        // 已撤销 PE 引导：底栏只保留主按钮「重新准备」
-                        buttons.push(("重新准备".to_string(), BtnVariant::Primary, true, Action::RetryPeSetup));
+                        // 已撤销 PE 引导：可返回确认页修改选项；主按钮仍是「重新准备」
+                        buttons.push(("上一步".to_string(), BtnVariant::Ghost, true, Action::Back));
+                        buttons.push((
+                            "重新准备".to_string(),
+                            BtnVariant::Primary,
+                            true,
+                            Action::RetryPeSetup,
+                        ));
                     } else if failed {
                         // 失败：ghost 撤销 + 主按钮重新准备；不再放禁用的「立即重启，继续部署」
-                        buttons.push(("撤销 PE 引导".to_string(), BtnVariant::Ghost, true, Action::CancelPeSetup));
-                        buttons.push(("重新准备".to_string(), BtnVariant::Primary, true, Action::RetryPeSetup));
+                        buttons.push((
+                            "撤销 PE 引导".to_string(),
+                            BtnVariant::Ghost,
+                            true,
+                            Action::CancelPeSetup,
+                        ));
+                        buttons.push((
+                            "重新准备".to_string(),
+                            BtnVariant::Primary,
+                            true,
+                            Action::RetryPeSetup,
+                        ));
                     } else {
                         buttons.push((
                             "撤销 PE 引导".to_string(),
@@ -767,7 +942,11 @@ pub fn footer_model(app: &AppState) -> FooterModel {
     } else if app.page == PAGE_ABOUT {
         hint = Some("© 2026 Palingenesis contributors".into());
     }
-    FooterModel { buttons, hint, hint_danger }
+    FooterModel {
+        buttons,
+        hint,
+        hint_danger,
+    }
 }
 
 /// 底栏模型：一次求值（按钮/提示/可用性），先测高再绘制，避免每帧画两遍。
@@ -806,7 +985,18 @@ pub unsafe fn footer_draw(
         x -= bw;
         let r = rc(x, top + t.footer_pad, bw, t.btn_h);
         let id = app.elems.len();
-        widgets::button(c, t, &r, label, *variant, BtnState { hovered: app.hover == Some(id), pressed: app.pressed == Some(id), enabled: *enabled });
+        widgets::button(
+            c,
+            t,
+            &r,
+            label,
+            *variant,
+            BtnState {
+                hovered: app.hover == Some(id),
+                pressed: app.pressed == Some(id),
+                enabled: *enabled,
+            },
+        );
         app.push(ElemKind::Act(*action), r, *enabled, false);
         x -= 10;
     }
@@ -866,7 +1056,12 @@ pub unsafe fn footer_draw(
             W_BODY,
             false,
         );
-        app.push(ElemKind::ConfirmChk, rc(lx - 4, top, (x - lx + 4).max(0), h), true, false);
+        app.push(
+            ElemKind::ConfirmChk,
+            rc(lx - 4, top, (x - lx + 4).max(0), h),
+            true,
+            false,
+        );
     }
     h
 }
@@ -913,7 +1108,14 @@ pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RE
     app.push(ElemKind::Blank, *area, true, false);
     c.sprite(SpriteId::Bar, &card);
 
-    c.text(card.left + pad, card.top + pad, title, t.ink, title_size, 700);
+    c.text(
+        card.left + pad,
+        card.top + pad,
+        title,
+        t.ink,
+        title_size,
+        700,
+    );
     let mut ty = card.top + pad + lh_t + px(10);
     for line in &lines {
         c.text(card.left + pad, ty, line, t.ink2, t.font_body, W_BODY);
@@ -962,4 +1164,3 @@ pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RE
     );
     app.push(ElemKind::Act(Action::RestartNow), restart, true, false);
 }
-

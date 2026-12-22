@@ -54,7 +54,15 @@ unsafe fn adv_toggle_card(
     };
     let lh = c.measure("国", t.font_caption, W_BODY).cy;
     let th = c.measure(title, t.font_body, W_STRONG).cy;
-    let h = pad + th + px(4) + if lines.is_empty() { 0 } else { lh * lines.len() as i32 + px(6) } + px(10);
+    let h = pad
+        + th
+        + px(4)
+        + if lines.is_empty() {
+            0
+        } else {
+            lh * lines.len() as i32 + px(6)
+        }
+        + px(10);
     let card = rc(x, y, w, h);
     c.sprite(SpriteId::Card, &card);
     c.text(x + pad, y + pad, title, t.ink, t.font_body, W_STRONG);
@@ -88,10 +96,24 @@ unsafe fn adv_mini_check(
     let ck = px(17);
     widgets::checkbox(c, t, x, y + (px(24) - ck) / 2, on, false);
     let tx = x + ck + px(7);
-    let tw = c.measure(label, t.font_caption, if hov { W_STRONG } else { W_BODY }).cx;
+    let tw = c
+        .measure(label, t.font_caption, if hov { W_STRONG } else { W_BODY })
+        .cx;
     let cy = y + (px(24) - c.measure(label, t.font_caption, W_BODY).cy) / 2;
-    c.text(tx, cy, label, if hov { t.accent } else { t.ink2 }, t.font_caption, if hov { W_STRONG } else { W_BODY });
-    app.push(ElemKind::Act(Action::AdvToggle(key)), rc(x - px(2), y, tw + ck + px(12), px(24)), true, true);
+    c.text(
+        tx,
+        cy,
+        label,
+        if hov { t.accent } else { t.ink2 },
+        t.font_caption,
+        if hov { W_STRONG } else { W_BODY },
+    );
+    app.push(
+        ElemKind::Act(Action::AdvToggle(key)),
+        rc(x - px(2), y, tw + ck + px(12), px(24)),
+        true,
+        true,
+    );
     tw + ck + px(14)
 }
 
@@ -151,7 +173,14 @@ unsafe fn adv_draw_input(
     );
     if focused {
         let cw = c.measure(&shown, t.font_body, W_BODY).cx.min(w - px(18));
-        c.line(x + px(8) + cw, iy + px(6), x + px(8) + cw, iy + ih - px(6), t.accent, 1);
+        c.line(
+            x + px(8) + cw,
+            iy + px(6),
+            x + px(8) + cw,
+            iy + ih - px(6),
+            t.accent,
+            1,
+        );
     }
     app.push(ElemKind::Act(Action::AdvField(field_id)), r, true, true);
     y + adv_input_height(c, t, label)
@@ -169,6 +198,7 @@ unsafe fn adv_draw_inline_input(
     placeholder: &str,
     field_id: u8,
     password: bool,
+    enabled: bool,
 ) -> i32 {
     let px = |v: i32| t.px(v);
     let ih = px(30);
@@ -177,7 +207,7 @@ unsafe fn adv_draw_inline_input(
     c.text(x, y + (ih - lh) / 2, label, t.ink2, t.font_caption, W_BODY);
     let ix = x + lw + px(8);
     let iw = w - lw - px(8);
-    let focused = app.adv_text_focus == Some(field_id);
+    let focused = enabled && app.adv_text_focus == Some(field_id);
     let r = rc(ix, y, iw, ih);
     let fill = if focused { t.card } else { t.bg };
     let border = if focused { t.accent } else { t.line };
@@ -190,7 +220,7 @@ unsafe fn adv_draw_inline_input(
     let (txt, color) = if shown.is_empty() {
         (placeholder.to_string(), t.ink3)
     } else {
-        (shown.clone(), t.ink)
+        (shown.clone(), if enabled { t.ink } else { t.ink3 })
     };
     let sz = c.measure(&txt, t.font_body, W_BODY);
     c.text_ellipsis(
@@ -203,9 +233,18 @@ unsafe fn adv_draw_inline_input(
     );
     if focused {
         let cw = c.measure(&shown, t.font_body, W_BODY).cx.min(iw - px(18));
-        c.line(ix + px(8) + cw, y + px(6), ix + px(8) + cw, y + ih - px(6), t.accent, 1);
+        c.line(
+            ix + px(8) + cw,
+            y + px(6),
+            ix + px(8) + cw,
+            y + ih - px(6),
+            t.accent,
+            1,
+        );
     }
-    app.push(ElemKind::Act(Action::AdvField(field_id)), r, true, true);
+    if enabled {
+        app.push(ElemKind::Act(Action::AdvField(field_id)), r, true, true);
+    }
     y + ih
 }
 
@@ -220,10 +259,11 @@ unsafe fn adv_draw_input_counter(
     placeholder: &str,
     counter: &str,
     field_id: u8,
+    enabled: bool,
 ) -> i32 {
     let px = |v: i32| t.px(v);
     let ih = px(30);
-    let focused = app.adv_text_focus == Some(field_id);
+    let focused = enabled && app.adv_text_focus == Some(field_id);
     let r = rc(x, y, w, ih);
     let fill = if focused { t.card } else { t.bg };
     let border = if focused { t.accent } else { t.line };
@@ -231,7 +271,7 @@ unsafe fn adv_draw_input_counter(
     let (txt, color) = if value.is_empty() {
         (placeholder.to_string(), t.ink3)
     } else {
-        (value.to_string(), t.ink)
+        (value.to_string(), if enabled { t.ink } else { t.ink3 })
     };
     let cw = c.measure(counter, t.font_caption, W_BODY).cx + px(18);
     let sz = c.measure(&txt, t.font_body, W_BODY);
@@ -244,12 +284,31 @@ unsafe fn adv_draw_input_counter(
         false,
     );
     let ch = c.measure(counter, t.font_caption, W_BODY).cy;
-    c.text(x + w - px(10) - c.measure(counter, t.font_caption, W_BODY).cx, y + (ih - ch) / 2, counter, t.ink3, t.font_caption, W_BODY);
+    c.text(
+        x + w - px(10) - c.measure(counter, t.font_caption, W_BODY).cx,
+        y + (ih - ch) / 2,
+        counter,
+        t.ink3,
+        t.font_caption,
+        W_BODY,
+    );
     if focused {
-        let tw = c.measure(value, t.font_body, W_BODY).cx.min(w - px(18) - cw);
-        c.line(x + px(8) + tw, y + px(6), x + px(8) + tw, y + ih - px(6), t.accent, 1);
+        let tw = c
+            .measure(value, t.font_body, W_BODY)
+            .cx
+            .min(w - px(18) - cw);
+        c.line(
+            x + px(8) + tw,
+            y + px(6),
+            x + px(8) + tw,
+            y + ih - px(6),
+            t.accent,
+            1,
+        );
     }
-    app.push(ElemKind::Act(Action::AdvField(field_id)), r, true, true);
+    if enabled {
+        app.push(ElemKind::Act(Action::AdvField(field_id)), r, true, true);
+    }
     y + ih
 }
 
@@ -274,7 +333,11 @@ unsafe fn adv_draw_file_input(
     }
     let bh = t.px(30);
     let bw = btn_w(c, t, "选择…", true);
-    let cw = if clear_action.is_some() { btn_w(c, t, "清除", true) + px(6) } else { 0 };
+    let cw = if clear_action.is_some() {
+        btn_w(c, t, "清除", true) + px(6)
+    } else {
+        0
+    };
     let iw = (w - bw - cw - px(12)).max(px(80));
     let r = rc(x, iy, iw, bh);
     c.round_rect(&r, t.bg, t.line_strong, t.radius_sm);
@@ -295,9 +358,31 @@ unsafe fn adv_draw_file_input(
         W_BODY,
         true,
     );
-    let _ = btn(app, c, t, x + iw + px(6), iy, "选择…", BtnVariant::Ghost, true, pick_action, true);
+    let _ = btn(
+        app,
+        c,
+        t,
+        x + iw + px(6),
+        iy,
+        "选择…",
+        BtnVariant::Ghost,
+        true,
+        pick_action,
+        true,
+    );
     if let Some(ca) = clear_action {
-        let _ = btn(app, c, t, x + iw + px(6) + bw + px(6), iy, "清除", BtnVariant::Ghost, !value.trim().is_empty(), ca, true);
+        let _ = btn(
+            app,
+            c,
+            t,
+            x + iw + px(6) + bw + px(6),
+            iy,
+            "清除",
+            BtnVariant::Ghost,
+            !value.trim().is_empty(),
+            ca,
+            true,
+        );
     }
     y + adv_input_height(c, t, label)
 }
@@ -320,7 +405,13 @@ unsafe fn adv_hook_card(
     let lh = c.measure("国", t.font_caption, W_BODY).cy;
     let title_h = c.measure(title, t.font_body, W_STRONG).cy;
     let (cmd, args, hidden, wait, abort) = match id {
-        1 => (&app.adv_f1.cmd, &app.adv_f1.args, Some(app.adv_f1.hidden), Some(app.adv_f1.wait), Some(app.adv_f1.fail_abort)),
+        1 => (
+            &app.adv_f1.cmd,
+            &app.adv_f1.args,
+            Some(app.adv_f1.hidden),
+            Some(app.adv_f1.wait),
+            Some(app.adv_f1.fail_abort),
+        ),
         2 => (&app.adv_f2.cmd, &app.adv_f2.args, None, None, None),
         _ => (&app.adv_f3.cmd, &app.adv_f3.args, None, None, None),
     };
@@ -329,8 +420,16 @@ unsafe fn adv_hook_card(
     let file_h = adv_input_height(c, t, "选择要运行的命令或脚本");
     let args_h = adv_input_height(c, t, "启动参数（可选）");
     let mini_h = if id == 1 { px(28) } else { 0 };
-    let h = pad + title_h + px(4) + desc_lines.len() as i32 * lh + px(8)
-        + file_h + px(8) + args_h + if mini_h > 0 { px(6) + mini_h } else { 0 } + px(12);
+    let h = pad
+        + title_h
+        + px(4)
+        + desc_lines.len() as i32 * lh
+        + px(8)
+        + file_h
+        + px(8)
+        + args_h
+        + if mini_h > 0 { px(6) + mini_h } else { 0 }
+        + px(12);
     c.sprite(SpriteId::Card, &rc(x, y, w, h));
     let mut cy = y + pad;
     c.text(x + pad, cy, title, t.ink, t.font_body, W_STRONG);
@@ -350,7 +449,11 @@ unsafe fn adv_hook_card(
         "选择要运行的命令或脚本",
         &cmd_val,
         Action::AdvPickHook(id),
-        if cmd_val.trim().is_empty() { None } else { Some(Action::AdvClearHook(id)) },
+        if cmd_val.trim().is_empty() {
+            None
+        } else {
+            Some(Action::AdvClearHook(id))
+        },
     );
     cy += px(8);
     let args_id = match id {
@@ -374,9 +477,36 @@ unsafe fn adv_hook_card(
     if id == 1 {
         cy += px(6);
         let mut mx = x + pad;
-        mx += adv_mini_check(app, c, t, mx, cy, "后台静默运行", hidden.unwrap_or(true), ADV_T_F1_HIDDEN) + px(8);
-        mx += adv_mini_check(app, c, t, mx, cy, "等待运行结束（最长 30 分钟）", wait.unwrap_or(true), ADV_T_F1_WAIT) + px(8);
-        let _ = adv_mini_check(app, c, t, mx, cy, "失败时停止部署", abort.unwrap_or(true), ADV_T_F1_ABORT);
+        mx += adv_mini_check(
+            app,
+            c,
+            t,
+            mx,
+            cy,
+            "后台静默运行",
+            hidden.unwrap_or(true),
+            ADV_T_F1_HIDDEN,
+        ) + px(8);
+        mx += adv_mini_check(
+            app,
+            c,
+            t,
+            mx,
+            cy,
+            "等待运行结束（最长 30 分钟）",
+            wait.unwrap_or(true),
+            ADV_T_F1_WAIT,
+        ) + px(8);
+        let _ = adv_mini_check(
+            app,
+            c,
+            t,
+            mx,
+            cy,
+            "失败时停止部署",
+            abort.unwrap_or(true),
+            ADV_T_F1_ABORT,
+        );
     }
     y + h + px(10)
 }
@@ -387,18 +517,12 @@ fn adv_changed_items(
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, v: String| out.push((k.to_string(), v));
-    if !app.adv_a1.trim().is_empty() {
-        add("计算机名", app.adv_a1.trim().to_string());
-    }
-    if !app.adv_a2_user.trim().is_empty() {
-        add(
-            "本地账户",
-            format!(
-                "{}{}",
-                app.adv_a2_user.trim(),
-                if app.adv_a2_auto { "（自动登录）" } else { "" }
-            ),
-        );
+    if app.adv_unattended {
+        add("无人值守", "开".into());
+        if !app.adv_a1.trim().is_empty() {
+            add("计算机名", app.adv_a1.trim().to_string());
+        }
+        add("本地账户", app.adv_effective_username().to_string());
     }
     if !app.adv_reg_files.is_empty() {
         add("注册表文件", format!("{} 个", app.adv_reg_files.len()));
@@ -412,7 +536,7 @@ fn adv_changed_items(
     if app.adv_e9 {
         add("关闭 BitLocker 自动加密", "开".into());
     }
-    if app.adv_e10 && app.is_win11_target() {
+    if app.adv_e10 && app.is_win11_target() && !app.adv_unattended {
         add("跳过 Win11 联网账户", "开".into());
     }
     if app.adv_e11 && app.is_win11_target() {
@@ -455,19 +579,34 @@ fn adv_changed_items(
         if win7_x64 && app.adv_force_nvme != snap.nvme.active {
             add(
                 "Win7 NVMe 驱动",
-                if app.adv_force_nvme { "强制" } else { "关闭" }.into(),
+                if app.adv_force_nvme {
+                    "强制"
+                } else {
+                    "关闭"
+                }
+                .into(),
             );
         }
         if win7_x64 && app.adv_force_usb3 != snap.usb3.active {
             add(
                 "Win7 USB3 驱动",
-                if app.adv_force_usb3 { "全部注入" } else { "关闭" }.into(),
+                if app.adv_force_usb3 {
+                    "全部注入"
+                } else {
+                    "关闭"
+                }
+                .into(),
             );
         }
         if app.adv_force_storage != snap.storage.active {
             add(
                 "存储控制器驱动",
-                if app.adv_force_storage { "两个都试" } else { "关闭" }.into(),
+                if app.adv_force_storage {
+                    "两个都试"
+                } else {
+                    "关闭"
+                }
+                .into(),
             );
         }
     }
@@ -495,7 +634,13 @@ unsafe fn adv_summary_card(
     let lh = c.measure("国", t.font_caption, W_BODY).cy;
     let item_lh = px(21);
     let body_h = if n == 0 {
-        let lines = widgets::wrap_lines(c, "没有改动，按推荐值部署。", t.font_caption, W_BODY, inner_w);
+        let lines = widgets::wrap_lines(
+            c,
+            "没有改动，按推荐值部署。",
+            t.font_caption,
+            W_BODY,
+            inner_w,
+        );
         lines.len() as i32 * lh + px(4)
     } else {
         n.min(3) as i32 * item_lh
@@ -514,20 +659,43 @@ unsafe fn adv_summary_card(
     c.text(x + pad, y + pad, "本次改动", t.ink, t.font_body, W_STRONG);
     let cnt = format!("{n} 项");
     let cw = c.measure(&cnt, t.font_caption, W_BODY).cx;
-    c.text(x + w - pad - cw, y + pad + px(2), &cnt, t.ink3, t.font_caption, W_BODY);
+    c.text(
+        x + w - pad - cw,
+        y + pad + px(2),
+        &cnt,
+        t.ink3,
+        t.font_caption,
+        W_BODY,
+    );
 
     let mut by = y + pad + title_h + px(8);
     if n == 0 {
-        for ln in widgets::wrap_lines(c, "没有改动，按推荐值部署。", t.font_caption, W_BODY, inner_w) {
+        for ln in widgets::wrap_lines(
+            c,
+            "没有改动，按推荐值部署。",
+            t.font_caption,
+            W_BODY,
+            inner_w,
+        ) {
             c.text(x + pad, by, &ln, t.ink2, t.font_caption, W_BODY);
             by += lh;
         }
     } else {
         for (label, val) in items.iter().take(3) {
-            c.round_rect(&rc(x + pad, by + px(7), px(4), px(4)), t.accent, t.accent, px(2));
+            c.round_rect(
+                &rc(x + pad, by + px(7), px(4), px(4)),
+                t.accent,
+                t.accent,
+                px(2),
+            );
             let line = format!("{label}  {val}");
             c.text_ellipsis(
-                &rc(x + pad + px(10), by + (item_lh - lh) / 2, inner_w - px(10), lh),
+                &rc(
+                    x + pad + px(10),
+                    by + (item_lh - lh) / 2,
+                    inner_w - px(10),
+                    lh,
+                ),
                 &line,
                 t.ink2,
                 t.font_caption,
@@ -588,9 +756,15 @@ unsafe fn adv_force_card(
     let title_h = c.measure(title, t.font_body, W_STRONG).cy;
     let status_h = c.measure(status, t.font_body, W_STRONG).cy;
     let rec_h = rec_lines.len().max(1) as i32 * lh + px(20);
-    let mut h = pad + title_h + px(8) + status_h + px(6)
-        + detail_lines.len() as i32 * lh + px(10)
-        + rec_h + pad;
+    let mut h = pad
+        + title_h
+        + px(8)
+        + status_h
+        + px(6)
+        + detail_lines.len() as i32 * lh
+        + px(10)
+        + rec_h
+        + pad;
     if force_on {
         h += px(8) + note_lines.len() as i32 * lh + px(16);
     }
@@ -611,17 +785,40 @@ unsafe fn adv_force_card(
     };
     let switch_right = x + w - pad;
     let switch_rect = rc(switch_right - px(50), ty - px(4), px(52), title_h + px(10));
-    adv_draw_switch(c, t, switch_right, ty + title_h / 2, force_on && enabled, enabled);
-    app.push(ElemKind::Act(Action::AdvToggle(key)), switch_rect, enabled, true);
+    adv_draw_switch(
+        c,
+        t,
+        switch_right,
+        ty + title_h / 2,
+        force_on && enabled,
+        enabled,
+    );
+    app.push(
+        ElemKind::Act(Action::AdvToggle(key)),
+        switch_rect,
+        enabled,
+        true,
+    );
     let (bw, _) = chip_size(c, t, badge_text);
     let bx = switch_right - px(44) - px(8) - bw;
-    let _ = chip(c, t, bx, ty + (title_h - px(18)) / 2, badge_text, badge_kind);
+    let _ = chip(
+        c,
+        t,
+        bx,
+        ty + (title_h - px(18)) / 2,
+        badge_text,
+        badge_kind,
+    );
 
     ty += title_h + px(8);
     let tone = if !applicable {
         t.ink3
     } else if active || force_on {
-        if force_on && !active { t.warn } else { t.ok }
+        if force_on && !active {
+            t.warn
+        } else {
+            t.ok
+        }
     } else {
         t.ink2
     };
@@ -676,12 +873,7 @@ unsafe fn adv_force_card(
     y + h + px(10)
 }
 
-pub(super) unsafe fn adv_page(
-    app: &mut AppState,
-    c: &Canvas,
-    t: &Theme,
-    w: i32,
-) -> i32 {
+pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     let px = |v: i32| t.px(v);
     if app.driver_snapshot.is_none() {
         app.refresh_driver_snapshot();
@@ -689,7 +881,16 @@ pub(super) unsafe fn adv_page(
     // 把快照移出 AppState 使用，避免每帧 clone 整份 DriverSnapshot（含驱动名列表）；函数末尾放回。
     let snap = app.driver_snapshot.take().unwrap_or_default();
     let _ = btn(
-        app, c, t, 0, px(4), "返回系统安装", BtnVariant::Ghost, true, Action::AdvCancel, true,
+        app,
+        c,
+        t,
+        0,
+        px(4),
+        "返回系统安装",
+        BtnVariant::Ghost,
+        true,
+        Action::AdvCancel,
+        true,
     );
     let bw = btn_w(c, t, "返回系统安装", true);
     c.text(
@@ -724,7 +925,11 @@ pub(super) unsafe fn adv_page(
     }
     y += t.sp3;
     let (os_major, os_build, arch) = app.driver_target_version();
-    let arch_label = if arch == "amd64" { "x64" } else { arch.as_str() };
+    let arch_label = if arch == "amd64" {
+        "x64"
+    } else {
+        arch.as_str()
+    };
     let os_label = if os_major == 6 {
         format!("安装镜像：Win7 {arch_label}")
     } else if os_major == 10 {
@@ -738,7 +943,10 @@ pub(super) unsafe fn adv_page(
     };
     let mut pill_x = chip(c, t, 0, y - px(2), &os_label, 0) + px(8);
     let (ver_text, ver_kind) = if snap.manifest_ok {
-        (format!("随包驱动校验通过（{} 个文件）", snap.verified_files), 1u8)
+        (
+            format!("随包驱动校验通过（{} 个文件）", snap.verified_files),
+            1u8,
+        )
     } else {
         ("随包驱动校验失败".to_string(), 3u8)
     };
@@ -775,11 +983,31 @@ pub(super) unsafe fn adv_page(
         let id = app.elems.len();
         let on = app.adv_cat == i;
         let hov = app.hover == Some(id);
-        let fill = if on { t.accent_soft } else if hov { t.surface } else { t.card };
+        let fill = if on {
+            t.accent_soft
+        } else if hov {
+            t.surface
+        } else {
+            t.card
+        };
         let border = if on { t.accent_line } else { t.line };
         c.round_rect(&r, fill, border, t.radius_md);
-        c.text(r.left + px(14), r.top + nav_pad_v, ADV_CATS[i], if on { t.accent } else { t.ink }, t.font_body, W_STRONG);
-        c.text(r.left + px(14), r.top + nav_pad_v + nav_title_h + nav_gap, subtitles[i], t.ink3, t.font_mini, W_BODY);
+        c.text(
+            r.left + px(14),
+            r.top + nav_pad_v,
+            ADV_CATS[i],
+            if on { t.accent } else { t.ink },
+            t.font_body,
+            W_STRONG,
+        );
+        c.text(
+            r.left + px(14),
+            r.top + nav_pad_v + nav_title_h + nav_gap,
+            subtitles[i],
+            t.ink3,
+            t.font_mini,
+            W_BODY,
+        );
         app.push(ElemKind::Act(Action::AdvCat(i)), r, true, true);
         sy += h + px(8);
     }
@@ -788,6 +1016,24 @@ pub(super) unsafe fn adv_page(
     let mut py = y;
     match app.adv_cat {
         0 => {
+            // 无人值守总开关：关闭时下方计算机名、用户名不可用。
+            let unattended = app.adv_unattended;
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "无人值守",
+                "开启后自动完成首次设置并进入桌面。",
+                "",
+                0,
+                unattended,
+                ADV_T_UNATTENDED,
+                true,
+            );
+
             // A1 计算机名
             let pad = px(14);
             let inner_w = pane_w - pad * 2;
@@ -798,14 +1044,42 @@ pub(super) unsafe fn adv_page(
             let h = pad + title_h + px(4) + dlines.len() as i32 * lh + px(8) + px(30) + pad;
             c.sprite(SpriteId::Card, &rc(pane_x, py, pane_w, h));
             let mut cy = py + pad;
-            c.text(pane_x + pad, cy, "自定义计算机名", t.ink, t.font_body, W_STRONG);
+            let title_ink = if unattended { t.ink } else { t.ink3 };
+            c.text(
+                pane_x + pad,
+                cy,
+                "自定义计算机名",
+                title_ink,
+                t.font_body,
+                W_STRONG,
+            );
             let a1 = app.adv_a1.clone();
-            let hint = if a1.trim().is_empty() { "未设置" } else { "已设置" };
+            let hint = if !unattended {
+                "未开启无人值守"
+            } else if a1.trim().is_empty() {
+                "未设置"
+            } else {
+                "已设置"
+            };
             let hw = c.measure(hint, t.font_caption, W_BODY).cx;
-            c.text(pane_x + pane_w - pad - hw, cy + px(2), hint, t.ink3, t.font_caption, W_BODY);
+            c.text(
+                pane_x + pane_w - pad - hw,
+                cy + px(2),
+                hint,
+                t.ink3,
+                t.font_caption,
+                W_BODY,
+            );
             cy += title_h + px(4);
             for ln in &dlines {
-                c.text(pane_x + pad, cy, ln, t.ink2, t.font_caption, W_BODY);
+                c.text(
+                    pane_x + pad,
+                    cy,
+                    ln,
+                    if unattended { t.ink2 } else { t.ink3 },
+                    t.font_caption,
+                    W_BODY,
+                );
                 cy += lh;
             }
             cy += px(8);
@@ -820,57 +1094,87 @@ pub(super) unsafe fn adv_page(
                 "不修改",
                 &format!("{} / 15", a1.chars().count()),
                 ADV_F_A1,
+                unattended,
             );
             py += h + px(10);
 
-            // A2 自定义用户名 / 自动登录：同一张卡片内分上下两段
+            // A2 自定义用户名（自动登录已并入无人值守，不再单独暴露）
             let user = app.adv_a2_user.clone();
             let pass = app.adv_a2_pw.clone();
             let f1h = px(30);
             let f2h = px(30);
-            let can_auto = !user.trim().is_empty();
-            let warn_auto = app.adv_a2_auto && !can_auto;
-            let auto_desc = "开启后首次开机自动登录上面的账户。";
             let desc2 = "最多 20 个字符，填写后会额外创建一个本地管理员账户。";
             let d2lines = widgets::wrap_lines(c, desc2, t.font_caption, W_BODY, inner_w);
-            let top_h = pad + title_h + px(4) + d2lines.len() as i32 * lh + px(8) + f1h + px(8) + f2h;
-            let div_y = py + top_h + px(10);
-            let auto_y = div_y + px(12);
-            let auto_desc_lines = widgets::wrap_lines(c, auto_desc, t.font_caption, W_BODY, inner_w);
-            let auto_h = title_h + px(6) + auto_desc_lines.len() as i32 * lh + if warn_auto { px(24) } else { 0 };
-            let h_total = (auto_y - py) + auto_h + pad;
+            let h_total =
+                pad + title_h + px(4) + d2lines.len() as i32 * lh + px(8) + f1h + px(8) + f2h + pad;
             c.sprite(SpriteId::Card, &rc(pane_x, py, pane_w, h_total));
             let mut cy = py + pad;
-            c.text(pane_x + pad, cy, "自定义用户名", t.ink, t.font_body, W_STRONG);
-            let hint2 = if user.trim().is_empty() { "未填写" } else { "已填写" };
+            c.text(
+                pane_x + pad,
+                cy,
+                "自定义用户名",
+                title_ink,
+                t.font_body,
+                W_STRONG,
+            );
+            let hint2 = if !unattended {
+                "未开启无人值守"
+            } else if user.trim().is_empty() {
+                "使用 Administrator"
+            } else {
+                "已填写"
+            };
             let hw2 = c.measure(hint2, t.font_caption, W_BODY).cx;
-            c.text(pane_x + pane_w - pad - hw2, cy + px(2), hint2, t.ink3, t.font_caption, W_BODY);
+            c.text(
+                pane_x + pane_w - pad - hw2,
+                cy + px(2),
+                hint2,
+                t.ink3,
+                t.font_caption,
+                W_BODY,
+            );
             cy += title_h + px(4);
             for ln in &d2lines {
-                c.text(pane_x + pad, cy, ln, t.ink2, t.font_caption, W_BODY);
+                c.text(
+                    pane_x + pad,
+                    cy,
+                    ln,
+                    if unattended { t.ink2 } else { t.ink3 },
+                    t.font_caption,
+                    W_BODY,
+                );
                 cy += lh;
             }
             cy += px(8);
-            cy = adv_draw_inline_input(app, c, t, pane_x + pad, cy, inner_w, "用户名", &user, "不创建", ADV_F_A2USER, false);
-            cy += px(8);
-            let _ = adv_draw_inline_input(app, c, t, pane_x + pad, cy, inner_w, "密码", &pass, "留空则无密码", ADV_F_A2PASS, true);
-            c.fill(&rc(pane_x + pad, div_y, inner_w, 1), t.line);
-            c.text(pane_x + pad, auto_y, "自动登录", t.ink, t.font_body, W_STRONG);
-            adv_draw_switch(c, t, pane_x + pane_w - pad, auto_y + title_h / 2, app.adv_a2_auto && can_auto, can_auto);
-            app.push(
-                ElemKind::Act(Action::AdvToggle(ADV_T_A2AUTO)),
-                rc(pane_x + pane_w - pad - px(52), auto_y - px(4), px(52), title_h + px(8)),
-                can_auto,
-                true,
+            cy = adv_draw_inline_input(
+                app,
+                c,
+                t,
+                pane_x + pad,
+                cy,
+                inner_w,
+                "用户名",
+                &user,
+                "留空则使用 Administrator",
+                ADV_F_A2USER,
+                false,
+                unattended,
             );
-            let mut ay = auto_y + title_h + px(6);
-            for ln in &auto_desc_lines {
-                c.text(pane_x + pad, ay, ln, t.ink2, t.font_caption, W_BODY);
-                ay += lh;
-            }
-            if warn_auto {
-                c.text(pane_x + pad, ay + px(4), "已开启自动登录，但用户名为空，不会生效。", t.danger, t.font_mini, W_STRONG);
-            }
+            cy += px(8);
+            let _ = adv_draw_inline_input(
+                app,
+                c,
+                t,
+                pane_x + pad,
+                cy,
+                inner_w,
+                "密码",
+                &pass,
+                "留空则无密码",
+                ADV_F_A2PASS,
+                true,
+                unattended,
+            );
             py += h_total + px(10);
 
             // A8 注册表文件
@@ -881,7 +1185,13 @@ pub(super) unsafe fn adv_page(
             } else {
                 files.len() as i32 * (px(26) + px(4))
             };
-            let d3lines = widgets::wrap_lines(c, "安装时自动导入所选 .reg 文件，写入前会备份原注册表。", t.font_caption, W_BODY, inner_w);
+            let d3lines = widgets::wrap_lines(
+                c,
+                "安装时自动导入所选 .reg 文件，写入前会备份原注册表。",
+                t.font_caption,
+                W_BODY,
+                inner_w,
+            );
             let header_h = title_h.max(btn_h);
             let h3 = pad + header_h + px(6) + d3lines.len() as i32 * lh + px(10) + list_h + pad;
             c.sprite(SpriteId::Card, &rc(pane_x, py, pane_w, h3));
@@ -932,7 +1242,14 @@ pub(super) unsafe fn adv_page(
             if files.is_empty() {
                 let r = rc(pane_x + pad, cy, inner_w, px(30));
                 c.round_rect(&r, t.bg, t.line, t.radius_sm);
-                c.text(pane_x + pad + px(10), cy + (px(30) - lh) / 2, "尚未选择 .reg 文件", t.ink3, t.font_caption, W_BODY);
+                c.text(
+                    pane_x + pad + px(10),
+                    cy + (px(30) - lh) / 2,
+                    "尚未选择 .reg 文件",
+                    t.ink3,
+                    t.font_caption,
+                    W_BODY,
+                );
             } else {
                 for (i, f) in files.iter().enumerate() {
                     let r = rc(pane_x + pad, cy, inner_w, px(26));
@@ -941,30 +1258,159 @@ pub(super) unsafe fn adv_page(
                         .file_name()
                         .and_then(|s| s.to_str())
                         .unwrap_or(f);
-                    c.text_ellipsis(&rc(r.left + px(8), r.top + px(6), inner_w - px(70), px(16)), name, t.ink, t.font_caption, W_BODY, false);
-                    let _ = btn(app, c, t, r.right - px(54), r.top + px(1), "移除", BtnVariant::Ghost, true, Action::AdvRemoveReg(i), true);
+                    c.text_ellipsis(
+                        &rc(r.left + px(8), r.top + px(6), inner_w - px(70), px(16)),
+                        name,
+                        t.ink,
+                        t.font_caption,
+                        W_BODY,
+                        false,
+                    );
+                    let _ = btn(
+                        app,
+                        c,
+                        t,
+                        r.right - px(54),
+                        r.top + px(1),
+                        "移除",
+                        BtnVariant::Ghost,
+                        true,
+                        Action::AdvRemoveReg(i),
+                        true,
+                    );
                     cy += px(26) + px(4);
                 }
             }
             py += h3 + px(10);
         }
         1 => {
-            py = adv_toggle_card(app, c, t, pane_x, py, pane_w, "桌面显示「此电脑」图标", "新用户桌面直接显示「此电脑」。", "", 0, app.adv_c15, ADV_T_C15, true);
-            py = adv_toggle_card(app, c, t, pane_x, py, pane_w, "关闭用户账户控制（UAC）", "省去管理员确认弹窗。", "降低安全性", 2, app.adv_e5, ADV_T_E5, true);
-            py = adv_toggle_card(app, c, t, pane_x, py, pane_w, "关闭 BitLocker 自动加密", "阻止系统自动加密磁盘。", "", 0, app.adv_e9, ADV_T_E9, true);
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "桌面显示「此电脑」图标",
+                "新用户桌面直接显示「此电脑」。",
+                "",
+                0,
+                app.adv_c15,
+                ADV_T_C15,
+                true,
+            );
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "关闭用户账户控制（UAC）",
+                "省去管理员确认弹窗。",
+                "降低安全性",
+                2,
+                app.adv_e5,
+                ADV_T_E5,
+                true,
+            );
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "关闭 BitLocker 自动加密",
+                "阻止系统自动加密磁盘。",
+                "",
+                0,
+                app.adv_e9,
+                ADV_T_E9,
+                true,
+            );
             let win11 = app.is_win11_target();
-            py = adv_toggle_card(app, c, t, pane_x, py, pane_w, "跳过 Win11 联网账户要求", "首次设置可跳过联网和微软账户。", "仅 Win11", 4, app.adv_e10 && win11, ADV_T_E10, win11);
-            py = adv_toggle_card(app, c, t, pane_x, py, pane_w, "跳过 Win11 硬件检查", "跳过 TPM、安全启动、内存和 CPU 限制。", "兼容性风险", 2, app.adv_e11 && win11, ADV_T_E11, win11);
+            let skip_nro_enabled = win11 && !app.adv_unattended;
+            let skip_nro_desc = if app.adv_unattended {
+                "已开启无人值守，此项不可用（二选一）。"
+            } else {
+                "首次设置可跳过联网和微软账户。"
+            };
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "跳过 Win11 联网账户要求",
+                skip_nro_desc,
+                "仅 Win11",
+                4,
+                app.adv_e10 && skip_nro_enabled,
+                ADV_T_E10,
+                skip_nro_enabled,
+            );
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "跳过 Win11 硬件检查",
+                "跳过 TPM、安全启动、内存和 CPU 限制。",
+                "兼容性风险",
+                2,
+                app.adv_e11 && win11,
+                ADV_T_E11,
+                win11,
+            );
         }
         2 => {
-            py = adv_hook_card(app, c, t, pane_x, py, pane_w, 1, "部署完成后运行命令（重启前）", "在新系统文件写入完成、重启前运行。");
-            py = adv_hook_card(app, c, t, pane_x, py, pane_w, 2, "系统首次配置时运行命令", "系统安装完成、首次进入桌面前以 SYSTEM 权限运行。");
-            py = adv_hook_card(app, c, t, pane_x, py, pane_w, 3, "首次进入桌面时运行命令", "首次登录桌面时以当前用户权限运行。");
+            py = adv_hook_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                1,
+                "部署完成后运行命令（重启前）",
+                "在新系统文件写入完成、重启前运行。",
+            );
+            py = adv_hook_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                2,
+                "系统首次配置时运行命令",
+                "系统安装完成、首次进入桌面前以 SYSTEM 权限运行。",
+            );
+            py = adv_hook_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                3,
+                "首次进入桌面时运行命令",
+                "首次登录桌面时以当前用户权限运行。",
+            );
             // F5 自定义驱动（单卡片：目录、状态、操作与提醒合并）
             let pad = px(16);
             let inner_w = pane_w - pad * 2;
             let lh = c.measure("国", t.font_caption, W_BODY).cy;
-            let file_lines: Vec<String> = snap.user_inf_names.iter().take(4).map(|s| format!("· {s}")).collect();
+            let file_lines: Vec<String> = snap
+                .user_inf_names
+                .iter()
+                .take(4)
+                .map(|s| format!("· {s}"))
+                .collect();
             let status_text = if snap.user_inf_count > 0 {
                 let src_label = if !snap.user_custom_dir.is_empty() {
                     if snap.user_default_count > 0 && snap.user_custom_count > 0 {
@@ -1011,18 +1457,29 @@ pub(super) unsafe fn adv_page(
                 .map(|s| widgets::wrap_lines(c, s, t.font_caption, W_BODY, rem_item_w))
                 .collect();
             let rem_gap = px(4);
-            let rem_text_h: i32 = rem_item_lines.iter().map(|ls| ls.len() as i32 * lh).sum::<i32>()
+            let rem_text_h: i32 = rem_item_lines
+                .iter()
+                .map(|ls| ls.len() as i32 * lh)
+                .sum::<i32>()
                 + rem_gap * (rem_item_lines.len() as i32 - 1).max(0);
             let rem_h = rem_pad * 2 + rem_title_h + px(6) + rem_text_h;
-            let extra_path_h = if snap.user_custom_dir.is_empty() { 0 } else { lh + px(6) };
+            let extra_path_h = if snap.user_custom_dir.is_empty() {
+                0
+            } else {
+                lh + px(6)
+            };
             let box_h = pad
-                + title_h + px(4)
-                + desc_lines.len() as i32 * lh + px(8)
-                + lh + px(6)
+                + title_h
+                + px(4)
+                + desc_lines.len() as i32 * lh
+                + px(8)
+                + lh
+                + px(6)
                 + extra_path_h
                 + file_lines.len() as i32 * (lh + px(3))
                 + px(2)
-                + status_h + err_h
+                + status_h
+                + err_h
                 + px(12)
                 + btn_h
                 + px(12)
@@ -1030,7 +1487,14 @@ pub(super) unsafe fn adv_page(
                 + pad;
             c.sprite(SpriteId::Card, &rc(pane_x, py, pane_w, box_h));
             let mut by = py + pad;
-            c.text(pane_x + pad, by, "我的自定义驱动", t.ink, t.font_body, W_STRONG);
+            c.text(
+                pane_x + pad,
+                by,
+                "我的自定义驱动",
+                t.ink,
+                t.font_body,
+                W_STRONG,
+            );
             let has_custom = !snap.user_custom_dir.is_empty();
             let tag = if has_custom {
                 "默认目录 + 自定义目录".to_string()
@@ -1040,7 +1504,14 @@ pub(super) unsafe fn adv_page(
                 format!("默认目录 · {}", snap.target_folder)
             };
             let (tw, _) = chip_size(c, t, &tag);
-            chip(c, t, pane_x + pane_w - pad - tw, by - px(2), &tag, if has_custom { 2 } else { 4 });
+            chip(
+                c,
+                t,
+                pane_x + pane_w - pad - tw,
+                by - px(2),
+                &tag,
+                if has_custom { 2 } else { 4 },
+            );
             by += title_h + px(4);
             for ln in &desc_lines {
                 c.text(pane_x + pad, by, ln, t.ink2, t.font_caption, W_BODY);
@@ -1079,7 +1550,11 @@ pub(super) unsafe fn adv_page(
                 by += lh + px(3);
             }
             by += px(2);
-            let tone = if snap.user_inf_count > 0 { t.ok } else { t.ink3 };
+            let tone = if snap.user_inf_count > 0 {
+                t.ok
+            } else {
+                t.ink3
+            };
             c.text(pane_x + pad, by, &status_text, tone, t.font_caption, W_BODY);
             by += status_h;
             if let Some(e) = &snap.user_inf_error {
@@ -1088,11 +1563,55 @@ pub(super) unsafe fn adv_page(
             }
             by += px(12);
             let mut bx = pane_x + pad;
-            bx += btn(app, c, t, bx, by, "打开文件夹", BtnVariant::Ghost, true, Action::AdvDriverOpenDir, true) + px(8);
-            bx += btn(app, c, t, bx, by, "重新扫描", BtnVariant::Ghost, true, Action::AdvDriverRescan, true) + px(8);
-            bx += btn(app, c, t, bx, by, "选择其他文件夹…", BtnVariant::Ghost, true, Action::AdvDriverPickDir, true) + px(8);
+            bx += btn(
+                app,
+                c,
+                t,
+                bx,
+                by,
+                "打开文件夹",
+                BtnVariant::Ghost,
+                true,
+                Action::AdvDriverOpenDir,
+                true,
+            ) + px(8);
+            bx += btn(
+                app,
+                c,
+                t,
+                bx,
+                by,
+                "重新扫描",
+                BtnVariant::Ghost,
+                true,
+                Action::AdvDriverRescan,
+                true,
+            ) + px(8);
+            bx += btn(
+                app,
+                c,
+                t,
+                bx,
+                by,
+                "选择其他文件夹…",
+                BtnVariant::Ghost,
+                true,
+                Action::AdvDriverPickDir,
+                true,
+            ) + px(8);
             if !snap.user_is_default {
-                let _ = btn(app, c, t, bx, by, "清除自定义", BtnVariant::Soft, true, Action::AdvDriverDefault, true);
+                let _ = btn(
+                    app,
+                    c,
+                    t,
+                    bx,
+                    by,
+                    "清除自定义",
+                    BtnVariant::Soft,
+                    true,
+                    Action::AdvDriverDefault,
+                    true,
+                );
             }
             by += btn_h + px(12);
             c.round_rect(
@@ -1102,12 +1621,24 @@ pub(super) unsafe fn adv_page(
                 t.radius_md,
             );
             let mut ry = by + rem_pad;
-            c.text(pane_x + pad + rem_pad, ry, rem_title, t.accent, t.font_caption, W_STRONG);
+            c.text(
+                pane_x + pad + rem_pad,
+                ry,
+                rem_title,
+                t.accent,
+                t.font_caption,
+                W_STRONG,
+            );
             ry += rem_title_h + px(6);
             let rem_text_x = pane_x + pad + rem_pad + rem_bullet;
             for (i, lines) in rem_item_lines.iter().enumerate() {
                 c.round_rect(
-                    &rc(pane_x + pad + rem_pad + px(4), ry + (lh - px(4)) / 2, px(4), px(4)),
+                    &rc(
+                        pane_x + pad + rem_pad + px(4),
+                        ry + (lh - px(4)) / 2,
+                        px(4),
+                        px(4),
+                    ),
                     t.accent,
                     t.accent,
                     px(2),
@@ -1126,7 +1657,12 @@ pub(super) unsafe fn adv_page(
             let (major, arch) = app.driver_target_info();
             let win7_x64 = major == 6 && arch.eq_ignore_ascii_case("amd64");
             py = adv_force_card(
-                app, c, t, pane_x, py, pane_w,
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
                 "Win7：NVMe 补丁驱动",
                 &snap.nvme.text,
                 &snap.nvme.detail,
@@ -1139,7 +1675,12 @@ pub(super) unsafe fn adv_page(
                 "目标盘不是原生 NVMe 也会安装补丁，校验失败会在格式化前停止。",
             );
             py = adv_force_card(
-                app, c, t, pane_x, py, pane_w,
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
                 "Win7：USB3 驱动",
                 &snap.usb3.text,
                 &snap.usb3.detail,
@@ -1152,7 +1693,12 @@ pub(super) unsafe fn adv_page(
                 "一次注入全部 13 个随包 USB3 驱动包，不再按硬件 ID 匹配。",
             );
             py = adv_force_card(
-                app, c, t, pane_x, py, pane_w,
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
                 "磁盘控制器驱动",
                 &snap.storage.text,
                 &snap.storage.detail,
@@ -1166,14 +1712,23 @@ pub(super) unsafe fn adv_page(
             );
             let g9_ok = app.g9_available();
             py = adv_toggle_card(
-                app, c, t, pane_x, py, pane_w,
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
                 "安装后清空其他硬盘",
                 if g9_ok {
                     "安装后清空目标盘以外的硬盘，自动排除安装盘、存储盘、可移动盘和系统盘。"
                 } else {
                     "当前没有可清空的其他硬盘（已排除目标盘、安装盘、存储盘和可移动盘）。"
                 },
-                if g9_ok { "不可恢复" } else { "无其他磁盘" },
+                if g9_ok {
+                    "不可恢复"
+                } else {
+                    "无其他磁盘"
+                },
                 if g9_ok { 3 } else { 0 },
                 app.adv_g9 && g9_ok,
                 ADV_T_G9,
@@ -1185,12 +1740,37 @@ pub(super) unsafe fn adv_page(
                 let chk_x = pane_x + px(14);
                 let cy = py + px(16);
                 widgets::checkbox(c, t, chk_x, cy, app.adv_g9_ok, true);
-                c.text(chk_x + px(25), py + px(8), "我已了解：保存并部署后，目标盘以外的其他硬盘会被清空", t.danger, t.font_caption, W_STRONG);
-                c.text(chk_x + px(25), py + px(26), "未勾选时无法保存；清空操作不可恢复，请确认已备份重要数据。", t.ink2, t.font_mini, W_BODY);
+                c.text(
+                    chk_x + px(25),
+                    py + px(8),
+                    "我已了解：保存并部署后，目标盘以外的其他硬盘会被清空",
+                    t.danger,
+                    t.font_caption,
+                    W_STRONG,
+                );
+                c.text(
+                    chk_x + px(25),
+                    py + px(26),
+                    "未勾选时无法保存；清空操作不可恢复，请确认已备份重要数据。",
+                    t.ink2,
+                    t.font_mini,
+                    W_BODY,
+                );
                 app.push(ElemKind::Act(Action::AdvToggle(ADV_T_G9OK)), r, true, true);
                 py += px(52) + px(10);
             }
-            let _ = btn(app, c, t, pane_x, py, "重新扫描 / 校验驱动", BtnVariant::Ghost, true, Action::AdvDriverRescan, false);
+            let _ = btn(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                "重新扫描 / 校验驱动",
+                BtnVariant::Ghost,
+                true,
+                Action::AdvDriverRescan,
+                false,
+            );
             py += t.btn_h + px(8);
         }
     }
@@ -1198,4 +1778,3 @@ pub(super) unsafe fn adv_page(
     app.driver_snapshot = Some(snap);
     result
 }
-

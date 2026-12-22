@@ -9,8 +9,18 @@ pub(crate) fn titlebar_buttons(t: &Theme, w: i32) -> [RECT; 2] {
     let top = (t.px(TITLEBAR_H) - bh) / 2;
     let right = w - t.px(5);
     [
-        RECT { left: right - bw * 2, top, right: right - bw, bottom: top + bh }, // min
-        RECT { left: right - bw, top, right, bottom: top + bh },                 // close
+        RECT {
+            left: right - bw * 2,
+            top,
+            right: right - bw,
+            bottom: top + bh,
+        }, // min
+        RECT {
+            left: right - bw,
+            top,
+            right,
+            bottom: top + bh,
+        }, // close
     ]
 }
 
@@ -99,10 +109,7 @@ pub(crate) unsafe fn user32_proc(name: &str) -> Option<unsafe extern "system" fn
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     let cname = std::ffi::CString::new(name).ok()?;
     let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
-    GetProcAddress(
-        user32,
-        windows::core::PCSTR(cname.as_ptr() as *const u8),
-    )
+    GetProcAddress(user32, windows::core::PCSTR(cname.as_ptr() as *const u8))
 }
 
 /// 设置进程 DPI 感知：优先 Per-Monitor V2（Win10 1703+），老系统退回系统级感知。
@@ -171,9 +178,7 @@ pub(crate) fn decide_launch(
     debug: bool,
     qa_pe_task: bool,
 ) -> Result<(Ctx, bool), String> {
-    let pe_task = args
-        .iter()
-        .any(|a| a == "/pe-task" || a == "--pe-task");
+    let pe_task = args.iter().any(|a| a == "/pe-task" || a == "--pe-task");
     let pe_flag = args.iter().any(|a| a == "--pe");
     if pe_task {
         if winpe {
@@ -183,8 +188,7 @@ pub(crate) fn decide_launch(
             return Ok((Ctx::PeTask, true));
         }
         return Err(
-            "拒绝执行 /pe-task：该参数会真实写入磁盘并重启，只能在真实 WinPE 中使用。"
-                .to_string(),
+            "拒绝执行 /pe-task：该参数会真实写入磁盘并重启，只能在真实 WinPE 中使用。".to_string(),
         );
     }
     if winpe {
@@ -194,10 +198,7 @@ pub(crate) fn decide_launch(
         if debug {
             return Ok((Ctx::PeFresh, true));
         }
-        return Err(
-            "拒绝在非 WinPE 环境使用 --pe：该模拟仅限 debug 构建的 QA 验收。".to_string(),
-        );
+        return Err("拒绝在非 WinPE 环境使用 --pe：该模拟仅限 debug 构建的 QA 验收。".to_string());
     }
     Ok((Ctx::Desktop, false))
 }
-

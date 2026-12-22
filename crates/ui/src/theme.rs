@@ -183,7 +183,11 @@ pub fn scaled_px(dpi: u32, v: i32) -> i32 {
 fn round_dpi(v: i32, dpi: u32) -> i32 {
     let n = v as i64 * dpi as i64;
     // 对负数也按绝对值四舍五入（当前令牌均为正，保留通用性）。
-    let rounded = if n >= 0 { (n + 48) / 96 } else { -((-n + 48) / 96) };
+    let rounded = if n >= 0 {
+        (n + 48) / 96
+    } else {
+        -((-n + 48) / 96)
+    };
     rounded.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 

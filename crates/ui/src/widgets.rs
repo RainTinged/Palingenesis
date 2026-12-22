@@ -28,18 +28,33 @@ impl Default for BtnState {
     /// `BtnState::default()` 是「普通可用按钮」。派生 Default 会把 enabled 设为 false，
     /// 任何 `..Default::default()` 的调用点都会在无提示的情况下画出禁用态/不可点。
     fn default() -> Self {
-        Self { hovered: false, pressed: false, enabled: true }
+        Self {
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        }
     }
 }
 
 /// Button（CONTROL-SPEC §1）：高 33 · 圆角 6 · 文字 14/600 居中。
-pub unsafe fn button(c: &Canvas, t: &Theme, rc: &RECT, label: &str, variant: BtnVariant, st: BtnState) {
+pub unsafe fn button(
+    c: &Canvas,
+    t: &Theme,
+    rc: &RECT,
+    label: &str,
+    variant: BtnVariant,
+    st: BtnState,
+) {
     let (fill, border, text_color) = if !st.enabled {
         (t.line, t.line, t.ink3)
     } else {
         match variant {
             BtnVariant::Primary | BtnVariant::Danger => {
-                let base = if variant == BtnVariant::Primary { t.accent } else { t.danger };
+                let base = if variant == BtnVariant::Primary {
+                    t.accent
+                } else {
+                    t.danger
+                };
                 let f = if st.pressed {
                     brighten(base, 0.94)
                 } else if st.hovered {
@@ -51,7 +66,11 @@ pub unsafe fn button(c: &Canvas, t: &Theme, rc: &RECT, label: &str, variant: Btn
             }
             BtnVariant::Ghost => {
                 let f = if st.pressed { t.bg } else { t.card };
-                let b = if st.hovered || st.pressed { t.ink3 } else { t.line_strong };
+                let b = if st.hovered || st.pressed {
+                    t.ink3
+                } else {
+                    t.line_strong
+                };
                 (f, b, t.ink)
             }
             BtnVariant::Soft => {
@@ -74,9 +93,23 @@ pub unsafe fn button(c: &Canvas, t: &Theme, rc: &RECT, label: &str, variant: Btn
 pub unsafe fn card(c: &Canvas, t: &Theme, rc: &RECT, title: &str, subtitle: &str) {
     c.sprite(SpriteId::Card, rc);
     let pad = t.sp4;
-    c.text(rc.left + pad, rc.top + pad, title, t.ink, t.font_strong, W_STRONG);
+    c.text(
+        rc.left + pad,
+        rc.top + pad,
+        title,
+        t.ink,
+        t.font_strong,
+        W_STRONG,
+    );
     let sz = c.measure(title, t.font_strong, W_STRONG);
-    c.text(rc.left + pad, rc.top + pad + sz.cy + t.sp2, subtitle, t.ink2, t.font_caption, W_BODY);
+    c.text(
+        rc.left + pad,
+        rc.top + pad + sz.cy + t.sp2,
+        subtitle,
+        t.ink2,
+        t.font_caption,
+        W_BODY,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -106,7 +139,12 @@ pub unsafe fn badge(c: &Canvas, t: &Theme, x: i32, y: i32, label: &str, kind: Ba
     let sz = c.measure(label, t.font_mini, W_STRONG);
     let w = sz.cx + 14;
     let h = sz.cy + 4;
-    let rc = RECT { left: x, top: y, right: x + w, bottom: y + h };
+    let rc = RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
     c.round_rect(&rc, bg, border, t.radius_sm);
     c.text(x + 7, y + 2, label, fg, t.font_mini, W_STRONG);
     w
@@ -121,12 +159,22 @@ pub unsafe fn badge_fixed(c: &Canvas, t: &Theme, rc: &RECT, label: &str, kind: B
 /// Radio：真圆环（抗锯齿），选中内点。
 pub unsafe fn radio(c: &Canvas, t: &Theme, x: i32, y: i32, selected: bool) {
     let d = t.px(16);
-    let rc = RECT { left: x, top: y, right: x + d, bottom: y + d };
+    let rc = RECT {
+        left: x,
+        top: y,
+        right: x + d,
+        bottom: y + d,
+    };
     let border = if selected { t.accent } else { t.line_strong };
     c.round_rect(&rc, t.card, border, d / 2);
     if selected {
         let inset = t.px(4);
-        let inner = RECT { left: x + inset, top: y + inset, right: x + d - inset, bottom: y + d - inset };
+        let inner = RECT {
+            left: x + inset,
+            top: y + inset,
+            right: x + d - inset,
+            bottom: y + d - inset,
+        };
         c.round_rect(&inner, t.accent, t.accent, d / 2);
     }
 }
@@ -134,7 +182,12 @@ pub unsafe fn radio(c: &Canvas, t: &Theme, x: i32, y: i32, selected: bool) {
 /// Checkbox：17×17 圆角 4；勾选态实底 + 白勾。
 pub unsafe fn checkbox(c: &Canvas, t: &Theme, x: i32, y: i32, checked: bool, danger: bool) {
     let d = t.px(17);
-    let rc = RECT { left: x, top: y, right: x + d, bottom: y + d };
+    let rc = RECT {
+        left: x,
+        top: y,
+        right: x + d,
+        bottom: y + d,
+    };
     if checked {
         let base = if danger { t.danger } else { t.accent };
         c.round_rect(&rc, base, base, t.radius_sm);
@@ -154,18 +207,39 @@ pub unsafe fn progress(c: &Canvas, t: &Theme, rc: &RECT, pct: f32, color: u32) {
     c.round_rect(rc, t.line, t.line, rc.bottom - rc.top);
     let w = ((rc.right - rc.left) as f32 * pct.clamp(0.0, 100.0) / 100.0) as i32;
     if w > 2 {
-        let fill = RECT { left: rc.left, top: rc.top, right: rc.left + w, bottom: rc.bottom };
+        let fill = RECT {
+            left: rc.left,
+            top: rc.top,
+            right: rc.left + w,
+            bottom: rc.bottom,
+        };
         c.round_rect(&fill, color, color, rc.bottom - rc.top);
     }
 }
 
 /// 区块标题：13/600 ink3 + 右延分隔线。
-pub unsafe fn section(c: &Canvas, t: &Theme, x: i32, y: i32, right: i32, label: &str, line: bool) -> i32 {
+pub unsafe fn section(
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    right: i32,
+    label: &str,
+    line: bool,
+) -> i32 {
     let sz = c.measure(label, t.font_caption, W_STRONG);
     c.text(x, y, label, t.ink3, t.font_caption, W_STRONG);
     if line {
         let ly = y + sz.cy / 2;
-        c.fill(&RECT { left: x + sz.cx + t.sp2, top: ly, right, bottom: ly + 1 }, t.line);
+        c.fill(
+            &RECT {
+                left: x + sz.cx + t.sp2,
+                top: ly,
+                right,
+                bottom: ly + 1,
+            },
+            t.line,
+        );
     }
     sz.cy + t.sp2 + 1
 }
@@ -219,7 +293,12 @@ unsafe fn banner(
     let lines = wrap_lines(c, text, t.font_caption, W_BODY, inner_w);
     let lh = c.measure("汉", t.font_caption, W_BODY).cy;
     let h = pad_y * 2 + lh * lines.len() as i32;
-    let full = RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + h };
+    let full = RECT {
+        left: rc.left,
+        top: rc.top,
+        right: rc.right,
+        bottom: rc.top + h,
+    };
     c.round_rect(&full, fill, border, radius);
     let mut y = rc.top + pad_y;
     for ln in &lines {
@@ -233,7 +312,13 @@ unsafe fn banner(
 /// - 拉丁单词/路径按整段处理，不从中间断开；
 /// - 中文按字断行，但 `，。）」` 这类收尾标点不会被挤到行首；
 /// - 单个片段比整行还宽时才退化为按字符硬切。
-pub unsafe fn wrap_lines(c: &Canvas, text: &str, size: i32, weight: i32, max_w: i32) -> Vec<String> {
+pub unsafe fn wrap_lines(
+    c: &Canvas,
+    text: &str,
+    size: i32,
+    weight: i32,
+    max_w: i32,
+) -> Vec<String> {
     fn flush(cur: &mut String, tokens: &mut Vec<String>) {
         if !cur.is_empty() {
             tokens.push(std::mem::take(cur));
@@ -258,7 +343,10 @@ pub unsafe fn wrap_lines(c: &Canvas, text: &str, size: i32, weight: i32, max_w: 
     let mut cur = String::new();
     for ch in text.chars() {
         let word = ch.is_ascii_alphanumeric()
-            || matches!(ch, '-' | '_' | '\'' | '.' | '/' | '\\' | ':' | '+' | '%' | '@' | '#');
+            || matches!(
+                ch,
+                '-' | '_' | '\'' | '.' | '/' | '\\' | ':' | '+' | '%' | '@' | '#'
+            );
         if word {
             cur.push(ch);
         } else {
@@ -336,7 +424,15 @@ pub unsafe fn step_indicator(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, step
 }
 
 /// 同 step_indicator，但标签由调用方给定（例如 WinPE 全新安装没有「PE 获取」这一步）。
-pub unsafe fn step_indicator_named(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, names: &[&str], step: usize) -> i32 {
+pub unsafe fn step_indicator_named(
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    w: i32,
+    names: &[&str],
+    step: usize,
+) -> i32 {
     let gap = t.px(6);
     let n = names.len() as i32;
     // 不铺满整页：最长 520（按 DPI 缩放），左边对齐标题
@@ -349,7 +445,12 @@ pub unsafe fn step_indicator_named(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32
         let cur = i + 1 == step;
         let track = if done || cur { t.accent } else { t.line };
         c.round_rect(
-            &RECT { left: sx, top: y, right: sx + seg_w, bottom: y + bh },
+            &RECT {
+                left: sx,
+                top: y,
+                right: sx + seg_w,
+                bottom: y + bh,
+            },
             track,
             track,
             bh / 2,
@@ -390,9 +491,18 @@ pub unsafe fn phase_row(
     let pad_y = t.px(11);
     let th = c.measure(title, t.font_body, W_STRONG).cy;
     let has_sub = !sub.is_empty();
-    let sh = if has_sub { c.measure(sub, t.font_mini, W_BODY).cy } else { 0 };
+    let sh = if has_sub {
+        c.measure(sub, t.font_mini, W_BODY).cy
+    } else {
+        0
+    };
     let h = pad_y * 2 + th + if has_sub { 2 + sh } else { 0 };
-    let full = RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + h };
+    let full = RECT {
+        left: rc.left,
+        top: rc.top,
+        right: rc.right,
+        bottom: rc.top + h,
+    };
     let (bg, border) = match state {
         PhaseState::Fail => (t.danger_soft, t.danger_line),
         _ => (t.card, t.line),
@@ -416,11 +526,25 @@ pub unsafe fn phase_row(
         // 勾 / 叉用矢量画：PE 没有 Segoe UI Symbol，画字符会变空白
         PhaseState::Done => {
             let is = d * 10 / 16;
-            state_icon(c, StateIcon::Check, dot.left + (d - is) / 2, dot.top + (d - is) / 2, is, dfg);
+            state_icon(
+                c,
+                StateIcon::Check,
+                dot.left + (d - is) / 2,
+                dot.top + (d - is) / 2,
+                is,
+                dfg,
+            );
         }
         PhaseState::Fail => {
             let is = d * 9 / 16;
-            state_icon(c, StateIcon::Cross, dot.left + (d - is) / 2, dot.top + (d - is) / 2, is, dfg);
+            state_icon(
+                c,
+                StateIcon::Cross,
+                dot.left + (d - is) / 2,
+                dot.top + (d - is) / 2,
+                is,
+                dfg,
+            );
         }
         _ => c.text_center(&dot, &mark, dfg, t.font_caption, W_STRONG),
     }
@@ -430,8 +554,20 @@ pub unsafe fn phase_row(
     if has_sub {
         c.mono_text(tx, ty + th + 2, sub, t.ink3, t.font_mini, W_BODY);
     }
-    let rcolor = if state == PhaseState::Fail { t.danger } else { t.ink2 };
-    c.text_right(rc.right - pad_x, ty + (h - pad_y * 2 - th) / 2, right_label, rcolor, t.font_caption, W_BODY, true);
+    let rcolor = if state == PhaseState::Fail {
+        t.danger
+    } else {
+        t.ink2
+    };
+    c.text_right(
+        rc.right - pad_x,
+        ty + (h - pad_y * 2 - th) / 2,
+        right_label,
+        rcolor,
+        t.font_caption,
+        W_BODY,
+        true,
+    );
     h
 }
 
@@ -444,7 +580,13 @@ pub enum PhaseState {
 }
 
 /// 危险卡。
-pub unsafe fn danger_card(c: &Canvas, t: &Theme, rc: &RECT, title: &str, bullets: &[String]) -> i32 {
+pub unsafe fn danger_card(
+    c: &Canvas,
+    t: &Theme,
+    rc: &RECT,
+    title: &str,
+    bullets: &[String],
+) -> i32 {
     let pad_x = t.px(17);
     let pad_y = t.px(15);
     let inner_w = rc.right - rc.left - pad_x * 2 - 16;
@@ -454,13 +596,29 @@ pub unsafe fn danger_card(c: &Canvas, t: &Theme, rc: &RECT, title: &str, bullets
     for b in bullets {
         let wrapped = wrap_lines(c, b, t.font_body, W_BODY, inner_w);
         for (i, ln) in wrapped.into_iter().enumerate() {
-            lines.push(if i == 0 { format!("· {ln}") } else { format!("  {ln}") });
+            lines.push(if i == 0 {
+                format!("· {ln}")
+            } else {
+                format!("  {ln}")
+            });
         }
     }
     let h = pad_y * 2 + th + t.sp2 + lh * lines.len() as i32;
-    let full = RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + h };
+    let full = RECT {
+        left: rc.left,
+        top: rc.top,
+        right: rc.right,
+        bottom: rc.top + h,
+    };
     c.round_rect(&full, t.danger_soft, t.danger_line, t.radius_lg);
-    c.text(rc.left + pad_x, rc.top + pad_y, title, t.danger, t.px(16), 700);
+    c.text(
+        rc.left + pad_x,
+        rc.top + pad_y,
+        title,
+        t.danger,
+        t.px(16),
+        700,
+    );
     let mut y = rc.top + pad_y + th + t.sp2;
     for ln in &lines {
         c.text(rc.left + pad_x + 8, y, ln, t.ink, t.font_body, W_BODY);
@@ -468,7 +626,6 @@ pub unsafe fn danger_card(c: &Canvas, t: &Theme, rc: &RECT, title: &str, bullets
     }
     h
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -491,7 +648,10 @@ mod tests {
         let st = BtnState::default();
         assert!(!st.hovered && !st.pressed);
         assert!(st.enabled, "默认 BtnState 必须是可用态，不能静默禁用按钮");
-        let explicit = BtnState { enabled: false, ..Default::default() };
+        let explicit = BtnState {
+            enabled: false,
+            ..Default::default()
+        };
         assert!(!explicit.enabled);
     }
 
@@ -505,7 +665,10 @@ mod tests {
         assert_eq!(seg, 99);
         assert_eq!(step_segment_width(w, gap, n), step_segment_width(w, gap, n));
         assert!(seg * n + gap * (n - 1) <= w);
-        assert!(seg * n + gap * (n - 1) >= w - n, "应铺满约整条可用宽度（旧实现只到 75%）");
+        assert!(
+            seg * n + gap * (n - 1) >= w - n,
+            "应铺满约整条可用宽度（旧实现只到 75%）"
+        );
         // 窄屏：段宽仍按总宽分配并自动钳到至少 1px。
         assert_eq!(step_segment_width(100, 6, 5), 15);
         assert_eq!(step_segment_width(4, 6, 5), 1);
