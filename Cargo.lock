@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "palingenesis"
-version = "0.1.0-preview.5"
+version = "0.1.0-preview.6"
 dependencies = [
  "embed-manifest",
  "palingenesis-core",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "palingenesis-core"
-version = "0.1.0-preview.5"
+version = "0.1.0-preview.6"
 dependencies = [
  "os_info",
  "serde",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "palingenesis-ui"
-version = "0.1.0-preview.5"
+version = "0.1.0-preview.6"
 dependencies = [
  "swash",
  "tiny-skia",
