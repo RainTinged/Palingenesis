@@ -740,7 +740,7 @@ fn main() {
         app.theme_window_dirty = true;
         // QA 视觉模拟（debug 的 --pe / PAL_PETASK_DEMO）或 PAL_* 钩子：禁止真实写盘 / 重启。
         app.qa_sim = app.qa_sim || qa_sim;
-        // 调试：--page N 直接打开指定功能页（0 硬件 / 1 安装 / 2 备份 / 3 下载 / 4 PE / 5 设置 / 6 关于）。
+        // 调试：--page N 直接打开指定功能页（0 硬件 / 1 安装 / 2 备份 / 3 下载 / 4 PE / 5 工具箱 / 6 设置 / 7 关于）。
         if let Some(pos) = args.iter().position(|a| a == "--page") {
             if let Some(v) = args.get(pos + 1).and_then(|s| s.parse::<usize>().ok()) {
                 if v < PAGES.len() {

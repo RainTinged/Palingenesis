@@ -19,6 +19,8 @@ mod about;
 
 mod settings;
 
+mod toolbox;
+
 mod backup;
 pub(crate) use backup::BK_SIZE_GB;
 

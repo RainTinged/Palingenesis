@@ -37,17 +37,19 @@ pub const PAGE_INSTALL: usize = 1;
 pub const PAGE_BACKUP: usize = 2;
 pub const PAGE_DOWNLOAD: usize = 3;
 pub const PAGE_PEWRITE: usize = 4;
-pub const PAGE_SETTINGS: usize = 5;
-pub const PAGE_ABOUT: usize = 6;
+pub const PAGE_TOOLBOX: usize = 5;
+pub const PAGE_SETTINGS: usize = 6;
+pub const PAGE_ABOUT: usize = 7;
 /// 队列弹层一屏显示的行数（超出的用滚轮/滚动条）
 pub const QUEUE_VISIBLE: usize = 3;
 
-pub const PAGES: [(&str, &str); 7] = [
+pub const PAGES: [(&str, &str); 8] = [
     ("硬件信息", "重装前看清这台机器：磁盘布局、加密状态与运行环境。"),
     ("系统安装", ""),
     ("系统备份", "把整个 C: 系统分区打包成一个 WIM 镜像，重装后可完整回滚。备份只读取，不改动源文件。"),
     ("镜像下载", "从微软官方 HTTPS 源直连下载镜像；有官方哈希时自动校验 SHA-256，无哈希会明确标注未校验；可仅下载，也可下载后直接继续安装。"),
     ("制作启动盘", "选一个 PE 镜像做一张能启动的 U 盘：下载 → 写入 → 重启，三步走完。"),
+    ("工具箱", "常用的小工具会陆续收进这里，随取随用。"),
     ("设置", "偏好保存在本机，不上传任何数据。"),
     ("关于", ""),
 ];

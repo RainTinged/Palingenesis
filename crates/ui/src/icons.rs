@@ -80,34 +80,31 @@ pub unsafe fn nav_icon(c: &Canvas, id: usize, x: i32, y: i32, s: i32, color: u32
             // 工作指示灯
             c.line_f(gx(6.6), gy(11.6), gx(9.4), gy(11.6), color, w);
         }
-        // 5 设置：三档滑杆（滑块错位分布）
+        // 5 工具箱：带提手和锁扣的工具箱
         5 => {
+            c.round_stroke_f(gx(2.4), gy(5.2), 11.2 * k, 8.4 * k, 1.6 * k, color, w);
+            c.polyline_f(
+                &[
+                    (gx(5.6), gy(5.2)),
+                    (gx(5.6), gy(3.2)),
+                    (gx(10.4), gy(3.2)),
+                    (gx(10.4), gy(5.2)),
+                ],
+                color,
+                w,
+            );
+            c.line_f(gx(2.4), gy(8.8), gx(13.6), gy(8.8), color, w);
+            c.round_stroke_f(gx(7.0), gy(7.8), 2.0 * k, 2.4 * k, 0.6 * k, color, w);
+        }
+        // 6 设置：三档滑杆（滑块错位分布）
+        6 => {
             for (ly, kx) in [(4.6f32, 10.4f32), (8.0, 5.6), (11.4, 9.2)] {
                 c.line_f(gx(2.6), gy(ly), gx(13.4), gy(ly), color, w);
                 c.dot_f(gx(kx), gy(ly), 3.2 * k, color);
             }
         }
-        // 7 开始：房子
+        // 7 关于：信息圆（必须显式匹配：未知 id 不能再冒充「关于」图标）
         7 => {
-            c.polyline_f(
-                &[(gx(2.8), gy(8.6)), (gx(8.0), gy(3.6)), (gx(13.2), gy(8.6))],
-                color,
-                w,
-            );
-            c.polyline_f(
-                &[
-                    (gx(4.4), gy(8.2)),
-                    (gx(4.4), gy(13.2)),
-                    (gx(11.6), gy(13.2)),
-                    (gx(11.6), gy(8.2)),
-                ],
-                color,
-                w,
-            );
-            c.line_f(gx(7.2), gy(13.2), gx(7.2), gy(10.6), color, w);
-        }
-        // 6 关于：信息圆（必须显式匹配：未知 id 不能再冒充「关于」图标）
-        6 => {
             let d = 12.4 * k;
             c.round_stroke_f(
                 gx(8.0) - d / 2.0,
@@ -478,8 +475,8 @@ mod tests {
     }
 
     #[test]
-    fn only_id_6_renders_the_about_nav_icon() {
-        let about = render_nav(6);
+    fn only_id_7_renders_the_about_nav_icon() {
+        let about = render_nav(7);
         assert!(about
             .as_chunks::<4>()
             .0
