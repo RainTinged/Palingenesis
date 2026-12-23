@@ -92,6 +92,21 @@ impl AppState {
         self.adv_confirm_max = 0;
     }
 
+    /// 关闭硬件页多系统切换弹层并重置列表滚动状态（不改变已选系统）。
+    pub(crate) fn clear_hw_sys_modal(&mut self) {
+        self.hw_sys_open = false;
+        self.hw_sys_draft = self.hw_sys_sel;
+        self.hw_sys_scroll = 0;
+        self.hw_sys_max = 0;
+        self.hw_sys_reveal = false;
+    }
+
+    /// 重置硬件页系统选择与弹层状态（重扫 / 快照到达 / 离页 / 设备变化）。
+    pub(crate) fn reset_hw_sys_state(&mut self) {
+        self.hw_sys_sel = 0;
+        self.clear_hw_sys_modal();
+    }
+
     /// 当前高级选项相对推荐值的改动清单（label, value）。
     /// 编辑页摘要、标题芯片与保存确认弹窗共用同一份口径。
     pub fn adv_changed_items(

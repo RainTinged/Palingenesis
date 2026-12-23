@@ -891,7 +891,49 @@ impl AppState {
                     self.hw_pinned = None;
                     self.hw_press = None;
                     self.hw_hits.clear();
+                    self.reset_hw_sys_state();
                 }
+            }
+            Action::HwSysOpen => {
+                let n = self.hw.as_ref().map(|s| s.installed.len()).unwrap_or(0);
+                if self.page == PAGE_HARDWARE && n >= 2 {
+                    self.hw_sys_sel = self.hw_sys_sel.min(n - 1);
+                    self.hw_sys_draft = self.hw_sys_sel;
+                    self.hw_sys_scroll = 0;
+                    self.hw_sys_max = 0;
+                    self.hw_sys_reveal = true;
+                    self.hw_sys_open = true;
+                    self.hw_hover = None;
+                    self.hw_pinned = None;
+                    self.hw_press = None;
+                    self.hw_hits.clear();
+                    return true;
+                }
+                return false;
+            }
+            Action::HwSysDraft(i) => {
+                let n = self.hw.as_ref().map(|s| s.installed.len()).unwrap_or(0);
+                if self.hw_sys_open && i < n {
+                    self.hw_sys_draft = i;
+                    self.hw_sys_reveal = true;
+                    return true;
+                }
+                return false;
+            }
+            Action::HwSysCancel => {
+                self.clear_hw_sys_modal();
+            }
+            Action::HwSysConfirm => {
+                let n = self.hw.as_ref().map(|s| s.installed.len()).unwrap_or(0);
+                if self.hw_sys_open && n >= 2 {
+                    self.hw_sys_sel = self.hw_sys_draft.min(n - 1);
+                    self.clear_hw_sys_modal();
+                    self.hw_hover = None;
+                    self.hw_pinned = None;
+                    self.hw_press = None;
+                    return true;
+                }
+                return false;
             }
             Action::GoPage(p) => {
                 self.navigate_page(p);

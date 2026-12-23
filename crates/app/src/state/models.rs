@@ -130,6 +130,14 @@ pub enum Action {
     RescanImages,
     /// 硬件页：重新执行只读硬件探测
     HwRescan,
+    /// 硬件页（PE）：打开磁盘上已安装系统的切换弹层
+    HwSysOpen,
+    /// 切换弹层：草拟选中第 i 套系统
+    HwSysDraft(usize),
+    /// 切换弹层：取消 / 点遮罩关闭
+    HwSysCancel,
+    /// 切换弹层：确认查看草拟选中的系统
+    HwSysConfirm,
     /// 镜像行：在资源管理器中选中该文件（文件不在则打开父目录）
     OpenImageDir(usize),
     OpenUrl(u8),
@@ -895,6 +903,18 @@ pub struct AppState {
     pub hw_press: Option<u64>,
     /// 本帧绘制的命中区（滚动坐标变化时重建）。
     pub hw_hits: Vec<HwHit>,
+    /// PE 下当前查看的已安装系统下标（对应 Snapshot::installed）。
+    pub hw_sys_sel: usize,
+    /// PE 多系统切换弹层是否打开。
+    pub hw_sys_open: bool,
+    /// 弹层内草拟选中的系统下标（确认前不影响主卡）。
+    pub hw_sys_draft: usize,
+    /// 弹层系统列表的像素滚动偏移。
+    pub hw_sys_scroll: i32,
+    /// 弹层系统列表的最大滚动量（每帧绘制时计算）。
+    pub hw_sys_max: i32,
+    /// 打开弹层 / 键盘切换时把草拟项滚进可视区（一次）。
+    pub hw_sys_reveal: bool,
     /// 镜像扫描结果（None = 尚未扫描 / 需重扫）
     pub images: Option<std::sync::Arc<Vec<ImageSource>>>,
     /// 镜像扫描线程是否在跑

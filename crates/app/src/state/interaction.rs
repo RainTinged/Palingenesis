@@ -42,7 +42,8 @@ impl AppState {
     /// 硬件页分区条 / 明细行的悬停命中（屏幕坐标）。与可点击的 `hit()` 分开，
     /// 这样联动不会让鼠标变成手型，也不会干扰按钮命中。
     pub fn hw_part_at(&self, x: i32, y: i32) -> Option<u64> {
-        if self.page != PAGE_HARDWARE
+        if self.hw_sys_open
+            || self.page != PAGE_HARDWARE
             || x < self.viewport.left
             || x >= self.viewport.right
             || y < self.viewport.top
@@ -485,6 +486,7 @@ impl AppState {
         self.hw_pinned = None;
         self.hw_press = None;
         self.hw_hits.clear();
+        self.reset_hw_sys_state();
         if p == PAGE_HARDWARE {
             // 每次回硬件页都重读，避免显示离开期间已经变化的磁盘布局。
             self.hw = None;
@@ -586,6 +588,7 @@ impl AppState {
             self.hw_pinned = None;
             self.hw_press = None;
             self.hw_hits.clear();
+            self.reset_hw_sys_state();
         } else {
             self.enter_page(PAGE_INSTALL);
             self.step = STEP_IMAGE;

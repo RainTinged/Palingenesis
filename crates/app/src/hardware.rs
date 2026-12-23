@@ -8,16 +8,20 @@ use windows::Win32::Foundation::RECT;
 
 use crate::format::{cap_text, gib1};
 
-use palingenesis_core::hw::{CpuInfo, MemoryInfo, PartInfo, PartKind, PartStyle, Snapshot};
+use palingenesis_core::hw::{
+    CpuInfo, InstalledOs, MemoryInfo, OsInfo, PartInfo, PartKind, PartStyle, Snapshot, VolumeRef,
+};
 use palingenesis_ui::canvas::Canvas;
 use palingenesis_ui::sprites::SpriteId;
 use palingenesis_ui::theme::{brighten, rgb, Theme, W_BODY, W_MEDIUM, W_STRONG, W_TITLE};
+use palingenesis_ui::widgets::{self, BtnState, BtnVariant};
 
 use crate::sem;
 use crate::state::{Action, AppState, ElemKind, HwHit};
 
 const HERO_TOP: u32 = rgb(0x0D, 0x1F, 0x32);
 const HERO_BOTTOM: u32 = rgb(0x13, 0x42, 0x5C);
+const HERO_CARD_BORDER: u32 = rgb(0x28, 0x47, 0x5D);
 const HERO_INK: u32 = rgb(0xF4, 0xFA, 0xFF);
 const HERO_EDITION: u32 = rgb(0xDD, 0xEA, 0xF5);
 const HERO_KICKER: u32 = rgb(0xC1, 0xD5, 0xE5);
@@ -27,9 +31,21 @@ const HERO_DIVIDER: u32 = rgb(0x2B, 0x47, 0x5E);
 const HERO_BADGE_BG: u32 = rgb(0x21, 0x41, 0x59);
 const HERO_BADGE_LINE: u32 = rgb(0x3D, 0x5C, 0x73);
 const HERO_CHIP_BG: u32 = rgb(0x1C, 0x3C, 0x54);
+const HERO_ACCENT_BG: u32 = rgb(0x0E, 0x2A, 0x33);
+const HERO_ACCENT_LINE: u32 = rgb(0x15, 0x5E, 0x6E);
+const HERO_ACCENT_INK: u32 = rgb(0x22, 0xD3, 0xEE);
+const HERO_WARN_BG: u32 = rgb(0x3A, 0x2A, 0x0E);
+const HERO_WARN_LINE: u32 = rgb(0x6B, 0x4A, 0x12);
+const HERO_WARN_INK: u32 = rgb(0xFB, 0xBF, 0x24);
 const ARC_CYAN: u32 = rgb(0x5A, 0xC3, 0xDF);
 const ARC_TRACK: u32 = rgb(0x43, 0x7E, 0x97);
 const ARC_INK: u32 = rgb(0x9F, 0xD4, 0xE6);
+const ARC_CYAN_DIM: u32 = rgb(0x4E, 0x7B, 0x8E);
+const ARC_TRACK_DIM: u32 = rgb(0x2E, 0x46, 0x56);
+const ARC_INK_DIM: u32 = rgb(0x6E, 0x88, 0x98);
+const SYS_ROW_BG: u32 = rgb(0x10, 0x13, 0x1C);
+const SYS_RADIO_LINE: u32 = rgb(0x52, 0x6D, 0x82);
+const SYS_TAG_LINE_SEL: u32 = rgb(0x1F, 0x6F, 0x80);
 
 const CPU_BG: u32 = rgb(0xEA, 0xF2, 0xFF);
 const CPU_FG: u32 = rgb(0x2A, 0x67, 0xD8);
@@ -230,17 +246,120 @@ fn part_color(kind: PartKind) -> u32 {
     }
 }
 
-fn part_name(p: &PartInfo) -> String {
+fn part_name_kind(p: &PartInfo, kind: PartKind) -> String {
     if let Some(c) = p.letter {
         return format!("{c}:");
     }
-    match p.kind {
+    match kind {
         PartKind::Esp => "ESP".to_string(),
         PartKind::Msr => "MSR".to_string(),
         PartKind::Recovery => "恢复".to_string(),
         PartKind::System => "系统".to_string(),
         PartKind::Data => "数据".to_string(),
         PartKind::Other => "分区".to_string(),
+    }
+}
+
+/// 版本胶囊的统一口径：Build + UBR（桌面与 PE 共用）。缺少 Build 时不显示。
+fn build_badge_text(os: &OsInfo) -> Option<String> {
+    let b = os
+        .build
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())?;
+    Some(match os.ubr {
+        Some(u) => format!("Build {b}.{u}"),
+        None => format!("Build {b}"),
+    })
+}
+
+fn disk_letter_text(disk: u32, letter: Option<char>) -> String {
+    match letter {
+        Some(c) => format!("磁盘 {disk} · {c}:"),
+        None => format!("磁盘 {disk}"),
+    }
+}
+
+fn volume_disk_text(v: &VolumeRef) -> String {
+    disk_letter_text(v.disk, v.letter)
+}
+
+fn os_secondary(title: &str, os: &OsInfo) -> Option<String> {
+    os.edition
+        .as_deref()
+        .map(|e| edition_text(e, title))
+        .filter(|e| !e.is_empty() && !title.eq_ignore_ascii_case(e))
+}
+
+fn installed_title(item: &InstalledOs) -> String {
+    if item.partial {
+        return "Windows".to_string();
+    }
+    let title = os_title(&item.os);
+    match os_secondary(&title, &item.os) {
+        Some(ed) => format!("{title} {ed}"),
+        None => title,
+    }
+}
+
+fn installed_meta(item: &InstalledOs) -> String {
+    let mut parts = Vec::new();
+    if item.partial {
+        parts.push("版本信息读取失败".to_string());
+    } else if let Some(v) = item
+        .os
+        .display_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        parts.push(format!("版本 {v}"));
+    }
+    if let Some(b) = build_badge_text(&item.os) {
+        parts.push(b);
+    }
+    if let Some(a) = item.os.arch {
+        parts.push(a.label().to_string());
+    }
+    if parts.is_empty() {
+        "—".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn sys_row_bg(t: &Theme) -> u32 {
+    pick(t, rgb(0xF7, 0xF9, 0xFB), SYS_ROW_BG)
+}
+
+struct SysListMetrics {
+    rows_h: i32,
+    view_h: i32,
+    max_scroll: i32,
+}
+
+/// 多系统切换弹层的列表可视高度：最多 4 行（含 8px 行距），其余在列表内滚动。
+fn sys_list_metrics(n: usize, row_h: i32, row_gap: i32, max_view_h: i32) -> SysListMetrics {
+    let n_i = n as i32;
+    let rows_h = n_i * row_h + (n_i - 1).max(0) * row_gap;
+    let view_h = rows_h.min(max_view_h);
+    SysListMetrics {
+        rows_h,
+        view_h,
+        max_scroll: (rows_h - view_h).max(0),
+    }
+}
+
+fn sys_radio_line(t: &Theme) -> u32 {
+    pick(t, rgb(0x8A, 0x93, 0xA0), SYS_RADIO_LINE)
+}
+
+fn intersect_rect(a: &RECT, b: &RECT) -> RECT {
+    RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
     }
 }
 
@@ -675,15 +794,19 @@ unsafe fn tint_card(c: &Canvas, t: &Theme, r: &RECT, color: u32, alpha: u8) {
 }
 
 unsafe fn draw_hero(
+    app: &mut AppState,
     c: &Canvas,
     t: &Theme,
     s: &Snapshot,
+    item: Option<&InstalledOs>,
     r: &RECT,
     anim: bool,
     p: f32,
     scan_delay: f32,
     orbit_deg: f32,
 ) {
+    let pe = s.pe;
+    let empty = pe && item.is_none();
     c.sprite(SpriteId::CardDark, r);
     let inner = rc(
         r.left + 1,
@@ -699,6 +822,9 @@ unsafe fn draw_hero(
         (0.0, 0.0),
         (1.0, 1.0),
     );
+    if pe {
+        c.round_stroke(r, HERO_CARD_BORDER, t.radius_lg, z(t, 1).max(1));
+    }
     // 背景只使用整卡斜向渐变（左上深 -> 右下浅）。此前右侧额外叠了一块硬边半透明
     // 矩形，左缘没有羽化，看起来像把卡片切成一半，已移除。
 
@@ -707,9 +833,17 @@ unsafe fn draw_hero(
     let top = r.top + pad;
     let right = r.right - pad;
     let inner_w = right - px;
+    // 顶部标题行所有元素（图标 / 标题 / 胶囊）共用同一条垂直中轴。
+    let row_cy = top + z(t, 12);
     // 角落的「硬件护照」装饰：轨道 + 芯片 + 少量点阵，全部落在右侧，不压文字。
     let ocx = r.right - z(t, 51);
     let ocy = r.top + z(t, 120);
+    let (arc_track, arc_cyan, arc_ink) = if empty {
+        (ARC_TRACK_DIM, ARC_CYAN_DIM, ARC_INK_DIM)
+    } else {
+        (ARC_TRACK, ARC_CYAN, ARC_INK)
+    };
+    let (track_a, cyan_a) = if empty { (38u8, 88u8) } else { (80u8, 200u8) };
     c.arc(
         ocx,
         ocy,
@@ -717,8 +851,8 @@ unsafe fn draw_hero(
         z(t, 1) as f32,
         0.0,
         360.0,
-        ARC_TRACK,
-        80,
+        arc_track,
+        track_a,
     );
     c.arc(
         ocx,
@@ -727,8 +861,8 @@ unsafe fn draw_hero(
         z(t, 1) as f32,
         12.0,
         76.0,
-        ARC_TRACK,
-        80,
+        arc_track,
+        track_a,
     );
     c.arc(
         ocx,
@@ -737,8 +871,8 @@ unsafe fn draw_hero(
         z(t, 1) as f32,
         192.0,
         72.0,
-        ARC_TRACK,
-        80,
+        arc_track,
+        track_a,
     );
     // 高亮弧按时间持续旋转（18°/s），不再随扫描动效结束而跳回起点。
     c.arc(
@@ -748,121 +882,256 @@ unsafe fn draw_hero(
         z(t, 2) as f32,
         -78.0 + orbit_deg,
         206.0,
-        ARC_CYAN,
-        200,
+        arc_cyan,
+        cyan_a,
     );
     let chip = rc(ocx - z(t, 8), ocy - z(t, 8), z(t, 16), z(t, 16));
     c.round_stroke(
         &chip,
-        ARC_INK,
+        arc_ink,
         z(t, 4),
         (z(t, 2) as f32 / 1.5).max(1.0) as i32,
     );
     for u in [-4, 0, 4] {
         let dx = ocx + z(t, u);
         let dy = ocy + z(t, u);
-        c.line(dx, ocy - z(t, 10), dx, ocy - z(t, 8), ARC_INK, 1);
-        c.line(dx, ocy + z(t, 8), dx, ocy + z(t, 10), ARC_INK, 1);
-        c.line(ocx - z(t, 10), dy, ocx - z(t, 8), dy, ARC_INK, 1);
-        c.line(ocx + z(t, 8), dy, ocx + z(t, 10), dy, ARC_INK, 1);
+        c.line(dx, ocy - z(t, 10), dx, ocy - z(t, 8), arc_ink, 1);
+        c.line(dx, ocy + z(t, 8), dx, ocy + z(t, 10), arc_ink, 1);
+        c.line(ocx - z(t, 10), dy, ocx - z(t, 8), dy, arc_ink, 1);
+        c.line(ocx + z(t, 8), dy, ocx + z(t, 10), dy, arc_ink, 1);
     }
+    let (sat_a, sat_b, sat_c) = if empty {
+        (55u8, 38u8, 29u8)
+    } else {
+        (130, 90, 70)
+    };
     c.round_rect_alpha(
         &rc(ocx + z(t, 34), ocy - z(t, 34), z(t, 4), z(t, 4)),
-        ARC_CYAN,
+        arc_cyan,
         z(t, 2),
-        130,
+        sat_a,
     );
     c.round_rect_alpha(
         &rc(ocx - z(t, 51), ocy + z(t, 25), z(t, 3), z(t, 3)),
-        ARC_CYAN,
+        arc_cyan,
         z(t, 2),
-        90,
+        sat_b,
     );
     c.round_rect_alpha(
         &rc(ocx - z(t, 39), ocy - z(t, 52), z(t, 3), z(t, 3)),
-        ARC_CYAN,
+        arc_cyan,
         z(t, 2),
-        70,
+        sat_c,
     );
 
     // 标题行
-    let kick_fs = z(t, 12);
-    let icon_s = z(t, 15);
-    icon(c, Icon::Monitor, px, top + z(t, 1), icon_s, ARC_INK);
-    let base = box_base(c, top, z(t, 24), kick_fs, W_STRONG, false);
+    let kick_fs = z(t, 16);
+    let icon_s = z(t, 18);
+    let kick_icon_col = if pe { HERO_INK } else { ARC_INK };
+    let icon_y = row_cy - (icon_s as f32 * 0.48).round() as i32;
+    icon(c, Icon::Monitor, px, icon_y, icon_s, kick_icon_col);
+    let kick_text = if pe {
+        "磁盘上的系统"
+    } else {
+        "本机系统"
+    };
+    let title_optical = (kick_fs as f32 * 0.10).round() as i32;
+    let base = box_base(c, top, z(t, 24), kick_fs, W_STRONG, false) - title_optical;
+    let kick_x = px + z(t, 21);
     c.text_baseline(
-        px + z(t, 21),
+        kick_x,
         base,
-        "本机系统",
+        kick_text,
         HERO_KICKER,
         kick_fs,
         W_STRONG,
         false,
     );
-    let arch = "64 位";
-    let arch_fs = z(t, 11);
-    let aw = c.measure(arch, arch_fs, W_STRONG).cx + z(t, 16);
-    let arch_rc = rc(right - aw, top, aw, z(t, 22));
-    c.round_rect(&arch_rc, HERO_CHIP_BG, HERO_BADGE_LINE, z(t, 6));
-    c.text_center(&arch_rc, arch, HERO_VALUE, arch_fs, W_STRONG);
+    if pe {
+        let text_w = c.measure(kick_text, kick_fs, W_STRONG).cx;
+        let pill_fs = z(t, 10).max(1);
+        let (pill_txt, pbg, pbd, pfg) = if item.is_none() {
+            (
+                "未识别".to_string(),
+                HERO_WARN_BG,
+                HERO_WARN_LINE,
+                HERO_WARN_INK,
+            )
+        } else if s.installed.len() >= 2 {
+            (
+                format!("{} 个系统", s.installed.len()),
+                HERO_ACCENT_BG,
+                HERO_ACCENT_LINE,
+                HERO_ACCENT_INK,
+            )
+        } else {
+            (
+                "离线读取".to_string(),
+                HERO_CHIP_BG,
+                HERO_BADGE_LINE,
+                HERO_KICKER,
+            )
+        };
+        let ph = z(t, 13);
+        let pw = c.measure(&pill_txt, pill_fs, W_STRONG).cx + z(t, 12);
+        let pill_x = kick_x + text_w + z(t, 6) + z(t, 1);
+        let pill_y = row_cy - ph / 2;
+        let pill_rc = rc(pill_x, pill_y, pw, ph);
+        c.round_rect(&pill_rc, pbg, pbd, ph / 2);
+        c.text_center(&pill_rc, &pill_txt, pfg, pill_fs, W_STRONG);
+    }
+    let arch_label: Option<&'static str> = if pe {
+        item.and_then(|it| it.os.arch).map(|a| a.label())
+    } else {
+        Some("64 位")
+    };
+    if let Some(arch) = arch_label {
+        let arch_fs = z(t, 10);
+        let aw = c.measure(arch, arch_fs, W_STRONG).cx + z(t, 16);
+        let ah = z(t, 14);
+        let arch_rc = rc(right - aw, row_cy - ah / 2, aw, ah);
+        c.round_rect(&arch_rc, HERO_CHIP_BG, HERO_BADGE_LINE, z(t, 6));
+        c.text_center(&arch_rc, arch, HERO_VALUE, arch_fs, W_STRONG);
+    }
 
     // 主标题（两行；版本号与版名分行，窄卡片内也不挤）
-    let os_title = os_title(&s.os);
-    let edition =
-        s.os.edition
-            .as_ref()
-            .map(|e| edition_text(e, &os_title))
-            .filter(|e| !e.is_empty() && !os_title.eq_ignore_ascii_case(e));
     let t1_fs = z(t, 24);
     let t2_fs = z(t, 20);
-    let t1_y = top + z(t, 26);
-    let t1_h = line_h(c, &os_title, t1_fs, W_TITLE);
-    c.text_ellipsis(
-        &rc(px, t1_y, inner_w - z(t, 12), t1_h),
-        &os_title,
-        HERO_INK,
-        t1_fs,
-        W_TITLE,
-        false,
-    );
-    let mut after_title = t1_y + t1_h;
-    if let Some(ed) = edition {
-        let t2_y = after_title - z(t, 4);
-        let t2_h = line_h(c, &ed, t2_fs, W_STRONG);
+    let after_title = if empty {
+        let e_fs = z(t, 22);
+        let e_lh = z(t, 28);
+        let ty = top + z(t, 29);
         c.text_ellipsis(
-            &rc(px, t2_y, inner_w - z(t, 12), t2_h),
-            &ed,
-            HERO_EDITION,
-            t2_fs,
-            W_STRONG,
+            &rc(px, ty, inner_w, e_lh),
+            "未检测到",
+            HERO_INK,
+            e_fs,
+            W_TITLE,
             false,
         );
-        after_title = t2_y + t2_h;
-    }
-    // 版本胶囊
-    let mut bx = px;
-    let btop = after_title + z(t, 7);
-    let bh = z(t, 22);
-    let bfs = z(t, 11);
-    let mut badge = |c: &Canvas, text: &str| {
-        let bw = c.measure(text, bfs, W_MEDIUM).cx + z(t, 16);
-        let br = rc(bx, btop, bw, bh);
-        c.round_rect(&br, HERO_BADGE_BG, HERO_BADGE_LINE, z(t, 5));
-        let base = box_base(c, btop, bh, bfs, W_MEDIUM, false);
-        c.text_baseline(bx + z(t, 8), base, text, HERO_VALUE, bfs, W_MEDIUM, false);
-        bx += bw + z(t, 7);
+        c.text_ellipsis(
+            &rc(px, ty + e_lh, inner_w, e_lh),
+            "已安装系统",
+            HERO_INK,
+            e_fs,
+            W_TITLE,
+            false,
+        );
+        let desc_fs = z(t, 12);
+        let desc_lh = z(t, 18);
+        let desc_w = (inner_w - z(t, 82)).max(0);
+        let dy = ty + e_lh * 2 + z(t, 3);
+        c.text_ellipsis(
+            &rc(px, dy, desc_w, desc_lh),
+            "磁盘上可能尚未安装 Windows，",
+            HERO_KICKER,
+            desc_fs,
+            W_BODY,
+            false,
+        );
+        c.text_ellipsis(
+            &rc(px, dy + desc_lh, desc_w, desc_lh),
+            "或系统卷已加密、无法读取。",
+            HERO_KICKER,
+            desc_fs,
+            W_BODY,
+            false,
+        );
+        0
+    } else {
+        let (title_txt, second): (String, Option<String>) =
+            if pe && item.is_some_and(|it| it.partial) {
+                ("Windows".to_string(), Some("版本信息读取失败".to_string()))
+            } else {
+                let os = if pe {
+                    &item.expect("PE hero with installed system").os
+                } else {
+                    &s.os
+                };
+                let title = os_title(os);
+                let ed = os_secondary(&title, os);
+                (title, ed)
+            };
+        let t1_y = top + z(t, 26);
+        let t1_h = line_h(c, &title_txt, t1_fs, W_TITLE);
+        c.text_ellipsis(
+            &rc(px, t1_y, inner_w - z(t, 12), t1_h),
+            &title_txt,
+            HERO_INK,
+            t1_fs,
+            W_TITLE,
+            false,
+        );
+        let mut after_title = t1_y + t1_h;
+        if let Some(ed) = second {
+            let t2_y = after_title - z(t, 4);
+            let t2_h = line_h(c, &ed, t2_fs, W_STRONG);
+            c.text_ellipsis(
+                &rc(px, t2_y, inner_w - z(t, 12), t2_h),
+                &ed,
+                HERO_EDITION,
+                t2_fs,
+                W_STRONG,
+                false,
+            );
+            after_title = t2_y + t2_h;
+        }
+        after_title
     };
-    if let Some(v) = s.os.display_version.as_ref().filter(|v| !v.is_empty()) {
-        badge(c, &format!("版本 {v}"));
-    }
-    if let Some(b) = s.os.build.as_ref().filter(|b| !b.is_empty()) {
-        badge(c, &format!("Build {b}"));
+    // 版本胶囊
+    if !empty {
+        let mut bx = px;
+        let mut by = after_title + z(t, 7);
+        let bh = z(t, 22);
+        let bfs = z(t, 11);
+        let badge_gap = z(t, 7);
+        let row_gap = z(t, 5);
+        // 版本 / Build 胶囊右侧要给英雄卡动画留出空间，放不下就换行。
+        let max_x = r.right - z(t, 102);
+        let badge_bg = if pe { HERO_CHIP_BG } else { HERO_BADGE_BG };
+        let mut badge = |c: &Canvas, text: &str| {
+            let bw = c.measure(text, bfs, W_MEDIUM).cx + z(t, 16);
+            if bx > px && bx + bw > max_x {
+                bx = px;
+                by += bh + row_gap;
+            }
+            let br = rc(bx, by, bw, bh);
+            c.round_rect(&br, badge_bg, HERO_BADGE_LINE, z(t, 5));
+            let base = box_base(c, by, bh, bfs, W_MEDIUM, false);
+            c.text_baseline(bx + z(t, 8), base, text, HERO_VALUE, bfs, W_MEDIUM, false);
+            bx += bw + badge_gap;
+        };
+        let (os, partial) = match (pe, item) {
+            (true, Some(it)) => (Some(&it.os), it.partial),
+            (false, _) => (Some(&s.os), false),
+            (true, None) => (None, false),
+        };
+        if let Some(os) = os {
+            if !partial {
+                let ver = if pe {
+                    os.display_version.as_deref().map(str::trim)
+                } else {
+                    os.display_version.as_deref()
+                };
+                if let Some(v) = ver.filter(|v| !v.is_empty()) {
+                    badge(c, &format!("版本 {v}"));
+                }
+            }
+            if let Some(b) = build_badge_text(os) {
+                badge(c, &b);
+            }
+        }
     }
 
     // 底部两行：主板 / 当前系统盘
     let foot_f = z(t, 12);
     let row_h = z(t, 18);
-    let disk_txt = current_disk_text(s);
+    let disk_txt = if pe {
+        item.map(|it| volume_disk_text(&it.volume))
+            .unwrap_or_default()
+    } else {
+        current_disk_text(s)
+    };
     let board_txt = board_text(&s.board);
     let foot_rows_h = row_h * 2 + z(t, 4);
     let foot_top = r.bottom - pad - foot_rows_h;
@@ -870,9 +1139,10 @@ unsafe fn draw_hero(
     c.fill(&rc(px, divider_y, inner_w, 1), HERO_DIVIDER);
     let base1 = box_base(c, foot_top, row_h, foot_f, W_BODY, false);
     c.text_baseline(px, base1, "主板", HERO_FAINT, foot_f, W_BODY, false);
-    let val_x = px + z(t, 40);
+    let label_gap = z(t, 6);
+    let board_x = px + c.measure("主板", foot_f, W_BODY).cx + label_gap;
     c.text_ellipsis(
-        &rc(val_x, foot_top, right - val_x, row_h),
+        &rc(board_x, foot_top, right - board_x, row_h),
         &board_txt,
         HERO_VALUE,
         foot_f,
@@ -882,15 +1152,28 @@ unsafe fn draw_hero(
     let row2 = foot_top + row_h + z(t, 4);
     let base2 = box_base(c, row2, row_h, foot_f, W_BODY, false);
     c.text_baseline(px, base2, "系统盘", HERO_FAINT, foot_f, W_BODY, false);
+    let sys_x = px + c.measure("系统盘", foot_f, W_BODY).cx + label_gap;
+
+    let show_switch = pe && item.is_some() && s.installed.len() >= 2;
+    let sw_w = z(t, 52);
+    let sw_h = z(t, 18);
+    let sw_rc = rc(right - sw_w, row2, sw_w, sw_h);
+    let sys_text_right = if show_switch {
+        sw_rc.left - z(t, 6)
+    } else {
+        right
+    };
+
     if !disk_txt.is_empty() {
-        c.round_rect(
-            &rc(val_x, row2 + row_h / 2 - z(t, 2), z(t, 5), z(t, 5)),
-            ARC_CYAN,
-            ARC_CYAN,
-            z(t, 2),
-        );
+        let dot = z(t, 5);
+        let (asc, desc) = c.ink_metrics(foot_f, W_BODY);
+        let ink_cy = base2 as f32 + (desc - asc) / 2.0;
+        let dot_y = (ink_cy - dot as f32 / 2.0).round() as i32;
+        let dot_r = ((dot as f32) / 2.0).round() as i32;
+        c.round_rect(&rc(sys_x, dot_y, dot, dot), ARC_CYAN, ARC_CYAN, dot_r);
+        let txt_x = sys_x + dot + label_gap;
         c.text_ellipsis(
-            &rc(val_x + z(t, 11), row2, right - val_x - z(t, 11), row_h),
+            &rc(txt_x, row2, (sys_text_right - txt_x).max(0), row_h),
             &disk_txt,
             HERO_VALUE,
             foot_f,
@@ -898,14 +1181,57 @@ unsafe fn draw_hero(
             false,
         );
     } else {
+        let empty_col = if pe { HERO_FAINT } else { HERO_VALUE };
         c.text_ellipsis(
-            &rc(val_x, row2, right - val_x, row_h),
+            &rc(sys_x, row2, (sys_text_right - sys_x).max(0), row_h),
             "—",
-            HERO_VALUE,
+            empty_col,
             foot_f,
             W_BODY,
             false,
         );
+    }
+
+    if show_switch {
+        let sid = app.elems.len();
+        let hovered = app.hover == Some(sid);
+        let pressed = app.pressed == Some(sid);
+        let (sbg, sbd) = if pressed {
+            (rgb(0x0A, 0x20, 0x27), HERO_ACCENT_INK)
+        } else if hovered {
+            (rgb(0x11, 0x33, 0x3F), HERO_ACCENT_INK)
+        } else {
+            (HERO_ACCENT_BG, HERO_ACCENT_LINE)
+        };
+        c.round_rect(&sw_rc, sbg, sbd, z(t, 4));
+        let sw_text = "切换";
+        let sw_fs = ((z(t, 10) + z(t, 11)) / 2).max(1);
+        let tw = c.measure(sw_text, sw_fs, W_STRONG).cx;
+        let chev = z(t, 8);
+        let gap = z(t, 2);
+        let content_w = tw + gap + chev;
+        let tx = sw_rc.left + (sw_w - content_w).max(0) / 2;
+        let sb = box_base(c, sw_rc.top, sw_h, sw_fs, W_STRONG, false);
+        c.text_baseline(tx, sb, sw_text, HERO_ACCENT_INK, sw_fs, W_STRONG, false);
+        let chx = tx + tw + gap;
+        let chy = sw_rc.top + (sw_h - chev) / 2 + z(t, 1) / 2;
+        let k = t.dpi as f32 / 96.0;
+        let pts = [
+            (
+                chx + (1.4 * k).round() as i32,
+                chy + (2.6 * k).round() as i32,
+            ),
+            (
+                chx + (4.0 * k).round() as i32,
+                chy + (5.2 * k).round() as i32,
+            ),
+            (
+                chx + (6.6 * k).round() as i32,
+                chy + (2.6 * k).round() as i32,
+            ),
+        ];
+        c.polyline(&pts, HERO_ACCENT_INK, ((1.4 * k).round() as i32).max(1));
+        app.push(ElemKind::Act(Action::HwSysOpen), sw_rc, true, true);
     }
 
     draw_sheen(c, t, r, anim, p, scan_delay, SHEEN_CYAN, 34);
@@ -1072,10 +1398,8 @@ fn current_disk_text(s: &Snapshot) -> String {
     let Some(d) = s.current_disk() else {
         return String::new();
     };
-    match d.parts.iter().find(|p| p.current).and_then(|p| p.letter) {
-        Some(c) => format!("磁盘 {} · {c}:", d.index),
-        None => format!("磁盘 {}", d.index),
-    }
+    let letter = d.parts.iter().find(|p| p.current).and_then(|p| p.letter);
+    disk_letter_text(d.index, letter)
 }
 
 unsafe fn draw_sheen(
@@ -1820,8 +2144,27 @@ struct DiskView {
     rows: Vec<PartView>,
 }
 
-fn disk_views(s: &Snapshot) -> Vec<DiskView> {
-    let current_disk = s.current_disk().map(|d| d.index);
+#[cfg(debug_assertions)]
+fn current_part_sel(s: &Snapshot, item: Option<&InstalledOs>) -> Option<u64> {
+    if s.pe {
+        let it = item?;
+        let d = s.disks.iter().find(|d| d.index == it.volume.disk)?;
+        let i = d.parts.iter().position(|p| p.offset == it.volume.offset)?;
+        Some(part_id(d.index, i))
+    } else {
+        let d = s.current_disk()?;
+        let i = d.parts.iter().position(|p| p.current)?;
+        Some(part_id(d.index, i))
+    }
+}
+
+fn disk_views(s: &Snapshot, item: Option<&InstalledOs>) -> Vec<DiskView> {
+    let pe = s.pe;
+    let current_disk = if pe {
+        item.map(|it| it.volume.disk)
+    } else {
+        s.current_disk().map(|d| d.index)
+    };
     let mut out = Vec::new();
     for d in s.disks.iter().filter(|d| !d.removable) {
         let style = match d.style {
@@ -1844,21 +2187,32 @@ fn disk_views(s: &Snapshot) -> Vec<DiskView> {
         let mut rows = Vec::new();
         for (i, p) in d.parts.iter().enumerate() {
             let id = part_id(d.index, i);
-            let color = part_color(p.kind);
-            let name = part_name(p);
+            let is_cur = if pe {
+                item.map(|it| it.volume.disk == d.index && it.volume.offset == p.offset)
+                    .unwrap_or(false)
+            } else {
+                p.current
+            };
+            let kind = if is_cur && p.kind == PartKind::Data {
+                PartKind::System
+            } else {
+                p.kind
+            };
+            let color = part_color(kind);
+            let name = part_name_kind(p, kind);
             let cap = cap_text(p.size);
             let tag = p.label.clone().unwrap_or_default();
-            let data_like = matches!(p.kind, PartKind::System | PartKind::Data);
+            let data_like = matches!(kind, PartKind::System | PartKind::Data);
             let low = data_like && p.free.map(|f| f < 20 * (1 << 30)).unwrap_or(false);
-            let status = if p.current {
+            let status = if is_cur {
                 "当前系统".to_string()
             } else if p.locked {
                 "已锁定".to_string()
             } else if low {
                 "空间紧张".to_string()
-            } else if p.kind == PartKind::Recovery {
+            } else if kind == PartKind::Recovery {
                 "WinRE".to_string()
-            } else if p.kind == PartKind::Esp {
+            } else if kind == PartKind::Esp {
                 "引导分区".to_string()
             } else {
                 String::new()
@@ -1870,11 +2224,11 @@ fn disk_views(s: &Snapshot) -> Vec<DiskView> {
             };
             let tip_title = if !tag.is_empty() {
                 format!("{name} {tag}")
-            } else if p.kind == PartKind::Esp {
+            } else if kind == PartKind::Esp {
                 format!("{name} 引导分区")
-            } else if p.kind == PartKind::Msr {
+            } else if kind == PartKind::Msr {
                 "MSR 保留分区".to_string()
-            } else if p.kind == PartKind::Recovery {
+            } else if kind == PartKind::Recovery {
                 "恢复分区".to_string()
             } else {
                 name.clone()
@@ -1900,7 +2254,7 @@ fn disk_views(s: &Snapshot) -> Vec<DiskView> {
                 bl: bl.clone(),
                 bl_kind,
                 status: status.clone(),
-                warn: p.current || p.locked || low,
+                warn: is_cur || p.locked || low,
                 tip_title: tip_title.clone(),
                 tip_meta: tip_meta.clone(),
             });
@@ -3199,6 +3553,306 @@ unsafe fn draw_tooltip(
     }
 }
 
+/// PE 多系统切换弹层：选择要在硬件信息页查看的已安装系统。
+/// 只影响本页显示，不修改启动项；由顶层绘制调用，覆盖标题栏以下区域。
+pub(crate) unsafe fn hw_sys_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
+    if !app.hw_sys_open {
+        return;
+    }
+    let Some(snap) = app.hw.clone() else {
+        app.clear_hw_sys_modal();
+        return;
+    };
+    let s = snap.as_ref();
+    if !s.pe || s.installed.len() < 2 || app.page != crate::state::PAGE_HARDWARE {
+        app.clear_hw_sys_modal();
+        return;
+    }
+    let px = |v: i32| z(t, v);
+    let n = s.installed.len();
+    app.hw_sys_draft = app.hw_sys_draft.min(n - 1);
+    let draft = app.hw_sys_draft;
+
+    c.fill_alpha(area, 0x0B0D12, 54);
+
+    let area_w = area.right - area.left;
+    let card_w = px(560).min((area_w - px(36)).max(px(320)));
+    let pad_top = px(22);
+    let pad_x = px(24);
+    let pad_bottom = px(20);
+    let inner_w = card_w - pad_x * 2;
+    let title_h = px(26);
+    let gap_title_sub = px(4);
+    let sub_h = px(20);
+    let gap_list = px(14);
+    let row_h = px(64);
+    let row_gap = px(8);
+    let max_view_h = row_h * 4 + row_gap * 3;
+    let SysListMetrics {
+        rows_h,
+        view_h,
+        max_scroll,
+    } = sys_list_metrics(n, row_h, row_gap, max_view_h);
+    let gap_rule = px(16);
+    let rule_h = px(1).max(1);
+    let gap_actions = px(14);
+    let btn_h = t.btn_h;
+    // 22 + 26 + 4 + 20 + 14 + rows + 16 + 1 + 14 + 33 + 20；2 行时 rows=136，合计 306。
+    let card_h = pad_top
+        + title_h
+        + gap_title_sub
+        + sub_h
+        + gap_list
+        + view_h
+        + gap_rule
+        + rule_h
+        + gap_actions
+        + btn_h
+        + pad_bottom;
+    let cx = (area.left + area.right) / 2;
+    let cy = (area.top + area.bottom) / 2;
+    let card = rc(cx - card_w / 2, cy - card_h / 2, card_w, card_h);
+
+    // 全屏遮罩点击关闭；卡片本体吞掉点击（不穿透到下层）；行与按钮随后登记，命中优先。
+    app.push(ElemKind::Act(Action::HwSysCancel), *area, true, false);
+    c.sprite(SpriteId::Bar, &card);
+    app.push(ElemKind::Blank, card, true, false);
+
+    // 标题 / 副标题使用固定行高盒，保住样张的精确几何。
+    let title_rc = rc(card.left + pad_x, card.top + pad_top, inner_w, title_h);
+    c.text_ellipsis(
+        &title_rc,
+        "检测到多个 Windows",
+        t.ink,
+        px(18),
+        W_TITLE,
+        false,
+    );
+    let sub_top = title_rc.bottom + gap_title_sub;
+    let sub_rc = rc(card.left + pad_x, sub_top, inner_w, sub_h);
+    c.text_ellipsis(
+        &sub_rc,
+        "选择要在硬件信息中查看的系统。只影响此页显示，不会修改启动项。",
+        t.ink2,
+        px(13),
+        W_BODY,
+        false,
+    );
+
+    let list_top = sub_rc.bottom + gap_list;
+    let view = rc(card.left + pad_x, list_top, inner_w, view_h);
+    let mut scroll = app.hw_sys_scroll.clamp(0, max_scroll);
+    if app.hw_sys_reveal {
+        let row_step = row_h + row_gap;
+        let sel_top = draft as i32 * row_step;
+        let sel_bottom = sel_top + row_h;
+        if sel_top < scroll {
+            scroll = sel_top;
+        } else if sel_bottom > scroll + view_h {
+            scroll = sel_bottom - view_h;
+        }
+        scroll = scroll.clamp(0, max_scroll);
+        app.hw_sys_reveal = false;
+    }
+    app.hw_sys_scroll = scroll;
+    app.hw_sys_max = max_scroll;
+
+    let row_pad_x = px(14);
+    let radio_sz = px(16);
+    let radio_gap = px(12);
+    let title_fs = px(14);
+    let title_lh = px(20);
+    let meta_fs = px(12);
+    let meta_lh = px(18);
+    let meta_gap = px(2);
+    let content_h = title_lh + meta_gap + meta_lh;
+    let content_top_off = ((row_h - content_h) / 2).max(0);
+    let tag_h = px(20);
+    let tag_fs = px(11);
+    let gap_side = px(8);
+    let gap_main = px(12);
+    let disk_fs = px(12);
+    let disk_lh = px(18);
+
+    let scroll_gutter = if max_scroll > 0 { px(14) } else { 0 };
+    let row_w = inner_w - scroll_gutter;
+    let clip = if view.bottom > view.top && view.right > view.left {
+        Some(c.clip(&view))
+    } else {
+        None
+    };
+
+    for (i, it) in s.installed.iter().enumerate() {
+        let row_top = view.top - scroll + i as i32 * (row_h + row_gap);
+        let row_rc = rc(view.left, row_top, row_w, row_h);
+        let visible = row_top < view.bottom && row_top + row_h > view.top;
+        let selected = i == draft;
+        if visible {
+            let (rbg, rbd) = if selected {
+                (t.accent_soft, t.accent_line)
+            } else {
+                (sys_row_bg(t), t.line)
+            };
+            c.round_rect(&row_rc, rbg, rbd, t.radius_lg);
+
+            // 单选圈：选中为 accent 描边 + 8px 内点 + 3px 外晕。
+            let radio = rc(
+                row_rc.left + row_pad_x,
+                row_top + (row_h - radio_sz) / 2,
+                radio_sz,
+                radio_sz,
+            );
+            if selected {
+                let glow = px(3);
+                let glow_rc = rc(
+                    radio.left - glow,
+                    radio.top - glow,
+                    radio_sz + glow * 2,
+                    radio_sz + glow * 2,
+                );
+                c.round_rect_alpha(&glow_rc, t.accent, (radio_sz + glow * 2) / 2, 26);
+                c.round_rect(&radio, rbg, t.accent, radio_sz / 2);
+                let dot = px(8);
+                let dot_rc = rc(
+                    radio.left + (radio_sz - dot) / 2,
+                    radio.top + (radio_sz - dot) / 2,
+                    dot,
+                    dot,
+                );
+                c.round_rect(&dot_rc, t.accent, t.accent, dot / 2);
+            } else {
+                c.round_rect(&radio, rbg, sys_radio_line(t), radio_sz / 2);
+            }
+
+            // 右侧：磁盘文本 + 启动项标签（仅 BCD 默认启动项）。
+            let side_right = row_rc.right - row_pad_x;
+            let side_cy = row_top + row_h / 2;
+            let tag_text = "当前启动项";
+            let tag_w = if it.boot {
+                c.measure(tag_text, tag_fs, W_STRONG).cx + px(16)
+            } else {
+                0
+            };
+            let tag_rc = rc(side_right - tag_w, side_cy - tag_h / 2, tag_w, tag_h);
+            let disk_right = if it.boot {
+                tag_rc.left - gap_side
+            } else {
+                side_right
+            };
+            let disk_text = volume_disk_text(&it.volume);
+            let disk_w = c.measure(&disk_text, disk_fs, W_BODY).cx;
+
+            let text_x = row_rc.left + row_pad_x + radio_sz + radio_gap;
+            let text_w = (disk_right - disk_w - gap_main - text_x).max(0);
+            let title_text = installed_title(it);
+            let meta_text = installed_meta(it);
+            c.text_ellipsis(
+                &rc(text_x, row_top + content_top_off, text_w, title_lh),
+                &title_text,
+                t.ink,
+                title_fs,
+                W_STRONG,
+                false,
+            );
+            c.text_ellipsis(
+                &rc(
+                    text_x,
+                    row_top + content_top_off + title_lh + meta_gap,
+                    text_w,
+                    meta_lh,
+                ),
+                &meta_text,
+                t.ink2,
+                meta_fs,
+                W_BODY,
+                false,
+            );
+            let disk_col = if selected { HERO_KICKER } else { t.ink2 };
+            c.text_ellipsis(
+                &rc(disk_right - disk_w, side_cy - disk_lh / 2, disk_w, disk_lh),
+                &disk_text,
+                disk_col,
+                disk_fs,
+                W_BODY,
+                false,
+            );
+            if it.boot {
+                let tbd = if selected {
+                    SYS_TAG_LINE_SEL
+                } else {
+                    t.accent_line
+                };
+                c.round_rect(&tag_rc, t.accent_soft, tbd, t.radius_sm);
+                c.text_center(&tag_rc, tag_text, t.accent, tag_fs, W_STRONG);
+            }
+        }
+        // 不可见行也登记（禁用 + 裁空），保持悬停 id 与可见行一致、不会穿透到集合外。
+        let hit_rc = intersect_rect(&row_rc, &view);
+        let enabled = visible && hit_rc.right > hit_rc.left && hit_rc.bottom > hit_rc.top;
+        app.push(ElemKind::Act(Action::HwSysDraft(i)), hit_rc, enabled, false);
+    }
+
+    if let Some(clip) = clip {
+        c.restore_clip(clip);
+    }
+
+    // 列表内滚动条：仅内容超高时显示。
+    if max_scroll > 0 && view_h > 0 {
+        let track_w = px(4);
+        let track_x = view.right - px(5) - track_w;
+        let track = rc(track_x, view.top + px(3), track_w, (view_h - px(6)).max(1));
+        c.round_rect(&track, t.line, t.line, track_w / 2);
+        let thumb_h = (view_h * view_h / rows_h.max(1))
+            .max(px(24))
+            .min(track.bottom - track.top);
+        let travel = (track.bottom - track.top - thumb_h).max(0);
+        let thumb_y = track.top + travel * scroll / max_scroll.max(1);
+        let thumb = rc(track.left, thumb_y, track_w, thumb_h.max(1));
+        c.round_rect(&thumb, t.sbar, t.sbar, track_w / 2);
+    }
+
+    let rule_y = list_top + view_h + gap_rule;
+    c.fill(&rc(card.left + pad_x, rule_y, inner_w, rule_h), t.line);
+
+    let btn_y = rule_y + rule_h + gap_actions;
+    let cancel_label = "取消";
+    let confirm_label = "查看此系统";
+    let confirm_w = crate::screens::btn_w(c, t, confirm_label, false);
+    let confirm_rc = rc(card.right - pad_x - confirm_w, btn_y, confirm_w, btn_h);
+    let cancel_w = crate::screens::btn_w(c, t, cancel_label, false);
+    let cancel_rc = rc(confirm_rc.left - px(10) - cancel_w, btn_y, cancel_w, btn_h);
+
+    let cid = app.elems.len();
+    widgets::button(
+        c,
+        t,
+        &cancel_rc,
+        cancel_label,
+        BtnVariant::Ghost,
+        BtnState {
+            hovered: app.hover == Some(cid),
+            pressed: app.pressed == Some(cid),
+            enabled: true,
+        },
+    );
+    app.push(ElemKind::Act(Action::HwSysCancel), cancel_rc, true, false);
+
+    let kid = app.elems.len();
+    widgets::button(
+        c,
+        t,
+        &confirm_rc,
+        confirm_label,
+        BtnVariant::Primary,
+        BtnState {
+            hovered: app.hover == Some(kid),
+            pressed: app.pressed == Some(kid),
+            enabled: true,
+        },
+    );
+    app.push(ElemKind::Act(Action::HwSysConfirm), confirm_rc, true, false);
+}
+
 // ---------- 入口 ----------
 
 pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
@@ -3218,6 +3872,25 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
         return draw_skeleton(c, t, w, y);
     };
     let s = snap.as_ref();
+    // PE 下按界面所选已安装系统展示；devices 变化后下标越界时夹紧，空列表归零。
+    if s.pe {
+        let n = s.installed.len();
+        if n == 0 {
+            app.hw_sys_sel = 0;
+        } else if app.hw_sys_sel >= n {
+            app.hw_sys_sel = n - 1;
+        }
+        if app.hw_sys_open && n < 2 {
+            app.clear_hw_sys_modal();
+        }
+    }
+    let item: Option<&InstalledOs> = if s.pe {
+        s.installed.get(app.hw_sys_sel)
+    } else {
+        None
+    };
+    #[cfg(debug_assertions)]
+    let current_part = current_part_sel(s, item);
     let anim = app.hw_anim_t0.is_some();
     let p = if let Some(t0) = app.hw_anim_t0 {
         (t0.elapsed().as_secs_f32() * 1000.0 / SCAN_MS).clamp(0.0, 1.0)
@@ -3233,10 +3906,8 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
         let mut h = app.hw_hover;
         // QA：--hw-hover-current 时把当前系统分区强制置为悬停态，便于截图核对条形 ↔ 行联动。
         if std::env::args().any(|a| a == "--hw-hover-current") {
-            if let Some(d) = s.current_disk() {
-                if let Some(i) = d.parts.iter().position(|p| p.current) {
-                    h = Some(part_id(d.index, i));
-                }
+            if let Some(id) = current_part {
+                h = Some(id);
             }
         }
         h
@@ -3248,10 +3919,8 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
         let mut p = app.hw_pinned;
         // QA：--hw-pin-current 模拟“点击固定当前系统分区”，便于截图核对固定态。
         if std::env::args().any(|a| a == "--hw-pin-current") {
-            if let Some(d) = s.current_disk() {
-                if let Some(i) = d.parts.iter().position(|p| p.current) {
-                    p = Some(part_id(d.index, i));
-                }
+            if let Some(id) = current_part {
+                p = Some(id);
             }
         }
         p
@@ -3270,14 +3939,14 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     }
 
     let (hero, cpu, fw, mem, disk) = bento_rects(t, w, y);
-    draw_hero(c, t, s, &hero, anim, p, 0.0, orbit_deg);
+    draw_hero(app, c, t, s, item, &hero, anim, p, 0.0, orbit_deg);
     draw_cpu(c, t, s, &cpu, anim, p, 0.045);
     draw_fw(c, t, s, &fw, anim, p, 0.08);
     draw_memory(c, t, s, &mem, anim, p, 0.115);
     draw_storage(c, t, s, &disk, anim, p, 0.15);
     y = y + hero.bottom - hero.top + z(t, 12);
 
-    let views = disk_views(s);
+    let views = disk_views(s, item);
     let parts: usize = s.disks.iter().map(|d| d.parts.len()).sum();
     y = draw_section_head(c, t, w, y, s.disks.len(), parts);
     if views.is_empty() {
@@ -3414,7 +4083,80 @@ mod tests {
             edition: Some(edition.to_string()),
             display_version: None,
             build: Some(build.to_string()),
+            ubr: None,
+            arch: None,
         }
+    }
+
+    fn installed_os(
+        info: palingenesis_core::hw::OsInfo,
+        disk: u32,
+        offset: u64,
+        letter: Option<char>,
+        boot: bool,
+        partial: bool,
+    ) -> InstalledOs {
+        InstalledOs {
+            os: info,
+            volume: VolumeRef {
+                disk,
+                offset,
+                letter,
+            },
+            boot,
+            partial,
+        }
+    }
+
+    #[test]
+    fn installed_system_labels_use_offline_same_volume_fields() {
+        let mut info = os("Windows 11 Pro for Workstations", "专业工作站版", "26200");
+        info.display_version = Some("25H2".into());
+        info.ubr = Some(6899);
+        info.arch = Some(palingenesis_core::hw::OsArch::X64);
+        let full = installed_os(info.clone(), 1, 123, Some('C'), true, false);
+        assert_eq!(installed_title(&full), "Windows 11 专业工作站版");
+        assert_eq!(
+            installed_meta(&full),
+            "版本 25H2 · Build 26200.6899 · 64 位"
+        );
+        assert_eq!(volume_disk_text(&full.volume), "磁盘 1 · C:");
+
+        // 仅内核可读：不回填 PE 版本，标题退化为 Windows，保留 Build/架构。
+        let mut kernel_only = os("", "", "26100");
+        kernel_only.product = None;
+        kernel_only.edition = None;
+        kernel_only.ubr = None;
+        kernel_only.arch = Some(palingenesis_core::hw::OsArch::Arm64);
+        let partial = installed_os(kernel_only, 0, 0, None, false, true);
+        assert_eq!(installed_title(&partial), "Windows");
+        assert_eq!(
+            installed_meta(&partial),
+            "版本信息读取失败 · Build 26100 · ARM64"
+        );
+        assert_eq!(volume_disk_text(&partial.volume), "磁盘 0");
+        assert_eq!(
+            build_badge_text(&partial.os).as_deref(),
+            Some("Build 26100")
+        );
+
+        let mut no_build = os("Windows 11", "", "");
+        no_build.build = None;
+        assert_eq!(build_badge_text(&no_build), None);
+    }
+
+    #[test]
+    fn sys_modal_list_caps_at_four_rows_and_matches_fixed_geometry() {
+        let fixed_h = 22 + 26 + 4 + 20 + 14 + 16 + 1 + 14 + 33 + 20;
+        let m2 = sys_list_metrics(2, 64, 8, 280);
+        assert_eq!((m2.rows_h, m2.view_h, m2.max_scroll), (136, 136, 0));
+        assert_eq!(fixed_h + m2.view_h, 306);
+        let m4 = sys_list_metrics(4, 64, 8, 280);
+        assert_eq!((m4.rows_h, m4.view_h, m4.max_scroll), (280, 280, 0));
+        let m6 = sys_list_metrics(6, 64, 8, 280);
+        assert_eq!((m6.rows_h, m6.view_h, m6.max_scroll), (424, 280, 144));
+        let m1 = sys_list_metrics(1, 64, 8, 280);
+        assert_eq!((m1.rows_h, m1.view_h, m1.max_scroll), (64, 64, 0));
     }
 
     #[test]

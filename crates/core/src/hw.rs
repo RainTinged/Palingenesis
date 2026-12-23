@@ -6,6 +6,7 @@
 //! - 不做 WMI / COM；可选 DLL（tbs / fveapi）一律 `LoadLibraryW` + `GetProcAddress` 动态加载，
 //!   **绝不进导入表**，PE / 精简系统缺 DLL 时不崩。
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
@@ -14,8 +15,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW,
     GetDriveTypeW, GetFileAttributesW, GetFileVersionInfoSizeW, GetFileVersionInfoW,
-    GetLogicalDrives, GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, ReadFile,
-    SetFilePointerEx, VerQueryValueW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_SHARE_READ,
+    GetLogicalDrives, GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, QueryDosDeviceW,
+    ReadFile, SetFilePointerEx, VerQueryValueW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_SHARE_READ,
     FILE_SHARE_WRITE, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
 };
 use windows::Win32::System::Ioctl::{
@@ -35,7 +36,7 @@ use windows::Win32::System::SystemInformation::{
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 use windows::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
-use windows::Win32::System::WindowsProgramming::GetFirmwareEnvironmentVariableW;
+use windows::Win32::System::WindowsProgramming::{GetFirmwareEnvironmentVariableW, DRIVE_FIXED};
 use windows::Win32::System::IO::DeviceIoControl;
 
 // ---------------------------------------------------------------- 数据模型
@@ -90,12 +91,52 @@ pub enum PartKind {
     Other,
 }
 
+/// 系统架构：来自系统卷内 PE 文件的 `IMAGE_FILE_HEADER.Machine`，不猜。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsArch {
+    X86,
+    X64,
+    Arm64,
+}
+
+impl OsArch {
+    pub fn label(self) -> &'static str {
+        match self {
+            OsArch::X86 => "32 位",
+            OsArch::X64 => "64 位",
+            OsArch::Arm64 => "ARM64",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OsInfo {
     pub product: Option<String>,
     pub edition: Option<String>,
     pub display_version: Option<String>,
     pub build: Option<String>,
+    /// UBR（Update Build Revision）；来自离线 SOFTWARE hive，缺失时内核版本兜底。
+    pub ubr: Option<u32>,
+    pub arch: Option<OsArch>,
+}
+
+/// 已安装系统所在卷的定位信息（物理盘号 + 分区起始偏移 + 盘符）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VolumeRef {
+    pub disk: u32,
+    pub offset: u64,
+    pub letter: Option<char>,
+}
+
+/// PE 下从磁盘上读到的已安装 Windows（同一卷内读取，字段不跨卷混用）。
+#[derive(Debug, Clone, Default)]
+pub struct InstalledOs {
+    pub os: OsInfo,
+    pub volume: VolumeRef,
+    /// BCD 默认启动项指向此系统。
+    pub boot: bool,
+    /// 仅内核版本可读，离线注册表不可读（界面降级显示，不回填 PE 版本）。
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -195,6 +236,10 @@ pub struct DiskInfo {
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub os: OsInfo,
+    /// 当前运行环境是否为 WinPE。
+    pub pe: bool,
+    /// PE 下磁盘上检测到的已安装系统（按 BCD 启动顺序排序，默认启动项排第一）。
+    pub installed: Vec<InstalledOs>,
     pub firmware: FirmwareInfo,
     pub cpu: CpuInfo,
     pub board: BoardInfo,
@@ -227,9 +272,36 @@ impl Snapshot {
         let mut s = String::new();
         s.push_str("== OS ==\n");
         s.push_str(&format!(
-            "  product={:?} edition={:?} display={:?} build={:?}\n",
-            self.os.product, self.os.edition, self.os.display_version, self.os.build
+            "  product={:?} edition={:?} display={:?} build={:?} ubr={:?} arch={:?}\n",
+            self.os.product,
+            self.os.edition,
+            self.os.display_version,
+            self.os.build,
+            self.os.ubr,
+            self.os.arch
         ));
+        s.push_str(&format!(
+            "  pe={} installed={}\n",
+            self.pe,
+            self.installed.len()
+        ));
+        for (i, os) in self.installed.iter().enumerate() {
+            s.push_str(&format!(
+                "    #{} disk={} off={} letter={:?} boot={} partial={} product={:?} edition={:?} display={:?} build={:?} ubr={:?} arch={:?}\n",
+                i + 1,
+                os.volume.disk,
+                os.volume.offset,
+                os.volume.letter,
+                os.boot,
+                os.partial,
+                os.os.product,
+                os.os.edition,
+                os.os.display_version,
+                os.os.build,
+                os.os.ubr,
+                os.os.arch
+            ));
+        }
         s.push_str("== FIRMWARE ==\n");
         s.push_str(&format!(
             "  kind={:?} secure_boot={:?} bios={:?} version={:?} tpm={:?}\n",
@@ -331,17 +403,47 @@ fn gib_text(b: u64) -> String {
 /// 只枚举磁盘（不探系统 / 内存 / 固件），供 PE 写入页轮询用。
 pub fn probe_disks_only() -> (Vec<DiskInfo>, usize, Vec<String>) {
     let mut diag = Vec::new();
+    let pe = crate::env::is_winpe();
     let vols = enum_volumes(&mut diag);
-    let (disks, unidentified, d2) = probe_disks(&vols);
+    // PE 下 GetWindowsDirectoryW 指向 X: 内存盘，不能用来标当前系统分区；
+    // 这里也不主动标已装系统盘，避免把可移动盘 / PE 自身卷误标。
+    let (current, allow_fallback) = if pe {
+        (None, false)
+    } else {
+        (desktop_current_volume(&vols), true)
+    };
+    let (disks, unidentified, d2) = probe_disks(&vols, current, allow_fallback);
     diag.extend(d2);
     (disks, unidentified, diag)
 }
 
+fn desktop_current_volume(vols: &[Vol]) -> Option<(u32, u64)> {
+    vols.iter()
+        .filter(|v| v.has_windows)
+        .filter_map(|v| v.disk)
+        .min()
+}
+
 pub fn probe() -> Snapshot {
     let mut snap = Snapshot::default();
+    let pe = crate::env::is_winpe();
+    snap.pe = pe;
     // 卷先枚举：系统盘判定（含 PE 下找已装系统）与磁盘挂载都依赖它
     let vols = enum_volumes(&mut snap.diag);
-    snap.os = probe_os(&vols, &mut snap.diag);
+    let (current, allow_fallback) = if pe {
+        snap.installed = probe_installed_os(&vols, &mut snap.diag);
+        if let Some(first) = snap.installed.first() {
+            snap.os = first.os.clone();
+        }
+        let cur = snap
+            .installed
+            .first()
+            .map(|x| (x.volume.disk, x.volume.offset));
+        (cur, false)
+    } else {
+        snap.os = probe_os(&mut snap.diag);
+        (desktop_current_volume(&vols), true)
+    };
     // SMBIOS 只向固件读取一次：内存条（Type 17）、BIOS（Type 0）、主板/CPU（Type 2/4）
     // 共用同一份由 SMBiosData 持有原始字节的表。各解析函数只输出拥有所有权的 String/数值，
     // 借用的设备结构不会离开本作用域；读取失败时由 probe_memory 记录原有诊断。
@@ -349,7 +451,7 @@ pub fn probe() -> Snapshot {
     snap.memory = probe_memory(&mut snap.diag, smbios.as_ref());
     snap.firmware = probe_firmware(&mut snap.diag, smbios.as_ref());
     probe_board_cpu(smbios.as_ref(), &mut snap.board, &mut snap.cpu);
-    let (disks, unidentified, diag) = probe_disks(&vols);
+    let (disks, unidentified, diag) = probe_disks(&vols, current, allow_fallback);
     snap.disks = disks;
     snap.unidentified = unidentified;
     snap.volume_count = logical_volume_count();
@@ -374,14 +476,16 @@ pub fn probe() -> Snapshot {
 
 // ---------------------------------------------------------------- 系统
 
-fn probe_os(vols: &[Vol], diag: &mut Vec<String>) -> OsInfo {
-    // PE 里 os_info / 注册表读到的是 PE 自己；改读盘上已装系统
-    if crate::env::is_winpe() {
-        if let Some(info) = installed_os(vols, diag) {
-            return info;
-        }
-        diag.push("OS: PE 下读不到已装系统，显示的是当前 PE 的版本".into());
+/// Build ≥22000 的注册表 ProductName 仍可能是 `Windows 10 ...`，统一修正为 Windows 11。
+fn win11_product_name(product: Option<String>, build: Option<u32>) -> Option<String> {
+    match (product, build) {
+        (Some(p), Some(b)) if b >= 22000 => Some(p.replace("Windows 10", "Windows 11")),
+        (Some(p), _) => Some(p),
+        (None, _) => None,
     }
+}
+
+fn probe_os(diag: &mut Vec<String>) -> OsInfo {
     let mut info = OsInfo::default();
     let o = os_info::get();
     let ver = o.version().to_string();
@@ -397,11 +501,8 @@ fn probe_os(vols: &[Vol], diag: &mut Vec<String>) -> OsInfo {
     let build_num = reg_string(key, "CurrentBuildNumber")
         .or_else(|| reg_string(key, "CurrentBuild"))
         .and_then(|s| s.parse::<u32>().ok());
-    info.product = match (&product, build_num) {
-        (Some(p), Some(b)) if b >= 22000 => Some(p.replace("Windows 10", "Windows 11")),
-        (Some(p), _) => Some(p.clone()),
-        (None, _) => None,
-    };
+    info.product = win11_product_name(product, build_num);
+    info.ubr = reg_dword(key, "UBR");
     if info.build.is_none() {
         info.build = reg_string(key, "CurrentBuild").or_else(|| build_num.map(|b| b.to_string()));
     }
@@ -419,68 +520,396 @@ fn probe_os(vols: &[Vol], diag: &mut Vec<String>) -> OsInfo {
     info
 }
 
-/// PE 下读「盘上已装系统」：`ntoskrnl.exe` 文件版本拿 Build，离线 `SOFTWARE` hive 补产品名/版本。
-/// 只在 PE 调用（hive 处于离线状态才能加载）；失败返回 `None`，绝不猜。
-fn installed_os(vols: &[Vol], diag: &mut Vec<String>) -> Option<OsInfo> {
-    let root = vols.iter().find(|v| v.has_windows)?;
-    let mut info = OsInfo::default();
-    if let Some(b) = file_build(&format!("{}Windows\\System32\\ntoskrnl.exe", root.name)) {
-        info.build = Some(b.to_string());
-    }
+/// 一个 bcdedit /enum all /v 对象块（identifier + 字段；字段值可跨行）。
+#[derive(Debug, Clone, Default)]
+struct BcdEntry {
+    id: String,
+    fields: Vec<(String, String)>,
+}
 
-    // 离线 SOFTWARE hive：读取需备份/还原特权（PE 下通常已是 SYSTEM）。
-    // 使用统一的启用实现并记录失败，不再静默忽略。
-    if let Err(e) = crate::enable_privileges(&["SeRestorePrivilege", "SeBackupPrivilege"]) {
-        diag.push(format!("OS: 启用离线 hive 读取特权失败：{e}"));
-    }
-    let hive = to_wide(&format!("{}Windows\\System32\\config\\SOFTWARE", root.name));
-    let sub = to_wide("PalingenesisOffline");
-    let loaded = unsafe {
-        RegLoadKeyW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(sub.as_ptr()),
-            PCWSTR(hive.as_ptr()),
-        )
-    };
-    if loaded == ERROR_SUCCESS {
-        let base = r"PalingenesisOffline\Microsoft\Windows NT\CurrentVersion";
-        info.product = reg_string(base, "ProductName");
-        if let Some(ed) = reg_string(base, "EditionID") {
-            info.edition = edition_cn(&ed);
-        }
-        info.display_version =
-            reg_string(base, "DisplayVersion").or_else(|| reg_string(base, "ReleaseId"));
-        if info.build.is_none() {
-            info.build =
-                reg_string(base, "CurrentBuildNumber").or_else(|| reg_string(base, "CurrentBuild"));
-        }
-        let _ = unsafe { RegUnLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr())) };
-    } else {
-        diag.push("OS: 离线系统注册表加载失败（只显示已装 Build）".into());
-    }
-
-    // 产品名仍缺 → 按 Build 推断（与 #1 降级口径一致）
-    if info.product.is_none() {
-        if let Some(b) = info.build.as_deref().and_then(|b| b.parse::<u32>().ok()) {
-            let name = if b >= 22000 {
-                "Windows 11"
-            } else if b >= 10240 {
-                "Windows 10"
-            } else {
-                "Windows"
-            };
-            info.product = Some(name.to_string());
-        }
-    }
-    if info.build.is_none() && info.product.is_none() {
-        None
-    } else {
-        Some(info)
+impl BcdEntry {
+    fn field(&self, key: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
     }
 }
 
-/// 读 PE 文件版本里的 Build 号（`VS_FIXEDFILEINFO.dwFileVersionLS` 高 16 位）。
-fn file_build(path: &str) -> Option<u32> {
+#[derive(Debug, Clone, Default)]
+struct BcdData {
+    entries: Vec<BcdEntry>,
+    default: Option<String>,
+    display_order: Vec<String>,
+}
+
+fn bcd_id_norm(id: &str) -> String {
+    id.trim().to_ascii_lowercase()
+}
+
+/// 解析 `bcdedit /enum all /v` 输出（中文「标识符」/英文 `identifier` 均可）。
+fn parse_bcd_entries(text: &str) -> Vec<BcdEntry> {
+    let mut out: Vec<BcdEntry> = Vec::new();
+    let mut cur: Option<BcdEntry> = None;
+    for raw in text.lines() {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let trimmed = raw.trim();
+        let id_rest = trimmed
+            .strip_prefix("标识符")
+            .or_else(|| trimmed.strip_prefix("identifier"))
+            .filter(|r| r.chars().next().is_some_and(|c| c.is_whitespace()));
+        if let Some(rest) = id_rest {
+            if let Some(e) = cur.take() {
+                out.push(e);
+            }
+            let id = rest.split_whitespace().next().unwrap_or("").to_string();
+            cur = Some(BcdEntry {
+                id,
+                fields: Vec::new(),
+            });
+            continue;
+        }
+        let Some(e) = cur.as_mut() else { continue };
+        // 多行列表的续行（如 displayorder / bootsequence）以空白开头，拼到上一个字段值。
+        if raw.starts_with(' ') || raw.starts_with('\t') {
+            if let Some((_, value)) = e.fields.last_mut() {
+                if !value.is_empty() {
+                    value.push(' ');
+                }
+                value.push_str(trimmed);
+            }
+            continue;
+        }
+        if let Some(i) = raw.find(char::is_whitespace) {
+            let key = raw[..i].to_ascii_lowercase();
+            let val = raw[i..].trim().to_string();
+            e.fields.push((key, val));
+        }
+    }
+    if let Some(e) = cur {
+        out.push(e);
+    }
+    out
+}
+
+fn parse_bcd(text: &str) -> BcdData {
+    let entries = parse_bcd_entries(text);
+    let bootmgr = entries
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case("{bootmgr}"));
+    let default = bootmgr
+        .and_then(|e| e.field("default"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let display_order = bootmgr
+        .and_then(|e| e.field("displayorder"))
+        .map(|s| s.split_whitespace().map(|x| x.to_string()).collect())
+        .unwrap_or_default();
+    BcdData {
+        entries,
+        default,
+        display_order,
+    }
+}
+
+fn load_bcd(diag: &mut Vec<String>) -> BcdData {
+    match crate::run_tool("bcdedit.exe", &["/enum", "all", "/v"]) {
+        Ok(text) => parse_bcd(&text),
+        Err(e) => {
+            let first = e.lines().next().unwrap_or("").trim();
+            diag.push(format!(
+                "OS(PE): 读取 BCD 失败（仅按系统卷扫描排序）：{first}"
+            ));
+            BcdData::default()
+        }
+    }
+}
+
+/// 该 BCD 对象是否为普通 Windows OS loader（排除 PE / ramdisk / .wim / Palingenesis）。
+fn bcd_entry_is_windows_loader(e: &BcdEntry) -> bool {
+    let desc = e.field("description").unwrap_or("").to_ascii_lowercase();
+    if desc.contains("palingenesis") {
+        return false;
+    }
+    if e.field("winpe")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("yes"))
+    {
+        return false;
+    }
+    let path = e.field("path").unwrap_or("").to_ascii_lowercase();
+    if path.contains("palingenesis") || !path.contains("winload") {
+        return false;
+    }
+    let Some(dev) = bcd_entry_device(e) else {
+        return false;
+    };
+    let low = dev.to_ascii_lowercase();
+    !(low.contains("ramdisk")
+        || low.contains(".wim")
+        || low.contains(".vhd")
+        || low.contains(".vhdx"))
+}
+
+/// osdevice 优先，device 兜底。
+fn bcd_entry_device(e: &BcdEntry) -> Option<&str> {
+    e.field("osdevice")
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| e.field("device").filter(|v| !v.trim().is_empty()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BcdDeviceRef {
+    Letter(char),
+    DosName(String),
+}
+
+/// 从 BCD 设备串里取卷引用：`partition=C:` 或 `\Device\HarddiskVolumeN`。
+fn parse_bcd_device(dev: &str) -> Option<BcdDeviceRef> {
+    let d = dev.trim();
+    if d.is_empty() {
+        return None;
+    }
+    let low = d.to_ascii_lowercase();
+    if low.contains("ramdisk") || low.contains(".wim") {
+        return None;
+    }
+    if let Some(idx) = low.find("partition=") {
+        let rest = d[idx + "partition=".len()..].trim_start();
+        let mut chars = rest.chars();
+        if let (Some(c), Some(':')) = (chars.next(), chars.next()) {
+            if c.is_ascii_alphabetic() {
+                return Some(BcdDeviceRef::Letter(c.to_ascii_uppercase()));
+            }
+        }
+    }
+    if let Some(idx) = low.find("\\device\\harddiskvolume") {
+        let rest = &d[idx..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ',')
+            .unwrap_or(rest.len());
+        let token = rest[..end].trim();
+        if !token.is_empty() {
+            return Some(BcdDeviceRef::DosName(token.to_string()));
+        }
+    }
+    None
+}
+
+fn find_vol_by_bcd_device(dev: &str, vols: &[Vol], eligible: &[usize]) -> Option<usize> {
+    match parse_bcd_device(dev)? {
+        BcdDeviceRef::Letter(c) => eligible.iter().copied().find(|&i| {
+            vols[i]
+                .letter
+                .map(|x| x.to_ascii_uppercase())
+                .is_some_and(|x| x == c)
+        }),
+        BcdDeviceRef::DosName(name) => {
+            let nlow = name.to_ascii_lowercase();
+            eligible.iter().copied().find(|&i| {
+                vols[i].dos_name.as_ref().is_some_and(|d| {
+                    let dlow = d.to_ascii_lowercase();
+                    nlow == dlow
+                        || nlow
+                            .strip_prefix(&dlow)
+                            .is_some_and(|r| r.starts_with('\\'))
+                })
+            })
+        }
+    }
+}
+
+/// 按 BCD `default` / `displayorder` 给出优先级：(卷下标, 是否默认启动项)。
+fn bcd_os_priority(
+    bcd: &BcdData,
+    vols: &[Vol],
+    eligible: &[usize],
+    diag: &mut Vec<String>,
+) -> Vec<(usize, bool)> {
+    let mut out: Vec<(usize, bool)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let def_norm = bcd.default.as_deref().map(bcd_id_norm);
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(d) = &bcd.default {
+        ids.push(d.clone());
+    }
+    ids.extend(bcd.display_order.iter().cloned());
+    for id in ids {
+        let want = bcd_id_norm(&id);
+        let Some(e) = bcd.entries.iter().find(|e| bcd_id_norm(&e.id) == want) else {
+            continue;
+        };
+        if !bcd_entry_is_windows_loader(e) {
+            continue;
+        }
+        let Some(dev) = bcd_entry_device(e) else {
+            continue;
+        };
+        let Some(vi) = find_vol_by_bcd_device(dev, vols, eligible) else {
+            continue;
+        };
+        let is_default = def_norm.as_deref() == Some(want.as_str());
+        if seen.insert(vi) {
+            out.push((vi, is_default));
+        }
+    }
+    // displayorder 之外的其它 Windows loader（罕见）按 BCD 输出顺序补后。
+    for e in &bcd.entries {
+        if !bcd_entry_is_windows_loader(e) {
+            continue;
+        }
+        let Some(dev) = bcd_entry_device(e) else {
+            continue;
+        };
+        let Some(vi) = find_vol_by_bcd_device(dev, vols, eligible) else {
+            continue;
+        };
+        if seen.insert(vi) {
+            let is_default = bcd
+                .default
+                .as_deref()
+                .is_some_and(|d| bcd_id_norm(d) == bcd_id_norm(&e.id));
+            out.push((vi, is_default));
+        }
+    }
+    if let Some(pos) = out.iter().position(|(_, boot)| *boot) {
+        if pos != 0 {
+            let item = out.remove(pos);
+            out.insert(0, item);
+        }
+    }
+    if let Some(def) = &bcd.default {
+        if !out.iter().any(|(_, boot)| *boot) {
+            diag.push(format!(
+                "OS(PE): BCD 默认启动项 {def} 未指向可读的固定磁盘 Windows 系统卷"
+            ));
+        }
+    }
+    out
+}
+
+fn pe_system_letter() -> Option<char> {
+    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("SystemDrive"))?;
+    let s = root.to_string_lossy();
+    let mut it = s.chars();
+    let c = it.next()?;
+    if c.is_ascii_alphabetic() && it.next() == Some(':') {
+        Some(c.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+/// PE 下可作为「已安装 Windows」的候选卷：有 Windows、非可移动、能定位到物理盘，
+/// 且排除 PE 自身盘符、X: 内存盘、RAMDISK / CDROM / REMOTE。
+fn eligible_os_volumes(vols: &[Vol], pe_letter: Option<char>) -> Vec<usize> {
+    vols.iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            if !v.has_windows || v.removable || v.disk.is_none() {
+                return None;
+            }
+            if let Some(c) = v.letter {
+                let c = c.to_ascii_uppercase();
+                if c == 'X' || pe_letter.is_some_and(|p| p.to_ascii_uppercase() == c) {
+                    return None;
+                }
+            }
+            if let Some(dt) = v.drive_type {
+                if dt != DRIVE_FIXED {
+                    return None;
+                }
+            }
+            Some(i)
+        })
+        .collect()
+}
+
+fn vol_sort_key(v: &Vol) -> (u32, u64, u8) {
+    let (d, o) = v.disk.unwrap_or((u32::MAX, u64::MAX));
+    (d, o, v.letter.unwrap_or('[') as u8)
+}
+
+/// PE 下从磁盘上读取全部已安装 Windows（同一卷内交叉校验，字段不跨卷混用）。
+fn probe_installed_os(vols: &[Vol], diag: &mut Vec<String>) -> Vec<InstalledOs> {
+    let pe_letter = pe_system_letter();
+    let eligible = eligible_os_volumes(vols, pe_letter);
+    if eligible.is_empty() {
+        diag.push("OS(PE): 未在固定磁盘上找到可读的 Windows 系统卷".into());
+        return Vec::new();
+    }
+    // 离线 SOFTWARE hive：读取需备份/还原特权（PE 下通常已是 SYSTEM）。
+    if let Err(e) = crate::enable_privileges(&["SeRestorePrivilege", "SeBackupPrivilege"]) {
+        diag.push(format!("OS(PE): 启用离线 hive 读取特权失败：{e}"));
+    }
+    let bcd = load_bcd(diag);
+    let order = bcd_os_priority(&bcd, vols, &eligible, diag);
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (vi, boot) in order {
+        if !seen.insert(vi) {
+            continue;
+        }
+        if let Some(item) = build_installed(vols, vi, boot, diag) {
+            out.push(item);
+        }
+    }
+    let mut rest: Vec<usize> = eligible
+        .iter()
+        .copied()
+        .filter(|vi| !seen.contains(vi))
+        .collect();
+    rest.sort_by_key(|&vi| vol_sort_key(&vols[vi]));
+    for vi in rest {
+        if let Some(item) = build_installed(vols, vi, false, diag) {
+            out.push(item);
+        }
+    }
+    if out.is_empty() {
+        diag.push("OS(PE): 检测到系统卷但版本信息均无法读取".into());
+    }
+    out
+}
+
+fn build_installed(
+    vols: &[Vol],
+    vi: usize,
+    boot: bool,
+    diag: &mut Vec<String>,
+) -> Option<InstalledOs> {
+    let vol = &vols[vi];
+    let (os, partial) = read_installed_os(vol, diag);
+    let has_info = os.build.is_some()
+        || os.product.is_some()
+        || os.edition.is_some()
+        || os.display_version.is_some();
+    if !has_info {
+        diag.push(format!("OS(PE): {} 系统版本信息完全不可读，跳过", vol.name));
+        return None;
+    }
+    let (disk, offset) = vol.disk?;
+    Some(InstalledOs {
+        os,
+        volume: VolumeRef {
+            disk,
+            offset,
+            letter: vol.letter,
+        },
+        boot,
+        partial,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileVersion {
+    build: u16,
+    revision: u16,
+}
+
+/// 读 PE 文件版本资源（`VS_FIXEDFILEINFO`）。
+fn file_version_info(path: &str) -> Option<FileVersion> {
     let w = to_wide(path);
     unsafe {
         let size = GetFileVersionInfoSizeW(PCWSTR(w.as_ptr()), None);
@@ -512,8 +941,215 @@ fn file_build(path: &str) -> Option<u32> {
         }
         // dwSignature / dwStrucVersion / dwFileVersionMS / dwFileVersionLS
         let ls = *(ptr as *const u32).add(3);
-        Some(ls >> 16)
+        Some(FileVersion {
+            build: (ls >> 16) as u16,
+            revision: (ls & 0xFFFF) as u16,
+        })
     }
+}
+
+/// 从 PE 头解析 `IMAGE_FILE_HEADER.Machine`。
+fn pe_machine_from_bytes(buf: &[u8]) -> Option<u16> {
+    if buf.len() < 0x40 || &buf[0..2] != b"MZ" {
+        return None;
+    }
+    let e_lfanew = u32::from_le_bytes(buf[0x3C..0x40].try_into().ok()?) as usize;
+    let end = e_lfanew.checked_add(6)?;
+    if end > buf.len() || &buf[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes([buf[e_lfanew + 4], buf[e_lfanew + 5]]))
+}
+
+fn arch_from_machine(m: u16) -> Option<OsArch> {
+    match m {
+        0x014c => Some(OsArch::X86),
+        0x8664 => Some(OsArch::X64),
+        0xAA64 => Some(OsArch::Arm64),
+        _ => None,
+    }
+}
+
+fn read_pe_arch(path: &str) -> Option<OsArch> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(4096);
+    f.take(65536).read_to_end(&mut buf).ok()?;
+    pe_machine_from_bytes(&buf).and_then(arch_from_machine)
+}
+
+fn merge_arch(
+    kernel: Option<OsArch>,
+    ntdll: Option<OsArch>,
+    vol: &Vol,
+    diag: &mut Vec<String>,
+) -> Option<OsArch> {
+    match (kernel, ntdll) {
+        (Some(a), Some(b)) if a == b => Some(a),
+        (Some(a), Some(b)) => {
+            diag.push(format!(
+                "OS(PE): {} 架构交叉校验不一致（ntoskrnl={} ntdll={}），不显示架构",
+                vol.name,
+                a.label(),
+                b.label()
+            ));
+            None
+        }
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct HiveOsInfo {
+    product: Option<String>,
+    edition_id: Option<String>,
+    display_version: Option<String>,
+    build: Option<u32>,
+    ubr: Option<u32>,
+}
+
+impl HiveOsInfo {
+    fn is_empty(&self) -> bool {
+        self.product.is_none()
+            && self.edition_id.is_none()
+            && self.display_version.is_none()
+            && self.build.is_none()
+            && self.ubr.is_none()
+    }
+}
+
+static HIVE_SERIAL: AtomicU32 = AtomicU32::new(0);
+
+/// 挂载唯一临时子键读取离线 SOFTWARE hive；成功/失败都确保卸载，首次失败重试一次。
+fn read_offline_hive(vol_name: &str, diag: &mut Vec<String>) -> Option<HiveOsInfo> {
+    let hive_path = to_wide(&format!("{}Windows\\System32\\config\\SOFTWARE", vol_name));
+    let mut last_err = 0u32;
+    for attempt in 0..2 {
+        let serial = HIVE_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let sub_name = format!("PalingenesisOffline{}_{}", std::process::id(), serial);
+        let sub = to_wide(&sub_name);
+        let loaded = unsafe {
+            RegLoadKeyW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(sub.as_ptr()),
+                PCWSTR(hive_path.as_ptr()),
+            )
+        };
+        if loaded == ERROR_SUCCESS {
+            let base = format!("{sub_name}\\Microsoft\\Windows NT\\CurrentVersion");
+            let product = reg_string(&base, "ProductName");
+            let edition_id = reg_string(&base, "EditionID");
+            let display_version =
+                reg_string(&base, "DisplayVersion").or_else(|| reg_string(&base, "ReleaseId"));
+            let cbn =
+                reg_string(&base, "CurrentBuildNumber").and_then(|s| s.trim().parse::<u32>().ok());
+            let cb = reg_string(&base, "CurrentBuild").and_then(|s| s.trim().parse::<u32>().ok());
+            let build = match (cbn, cb) {
+                (Some(a), Some(b)) if a != b => {
+                    diag.push(format!(
+                        "OS(PE): {vol_name} CurrentBuildNumber={a} 与 CurrentBuild={b} 不一致，采用 CurrentBuildNumber"
+                    ));
+                    Some(a)
+                }
+                (Some(a), _) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            let ubr = reg_dword(&base, "UBR");
+            let unloaded = unsafe { RegUnLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr())) };
+            if unloaded != ERROR_SUCCESS {
+                let _ = unsafe { RegUnLoadKeyW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr())) };
+                diag.push(format!(
+                    "OS(PE): {vol_name} 离线 hive 卸载失败（错误 {}）",
+                    unloaded.0
+                ));
+            }
+            let info = HiveOsInfo {
+                product,
+                edition_id,
+                display_version,
+                build,
+                ubr,
+            };
+            if info.is_empty() {
+                return None;
+            }
+            return Some(info);
+        }
+        last_err = loaded.0;
+        if attempt == 0 {
+            // 失败可重试一次（可能是刚挂接/短暂占用）；第二次使用新的临时子键。
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+    }
+    diag.push(format!(
+        "OS(PE): {vol_name} 离线系统注册表加载失败（错误 {last_err}，只采用内核版本）"
+    ));
+    None
+}
+
+/// 从同一个系统卷读取版本/架构：内核文件版本 + 离线 SOFTWARE hive + 架构交叉校验。
+fn read_installed_os(vol: &Vol, diag: &mut Vec<String>) -> (OsInfo, bool) {
+    let win = format!("{}Windows\\System32\\", vol.name);
+    let kernel_path = format!("{win}ntoskrnl.exe");
+    let ntdll_path = format!("{win}ntdll.dll");
+    let kernel_ver = file_version_info(&kernel_path);
+    if kernel_ver.is_none() {
+        diag.push(format!("OS(PE): {kernel_path} 文件版本读取失败"));
+    }
+    let kernel_arch = read_pe_arch(&kernel_path);
+    let ntdll_arch = read_pe_arch(&ntdll_path);
+    let arch = merge_arch(kernel_arch, ntdll_arch, vol, diag);
+
+    let hive = read_offline_hive(&vol.name, diag);
+
+    let mut info = OsInfo {
+        arch,
+        ..Default::default()
+    };
+    let build_num = if let Some(b) = hive.as_ref().and_then(|h| h.build) {
+        info.build = Some(b.to_string());
+        info.ubr = hive.as_ref().and_then(|h| h.ubr).or_else(|| {
+            kernel_ver
+                .filter(|v| v.build as u32 == b)
+                .map(|v| v.revision as u32)
+        });
+        Some(b)
+    } else if let Some(v) = kernel_ver {
+        info.build = Some(v.build.to_string());
+        info.ubr = Some(v.revision as u32);
+        Some(v.build as u32)
+    } else {
+        info.ubr = hive.as_ref().and_then(|h| h.ubr);
+        None
+    };
+    if let (Some(h), Some(kv)) = (hive.as_ref(), kernel_ver) {
+        if let Some(hb) = h.build {
+            if hb != kv.build as u32 {
+                diag.push(format!(
+                    "OS(PE): {} 内核文件版本 Build {} 与注册表 CurrentBuild {} 不一致，界面采用注册表值",
+                    vol.name, kv.build, hb
+                ));
+            }
+        }
+    }
+    if let Some(h) = &hive {
+        info.product = win11_product_name(h.product.clone(), build_num);
+        info.display_version = h.display_version.clone();
+        if let Some(ed) = h.edition_id.as_deref().and_then(edition_cn) {
+            info.edition = Some(ed);
+        } else if let Some(p) = info.product.as_deref() {
+            if let Some(ed) = edition_cn(p) {
+                if !ed.trim().eq_ignore_ascii_case(p.trim()) {
+                    info.edition = Some(ed);
+                }
+            }
+        }
+    }
+    let partial = info.product.is_none() && info.edition.is_none();
+    (info, partial)
 }
 
 /// 逻辑卷数量（盘符位图），一块盘都枚举不到时用于「按卷统计」。
@@ -1005,17 +1641,15 @@ fn ddr_name(debug: &str) -> String {
 
 // ---------------------------------------------------------------- 磁盘
 
-fn probe_disks(vols: &[Vol]) -> (Vec<DiskInfo>, usize, Vec<String>) {
+fn probe_disks(
+    vols: &[Vol],
+    current: Option<(u32, u64)>,
+    allow_letter_fallback: bool,
+) -> (Vec<DiskInfo>, usize, Vec<String>) {
     let mut diag = Vec::new();
     if fve_api().is_none() {
         diag.push("FVE: fveapi.dll 不可用，BitLocker 改读分区首扇区签名".into());
     }
-    // 当前系统盘：优先「卷里确实有 Windows」（PE 下 GetWindowsDirectoryW 指向内存盘）
-    let current = vols
-        .iter()
-        .filter(|v| v.has_windows)
-        .filter_map(|v| v.disk)
-        .min();
     let mut disks = Vec::new();
     let mut unidentified = 0usize;
     for i in 0..32u32 {
@@ -1073,7 +1707,7 @@ fn probe_disks(vols: &[Vol]) -> (Vec<DiskInfo>, usize, Vec<String>) {
             media,
             removable,
             unallocated: size.saturating_sub(used),
-            parts: attach_volumes(parts, i, vols, h, current),
+            parts: attach_volumes(parts, i, vols, h, current, allow_letter_fallback),
             layout_failed,
             dynamic,
             boot_code_ok,
@@ -1695,6 +2329,10 @@ struct Vol {
     free: Option<u64>,
     disk: Option<(u32, u64)>,
     removable: bool,
+    /// 盘符对应 NT 设备路径（`\Device\HarddiskVolumeN`），用于匹配 BCD 设备串
+    dos_name: Option<String>,
+    /// GetDriveTypeW 返回值（DRIVE_FIXED=3 等）；无盘符为 None
+    drive_type: Option<u32>,
     /// 卷根下有 `Windows\System32\ntoskrnl.exe` → 这是系统卷（PE 下判定当前系统盘也靠它）
     has_windows: bool,
     /// fveapi 给出的 BitLocker 状态（失败为 None，稍后由首扇区签名兜底）
@@ -1735,6 +2373,8 @@ fn read_volume(name: &str) -> Vol {
         free: None,
         disk: None,
         removable: false,
+        dos_name: None,
+        drive_type: None,
         has_windows: has_windows_dir(name),
         bitlocker: fve_status(name),
     };
@@ -1794,11 +2434,13 @@ fn read_volume(name: &str) -> Vol {
         v.total = Some(total);
         v.free = Some(free);
     }
-    // 盘符 → 可移动
+    // 盘符 → 可移动 / 驱动器类型 / NT 设备路径
     if let Some(c) = v.letter {
         let root: Vec<u16> = format!("{c}:\\\0").encode_utf16().collect();
         let dt = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+        v.drive_type = Some(dt);
         v.removable = dt == 2; // DRIVE_REMOVABLE
+        v.dos_name = dos_name_for_letter(c);
     }
     // 所属物理盘 + 偏移
     let open_path: Vec<u16> = format!("{}\0", name.trim_end_matches('\\'))
@@ -1839,6 +2481,22 @@ fn read_volume(name: &str) -> Vol {
     v
 }
 
+fn dos_name_for_letter(c: char) -> Option<String> {
+    let q = to_wide(&format!("{c}:"));
+    let mut buf = vec![0u16; 1024];
+    let n = unsafe { QueryDosDeviceW(PCWSTR(q.as_ptr()), Some(&mut buf)) };
+    if n == 0 {
+        return None;
+    }
+    let raw = String::from_utf16_lossy(&buf[..n as usize]);
+    let first = raw.split('\0').next().unwrap_or("").trim();
+    if first.is_empty() {
+        None
+    } else {
+        Some(first.to_string())
+    }
+}
+
 /// 卷根下是否有 `Windows\System32\ntoskrnl.exe`（不需要盘符，锁定的卷会失败）。
 fn has_windows_dir(vol_name: &str) -> bool {
     let p = to_wide(&format!("{}Windows\\System32\\ntoskrnl.exe", vol_name));
@@ -1876,6 +2534,7 @@ fn attach_volumes(
     vols: &[Vol],
     disk: HANDLE,
     current: Option<(u32, u64)>,
+    allow_letter_fallback: bool,
 ) -> Vec<PartInfo> {
     let mut out = parts;
     for p in out.iter_mut() {
@@ -1894,13 +2553,19 @@ fn attach_volumes(
         // 已加密 + 卷不可读（文件系统与可用空间都取不到）→ 已锁定
         p.locked = p.bitlocker == Some(true) && p.fs.is_none() && p.free.is_none();
     }
-    mark_current(&mut out, disk_index, current);
+    mark_current(&mut out, disk_index, current, allow_letter_fallback);
     out
 }
 
-/// 当前系统分区：优先「卷里含 Windows」（PE 下 `GetWindowsDirectoryW` 指向 X: 内存盘，不能作依据），
-/// 找不到再退回盘符匹配。
-fn mark_current(parts: &mut [PartInfo], disk_index: u32, current: Option<(u32, u64)>) {
+/// 当前系统分区：优先使用调用方解析出的 `(物理盘号, 偏移)`（PE 下来自已装系统卷），
+/// 桌面环境找不到时再退回 `GetWindowsDirectoryW` 的盘符匹配；PE 下禁止盘符回退，
+/// 避免把 X: 内存盘或可移动盘误标成当前系统盘。
+fn mark_current(
+    parts: &mut [PartInfo],
+    disk_index: u32,
+    current: Option<(u32, u64)>,
+    allow_letter_fallback: bool,
+) {
     if let Some((cd, off)) = current {
         if cd == disk_index {
             for p in parts.iter_mut() {
@@ -1913,6 +2578,9 @@ fn mark_current(parts: &mut [PartInfo], disk_index: u32, current: Option<(u32, u
                 }
             }
         }
+    }
+    if !allow_letter_fallback {
+        return;
     }
     let mut buf = vec![0u16; 512];
     let n =
@@ -2042,12 +2710,13 @@ fn reg_dword(path: &str, name: &str) -> Option<u32> {
 mod tests {
     /// PE 下「盘上已装系统」的 Build 靠这个函数读，必须与运行中的 build 对得上。
     #[test]
-    fn file_build_reads_kernel_version() {
+    fn file_version_reads_kernel_build() {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
         let path = format!(r"{root}\System32\ntoskrnl.exe");
-        let build = super::file_build(&path).unwrap_or_else(|| {
-            super::file_build(r"C:\Windows\System32\ntdll.dll").expect("读不到内核文件版本")
-        });
+        let build = super::file_version_info(&path)
+            .or_else(|| super::file_version_info(r"C:\Windows\System32\ntdll.dll"))
+            .expect("读不到内核文件版本")
+            .build as u32;
         assert!(build >= 7600, "build 不合理: {build}");
     }
 
@@ -2355,5 +3024,193 @@ mod tests {
         assert!(super::disk_layout(h).is_none());
         drop(f);
         let _ = std::fs::remove_file(&p);
+    }
+
+    fn test_vol(
+        letter: Option<char>,
+        disk: Option<(u32, u64)>,
+        has_windows: bool,
+        removable: bool,
+        dos_name: Option<&str>,
+        drive_type: Option<u32>,
+    ) -> super::Vol {
+        super::Vol {
+            name: format!(
+                "\\\\?\\Volume{{test-{}}}\\",
+                letter.map(|c| c as u8 as u32).unwrap_or(99)
+            ),
+            letter,
+            label: None,
+            fs: None,
+            total: None,
+            free: None,
+            disk,
+            removable,
+            dos_name: dos_name.map(|s| s.to_string()),
+            drive_type,
+            has_windows,
+            bitlocker: None,
+        }
+    }
+
+    #[test]
+    fn bcd_device_parsing_handles_letters_dos_names_and_ramdisk() {
+        assert_eq!(
+            super::parse_bcd_device("partition=C:"),
+            Some(super::BcdDeviceRef::Letter('C'))
+        );
+        assert_eq!(
+            super::parse_bcd_device("partition=e:"),
+            Some(super::BcdDeviceRef::Letter('E'))
+        );
+        assert_eq!(
+            super::parse_bcd_device(r"\Device\HarddiskVolume4"),
+            Some(super::BcdDeviceRef::DosName(
+                r"\Device\HarddiskVolume4".to_string()
+            ))
+        );
+        assert_eq!(super::parse_bcd_device("ramdisk=[boot]\\boot.wim"), None);
+        assert_eq!(super::parse_bcd_device(""), None);
+    }
+
+    #[test]
+    fn bcd_parse_prefers_default_entry_and_skips_pe_or_ramdisk_loaders() {
+        let text = "\
+Windows 启动管理器
+--------------------
+标识符                  {bootmgr}
+description             Windows Boot Manager
+default                 {win10}
+displayorder            {ram}
+                        {pe}
+                        {win11}
+                        {win10}
+
+Windows 启动加载器
+--------------------
+标识符                  {pe}
+description             Palingenesis PE
+path                    \\Windows\\system32\\winload.exe
+osdevice                partition=C:
+
+Windows 启动加载器
+--------------------
+标识符                  {ram}
+description             WinPE WIM
+path                    \\Windows\\system32\\winload.exe
+osdevice                ramdisk=[boot]\\boot.wim
+
+Windows 启动加载器
+--------------------
+标识符                  {win11}
+description             Windows 11
+path                    \\Windows\\system32\\winload.efi
+osdevice                \\Device\\HarddiskVolume4
+
+Windows 启动加载器
+--------------------
+标识符                  {win10}
+description             Windows 10
+path                    \\Windows\\system32\\winload.efi
+device                  partition=E:
+";
+        let bcd = super::parse_bcd(text);
+        assert_eq!(bcd.default.as_deref(), Some("{win10}"));
+        assert_eq!(bcd.display_order.len(), 4);
+        assert_eq!(bcd.display_order[0], "{ram}");
+
+        let vols = vec![
+            test_vol(
+                Some('C'),
+                Some((0, 100)),
+                true,
+                false,
+                Some(r"\Device\HarddiskVolume4"),
+                Some(super::DRIVE_FIXED),
+            ),
+            test_vol(
+                Some('E'),
+                Some((0, 300)),
+                true,
+                false,
+                Some(r"\Device\HarddiskVolume5"),
+                Some(super::DRIVE_FIXED),
+            ),
+        ];
+        let eligible = super::eligible_os_volumes(&vols, Some('X'));
+        assert_eq!(eligible, vec![0, 1]);
+        let mut diag = Vec::new();
+        let order = super::bcd_os_priority(&bcd, &vols, &eligible, &mut diag);
+        assert_eq!(order, vec![(1, true), (0, false)]);
+    }
+
+    #[test]
+    fn eligible_os_volumes_excludes_pe_x_removable_and_non_fixed() {
+        let vols = vec![
+            // 0: PE 自身盘符（C:）
+            test_vol(
+                Some('C'),
+                Some((0, 100)),
+                true,
+                false,
+                None,
+                Some(super::DRIVE_FIXED),
+            ),
+            // 1: X: 内存盘
+            test_vol(
+                Some('X'),
+                Some((0, 200)),
+                true,
+                false,
+                None,
+                Some(super::DRIVE_FIXED),
+            ),
+            // 2: 可移动盘
+            test_vol(
+                Some('F'),
+                Some((1, 100)),
+                true,
+                true,
+                None,
+                Some(super::DRIVE_FIXED),
+            ),
+            // 3: 非固定盘（网络/光驱）
+            test_vol(Some('D'), Some((0, 300)), true, false, None, Some(2)),
+            // 4: 没有 Windows
+            test_vol(
+                Some('G'),
+                Some((0, 400)),
+                false,
+                false,
+                None,
+                Some(super::DRIVE_FIXED),
+            ),
+            // 5: 定位不到物理盘
+            test_vol(Some('H'), None, true, false, None, Some(super::DRIVE_FIXED)),
+            // 6: 正常的固定磁盘系统卷（无盘符也已挂载）
+            test_vol(None, Some((1, 200)), true, false, None, None),
+        ];
+        assert_eq!(super::eligible_os_volumes(&vols, Some('C')), vec![6]);
+    }
+
+    #[test]
+    fn pe_machine_header_decoding_and_arch_mapping() {
+        let mut buf = vec![0u8; 0x100];
+        buf[0..2].copy_from_slice(b"MZ");
+        let off = 0x80usize;
+        buf[0x3C..0x40].copy_from_slice(&(off as u32).to_le_bytes());
+        buf[off..off + 4].copy_from_slice(b"PE\0\0");
+        buf[off + 4..off + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+        assert_eq!(super::pe_machine_from_bytes(&buf), Some(0x8664));
+        assert_eq!(super::arch_from_machine(0x8664), Some(super::OsArch::X64));
+        assert_eq!(super::arch_from_machine(0x014c), Some(super::OsArch::X86));
+        assert_eq!(super::arch_from_machine(0xAA64), Some(super::OsArch::Arm64));
+        assert_eq!(super::arch_from_machine(0x1234), None);
+        // 截断 / 签名不对时必须返回 None，不能恐慌。
+        assert_eq!(super::pe_machine_from_bytes(&buf[..off + 4]), None);
+        let mut bad = buf.clone();
+        bad[off..off + 4].copy_from_slice(b"PE\0\x01");
+        assert_eq!(super::pe_machine_from_bytes(&bad), None);
+        assert_eq!(super::pe_machine_from_bytes(&[]), None);
     }
 }

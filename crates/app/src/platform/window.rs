@@ -96,6 +96,7 @@ pub(crate) unsafe extern "system" fn wndproc(
                 app.hw_hover = None;
                 app.hw_pinned = None;
                 app.hw_press = None;
+                app.reset_hw_sys_state();
                 // QA：--hw-scroll N 在快照到达、内容高度已知后再定位滚动（避免被骨架高度夹紧）。
                 #[cfg(debug_assertions)]
                 if let Some(pos) = std::env::args().position(|a| a == "--hw-scroll") {
@@ -501,6 +502,7 @@ pub(crate) unsafe extern "system" fn wndproc(
                     app.hw_pinned = None;
                     app.hw_press = None;
                     app.hw_hits.clear();
+                    app.reset_hw_sys_state();
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -718,6 +720,17 @@ pub(crate) unsafe extern "system" fn wndproc(
                     }
                     return LRESULT(0);
                 }
+                // 硬件页多系统切换弹层打开时，也只允许命中弹层自己的元素（遮罩 / 列表行 / 按钮）。
+                if app.hw_sys_open {
+                    if let Some(id) = app.hit(x, y) {
+                        app.pressed = Some(id);
+                        app.focus = Some(id);
+                        app.kbd = false;
+                        SetCapture(hwnd);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
                 // 可拖拽滚动条优先
                 if let Some((k, g)) = app.sbar_at(x, y) {
                     let grab = app.sbar_begin(k, g, y);
@@ -848,6 +861,14 @@ pub(crate) unsafe extern "system" fn wndproc(
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
+                if app.hw_sys_open {
+                    let step = t.px(48);
+                    let max = app.hw_sys_max.max(0);
+                    app.hw_sys_scroll = (app.hw_sys_scroll - delta.signum() * step).clamp(0, max);
+                    app.hw_sys_reveal = false;
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 // 命中列表内滚区时优先滚列表，否则滚整页。
                 let mut pt = POINT {
                     x: lparam.0 as i16 as i32,
@@ -906,6 +927,31 @@ pub(crate) unsafe extern "system" fn wndproc(
         WM_KEYDOWN => {
             if let Some(app) = app_of(hwnd) {
                 let key = VIRTUAL_KEY(wparam.0 as u16);
+                // 硬件页多系统切换弹层是模态的：Esc 取消，Enter 确认，Up/Down 切换草拟选中。
+                if app.hw_sys_open {
+                    match key {
+                        VK_ESCAPE => {
+                            let _ = app.do_action(Action::HwSysCancel);
+                        }
+                        VK_RETURN => {
+                            let _ = app.do_action(Action::HwSysConfirm);
+                        }
+                        VK_UP | VK_DOWN => {
+                            let n = app.hw.as_ref().map(|s| s.installed.len()).unwrap_or(0);
+                            if n > 1 {
+                                let d = if key == VK_UP { -1 } else { 1 };
+                                let cur = app.hw_sys_draft as i32;
+                                let next = (cur + d).clamp(0, n as i32 - 1) as usize;
+                                if next != app.hw_sys_draft {
+                                    let _ = app.do_action(Action::HwSysDraft(next));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 // 高级选项保存确认弹窗是模态的：Esc 返回修改，Enter 确认保存。
                 if app.adv_confirm {
                     match key {
@@ -1026,7 +1072,7 @@ pub(crate) unsafe extern "system" fn wndproc(
         }
         WM_CHAR => {
             if let Some(app) = app_of(hwnd) {
-                if app.adv_confirm {
+                if app.adv_confirm || app.hw_sys_open {
                     return LRESULT(0);
                 }
                 if app.adv_open {
@@ -1810,6 +1856,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     screens::update_confirm_modal(app, &c, &t, &modal_area);
     // 高级选项保存确认弹窗：完整列出本次改动，同样覆盖标题栏以下区域。
     screens::adv_confirm_modal(app, &c, &t, &modal_area);
+    // 硬件页（PE）多系统切换弹层：同样覆盖标题栏以下区域。
+    crate::hardware::hw_sys_modal(app, &c, &t, &modal_area);
 
     // ---- 自绘标题栏 ----
     let tb = RECT {
