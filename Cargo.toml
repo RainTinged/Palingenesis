@@ -5,7 +5,7 @@ members = ["crates/core", "crates/ui", "crates/app"]
 [workspace.package]
 version = "0.1.0-preview.6"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 
 [profile.dev]
 # CPU 光栅化对优化敏感：开发构建也开优化，避免"看起来卡"。

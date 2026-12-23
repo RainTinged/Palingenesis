@@ -44,3 +44,8 @@ Rules
   - Never recursively inject storage_controller: match by PCI hardware ID.
   - ISO/archive redistribution must retain this file, NOTICE.txt and the
     original package licenses.
+  - The main Palingenesis program is licensed under PolyForm Noncommercial
+    1.0.0. That license does not cover Builtin\ drivers: they remain under
+    their original Microsoft / hardware vendor licenses.
+  - Drivers under User\ are supplied by the user, who is responsible for their
+    provenance and license compliance.

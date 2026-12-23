@@ -2,6 +2,7 @@
 
 - 版本：**1.37.0**（win-64bit-build1）
 - 来源：<https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip>
+- 源码：<https://github.com/aria2/aria2/releases/tag/release-1.37.0>
 - 文件：`aria2c.exe`（x64，5,649,408 B）
 - SHA-256：`BE2099C214F63A3CB4954B09A0BECD6E2E34660B886D4C898D260FEBFE9D70C2`
 - 许可：**GPL-2.0-or-later**（`COPYING`）；OpenSSL 例外见 `LICENSE.OpenSSL`
@@ -18,10 +19,10 @@
 
 ## 分发注意
 
-本项目 GPL-3.0-or-later 与 GPL-2.0-or-later 兼容（GPLv2 的 "or later" 可升级到 GPLv3）。
+Palingenesis 主程序采用 PolyForm Noncommercial 1.0.0，与 aria2 的 GPL-2.0-or-later 许可相互独立；aria2 仅作为外部进程运行，不与主程序链接或合并，主程序许可不改变 aria2 自身的授权。
 分发时：
 
-- 随包附 `COPYING` 与 `LICENSE.OpenSSL`；
+- 随包附 `COPYING`、`LICENSE.OpenSSL` 与本说明（包含源码获取方式）；
 - 保留 `aria2c.exe` 原样（可替换），不要改名嵌入资源；
 - 若对 aria2 有修改，需按 GPL 提供对应源码。
 

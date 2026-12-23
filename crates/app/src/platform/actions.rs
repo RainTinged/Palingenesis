@@ -377,7 +377,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
         }
         Action::OpenUrl(i) => {
             let url = match i {
-                0 => "https://www.gnu.org/licenses/gpl-3.0.html",
+                0 => "https://polyformproject.org/licenses/noncommercial/1.0.0",
                 1 => "https://github.com/RainTinged/Palingenesis",
                 2 => "https://github.com/RainTinged/Palingenesis/issues",
                 3 => "https://github.com/RainTinged/Palingenesis/blob/main/README.md",

@@ -95,4 +95,19 @@ scripts/      发布打包脚本 package.ps1
 
 项目处于 Preview 阶段，核心流程可运行，但仍在真实环境验证中。Windows 7 宿主、U 盘写入和 PE 启动等组合请先在测试环境中验证。
 
-第三方组件（aria2、wimlib 等）的许可文本保留在 `vendor/`，随包驱动的说明与许可保留在 `drivers/`。
+## 许可证
+
+Palingenesis 采用 **PolyForm Noncommercial License 1.0.0**，许可全文与版权保留声明见 [`LICENSE`](LICENSE)。该许可属于源代码公开（source-available）许可，并非 OSI 认可的开源许可证。
+
+- 允许个人学习、研究、测试及其他非商业用途；
+- 允许修改和分发，但须保留许可条款、`Required Notice` 版权声明，并附上许可副本或许可 URL；
+- 禁止任何商业用途；商业授权需另行联系版权人。
+
+第三方组件与随包驱动不适用本项目的 PolyForm NC 许可，仍按各自的许可授权：
+
+- `aria2c.exe`：GPL-2.0-or-later，作为独立外部进程调用，不与主程序链接；
+- `wimlib`：`libwim-15.dll` 为 LGPL-2.1-or-later（运行时动态加载），`wimlib-imagex.exe` 为 GPL-3.0-or-later（独立外部进程）；
+- Rust 依赖：均为 MIT / Apache-2.0 / BSD / Zlib / 0BSD / Unlicense 等宽松许可；
+- `drivers/` 中的随包驱动：仍受 Microsoft / 各硬件厂商原始许可约束，详见 `drivers/README.txt` 及各包 `NOTICE.txt` / 许可证文件。
+
+第三方组件的许可文本与来源说明保留在 `vendor/` 和 `drivers/`，发布包会随附到 `Licenses/`。

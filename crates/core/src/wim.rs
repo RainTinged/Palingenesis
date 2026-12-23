@@ -5,7 +5,8 @@
 //!   DLL 不在 → `None`，调用方降级，不崩。
 //! - 只读：打开 → `wimlib_get_wim_info` + `wimlib_get_image_property` → `wimlib_free`。
 //!   XML 由 wimlib 内部持有，用 property 接口取字段，避免自己解析和释放缓冲。
-//! - 许可：wimlib 为 LGPL-2.1-or-later，随包附 `vendor/wimlib/COPYING.LGPL.txt`。
+//! - 许可：wimlib 为 LGPL-2.1-or-later，独立于主程序的 PolyForm NC 许可；
+//!   随包附 `vendor/wimlib/COPYING.LGPL.txt` 与源码获取说明。
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};

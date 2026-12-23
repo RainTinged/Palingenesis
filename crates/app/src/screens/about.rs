@@ -81,7 +81,7 @@ const ABOUT_LIBS: [(&str, &str, &str, &str, bool, usize); 9] = [
     ),
 ];
 
-/// 关于页品牌头：logo 标记 + 字标 + GPL 徽章 + 标语 + 版本。
+/// 关于页品牌头：logo 标记 + 字标 + 标语 + 版本。
 unsafe fn about_brand(c: &Canvas, t: &Theme, y: i32) -> i32 {
     let logo = pxv(t, 56);
     let name_size = pxv(t, 32);
@@ -117,7 +117,7 @@ unsafe fn about_meta(c: &Canvas, t: &Theme, w: i32, y: i32) {
     let items = [
         ("版本", crate::APP_VERSION),
         ("构建", "2026.11"),
-        ("许可", "GPL-3.0-or-later"),
+        ("许可", "PolyForm NC 1.0.0"),
         ("平台", "Win 7–11 · x64"),
     ];
     for (i, (label, value)) in items.iter().enumerate() {
@@ -469,6 +469,18 @@ pub(super) unsafe fn about(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
         "贡献者",
         "感谢所有提交代码、反馈问题与参与讨论的人",
         6,
+        true,
+    );
+    y += row_h + row_gap;
+    about_row(
+        app,
+        c,
+        t,
+        &rc(0, y, w, row_h),
+        15,
+        "许可证",
+        "PolyForm Noncommercial License 1.0.0 · 禁止商业使用",
+        0,
         true,
     );
     y += row_h + pxv(t, 18);

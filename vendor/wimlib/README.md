@@ -36,9 +36,11 @@
 
 ## 分发注意
 
+- Palingenesis 主程序采用 PolyForm Noncommercial 1.0.0；wimlib 为独立第三方组件，按自身 LGPL-2.1-or-later / GPL-3.0-or-later 许可授权，不被主程序许可覆盖。
 - `libwim-15.dll` 必须保持为独立、可替换的 DLL；不要把它静态链接进主程序、改名或嵌入资源。
   主程序通过 `LoadLibraryW` 动态加载它，以满足 LGPL-2.1 「可重链接」要求。
   重建只改变 wimlib 自身链接系统运行库的方式，不改变 libwim 与主程序的分发边界。
+- `wimlib-imagex.exe` 作为独立外部进程运行，不与主程序链接。
 - 随包附 `COPYING.LGPL.txt` 与 `COPYING.GPLv3.txt`；重新分发时保留本说明与源码获取方式。
 - 后续升级 wimlib 后，运行 `scripts\check-runtime-deps.ps1`，不得重新引入 VC++/UCRT 依赖。
 

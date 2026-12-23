@@ -7,7 +7,7 @@
   目录约定：根目录只放 palingenesis.exe，其余全部收进子目录：
     Tools\      aria2c.exe / libwim-15.dll / wimlib-imagex.exe
     Drivers\    Builtin\（自带驱动，按 Win7/Win10/Win11 分类）+ User\（用户自备驱动，按 Win7/Win10/Win11 分类）+ manifest.json
-    Licenses\   第三方许可与 GPL 文本
+    Licenses\   本项目许可与第三方组件许可文本
     Docs\       使用说明 + SHA256SUMS.txt
     ISO\ PE\    镜像放置目录
     Debug\      可选 PDB
@@ -131,13 +131,13 @@ foreach ($os in @("Win7", "Win10", "Win11")) {
 }
 
 # 许可文本
+Copy-One "LICENSE" (Join-Path $stage "Licenses\Palingenesis-LICENSE.txt")
 Copy-One "vendor\aria2\COPYING" (Join-Path $stage "Licenses\aria2-COPYING")
 Copy-One "vendor\aria2\LICENSE.OpenSSL" (Join-Path $stage "Licenses\aria2-LICENSE.OpenSSL")
 Copy-One "vendor\aria2\README.md" (Join-Path $stage "Licenses\aria2-README.md")
 foreach ($f in @("COPYING.GPLv3.txt", "COPYING.LGPL.txt", "COPYING.txt", "README.md")) {
     Copy-One ("vendor\wimlib\" + $f) (Join-Path $stage ("Licenses\wimlib-" + $f))
 }
-Copy-One "vendor\wimlib\COPYING.GPLv3.txt" (Join-Path $stage "Licenses\Palingenesis-GPL-3.0.txt")
 
 # 说明与镜像目录占位
 Copy-One "docs\release\使用说明.txt" (Join-Path $stage "Docs\使用说明.txt")

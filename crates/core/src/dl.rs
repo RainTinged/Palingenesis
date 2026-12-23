@@ -2,8 +2,9 @@
 //!
 //! - `aria2c.exe` 随包分发（`vendor/aria2/`，构建时复制到 exe 同目录），
 //!   由本模块按需启动**外部进程**，不常驻、不链接其代码。
-//! - 许可：aria2 为 GPL-2.0-or-later，与本项目 GPL-3.0-or-later 兼容；
-//!   随包附 `vendor/aria2/COPYING`（以及 OpenSSL 的 `LICENSE.OpenSSL`）。
+//! - 许可：aria2 为 GPL-2.0-or-later，作为独立外部进程使用，受其自身许可约束；
+//!   主程序采用 PolyForm Noncommercial 1.0.0。随包附 `vendor/aria2/COPYING`
+//!   （以及 OpenSSL 的 `LICENSE.OpenSSL`）与源码获取说明。
 //! - 目前只做「阻塞下载 + 进度回调」；UI 侧用工作线程调用，不要放在绘制线程。
 
 use std::io::{BufReader, Read};
