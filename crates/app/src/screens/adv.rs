@@ -1103,7 +1103,7 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             let pass = app.adv_a2_pw.clone();
             let f1h = px(30);
             let f2h = px(30);
-            let desc2 = "最多 20 个字符，填写后会额外创建一个本地管理员账户。";
+            let desc2 = "填写后会自动创建对应的管理员账户。";
             let d2lines = widgets::wrap_lines(c, desc2, t.font_caption, W_BODY, inner_w);
             let h_total =
                 pad + title_h + px(4) + d2lines.len() as i32 * lh + px(8) + f1h + px(8) + f2h + pad;

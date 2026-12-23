@@ -35,6 +35,8 @@ impl AppState {
             prep_restart_at: None,
             prep_restart_due: false,
             prep_restart_canceled: false,
+            pe_reboot_due: false,
+            pe_reboot_attempted: false,
             // 启动落在「硬件信息」：重装前先看清这台机器（PE 写入页仍可从左侧导航进入）
             page: PAGE_HARDWARE,
             step: 1,

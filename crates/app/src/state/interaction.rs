@@ -1275,7 +1275,27 @@ impl AppState {
                 let _ = synced;
                 true
             }
-            20 => true,
+            20 => {
+                // PE 完成页的 60 秒倒计时：到期后必须由界面再次触发重启。
+                // 以前只展示 reboot_at、实际重启完全依赖部署线程预排的 shutdown，预排失败时界面会永远停在 00。
+                if !self.qa_sim && !self.pe_reboot_attempted {
+                    let now = std::time::Instant::now();
+                    let due = self
+                        .pe_prog
+                        .as_ref()
+                        .and_then(|p| {
+                            p.lock().ok().map(|g| {
+                                g.done && g.err.is_none() && g.reboot_at.is_some_and(|t| now >= t)
+                            })
+                        })
+                        .unwrap_or(false);
+                    if due {
+                        self.pe_reboot_due = true;
+                        self.pe_reboot_attempted = true;
+                    }
+                }
+                true
+            }
             5 => {
                 let inc = self.next_f(4.0, 14.0);
                 let Some(m) = &mut self.img_move else {

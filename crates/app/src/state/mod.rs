@@ -1767,6 +1767,81 @@ mod tests {
     }
 
     #[test]
+    fn pe_progress_countdown_expiry_triggers_once_and_qa_never_does() {
+        use palingenesis_core::deploy::PeProgress;
+        let mut s = AppState::new(Ctx::PeFresh);
+        s.page = PAGE_INSTALL;
+        s.step = STEP_DEPLOY;
+        s.pe_prog = Some(std::sync::Arc::new(std::sync::Mutex::new(PeProgress {
+            done: true,
+            phase: 3,
+            pct: 100.0,
+            reboot_at: Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+            ..Default::default()
+        })));
+        assert!(s.tick(20));
+        assert!(s.pe_reboot_due, "成功后倒计时到期必须产生界面重启信号");
+        assert!(s.take_pe_reboot_due());
+        assert!(!s.take_pe_reboot_due(), "一次到期只能取走一次信号");
+        assert!(s.pe_reboot_attempted);
+        assert!(s.tick(20));
+        assert!(
+            !s.pe_reboot_due,
+            "一次到期处理过后不能每 300ms 重复产生重启信号"
+        );
+
+        // QA 视觉模拟绝不能产生到期信号（否则会绕过 qa_sim 调用真实重启）。
+        let mut q = AppState::new(Ctx::PeFresh);
+        q.qa_sim = true;
+        q.pe_prog = s.pe_prog.clone();
+        q.pe_reboot_attempted = false;
+        q.pe_reboot_due = false;
+        assert!(q.tick(20));
+        assert!(!q.pe_reboot_due);
+        assert!(!q.pe_reboot_attempted);
+
+        // 死亡前的旧失败状态不得触发自动重启。
+        let mut f = AppState::new(Ctx::PeFresh);
+        f.pe_prog = Some(std::sync::Arc::new(std::sync::Mutex::new(PeProgress {
+            done: true,
+            err: Some("boom".into()),
+            reboot_at: Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+            ..Default::default()
+        })));
+        assert!(f.tick(20));
+        assert!(!f.pe_reboot_due);
+    }
+
+    #[test]
+    fn pe_deploy_blocks_shutdown_stops_after_success_even_if_worker_still_alive() {
+        use palingenesis_core::deploy::PeProgress;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut s = AppState::new(Ctx::PeFresh);
+        s.pe_prog = Some(std::sync::Arc::new(std::sync::Mutex::new(PeProgress {
+            done: false,
+            ..Default::default()
+        })));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let st = stop.clone();
+        s.pe_task_worker = Some(std::thread::spawn(move || {
+            while !st.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }));
+        assert!(
+            s.pe_deploy_blocks_shutdown(),
+            "部署没完成时必须拦住系统关机"
+        );
+        s.pe_prog.as_ref().unwrap().lock().unwrap().done = true;
+        assert!(
+            !s.pe_deploy_blocks_shutdown(),
+            "done 成功后即使 worker 还在收尾也必须允许重启"
+        );
+        stop.store(true, Ordering::SeqCst);
+        s.pe_task_worker.take().unwrap().join().unwrap();
+    }
+
+    #[test]
     fn pending_pe_version_follows_path_across_list_reorder() {
         let mut s = AppState::new(Ctx::Desktop);
         s.pe_files.clear();

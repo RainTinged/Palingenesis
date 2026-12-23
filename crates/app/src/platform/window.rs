@@ -995,16 +995,24 @@ pub(crate) unsafe extern "system" fn wndproc(
             if let Some(app) = app_of(hwnd) {
                 if app.tick(wparam.0) {
                     sync_timers(hwnd, app);
+                    let mut reboot_handled = false;
                     if app.take_prep_restart() {
-                        // 倒计时归零：立即重启，不再走手动按钮的 3 秒缓冲。
+                        // 桌面准备完成倒计时归零：立即重启，不再走手动按钮的 3 秒缓冲。
                         app.mark_deploy_restarting(true);
                         if !app.qa_sim {
-                            let mut c = std::process::Command::new(palingenesis_core::system32(
-                                "shutdown.exe",
-                            ));
-                            palingenesis_core::hide_console(&mut c);
-                            let _ = c.args(["/r", "/t", "0", "/f"]).spawn();
+                            let _ = reboot_or_report(hwnd, "进入 PE 部署的自动重启");
                         }
+                        reboot_handled = true;
+                    }
+                    if app.take_pe_reboot_due() {
+                        // PE 完成页倒计时归零：由界面主动强制重启。以前依赖预排 shutdown，
+                        // 预排失败或取消后重排竞态时界面会一直停在 00。失败会弹窗，不再静默。
+                        if !app.qa_sim {
+                            let _ = reboot_or_report(hwnd, "PE 部署完成后的自动重启");
+                        }
+                        reboot_handled = true;
+                    }
+                    if reboot_handled {
                         return LRESULT(0);
                     }
                     let _ = InvalidateRect(hwnd, None, false);
@@ -1043,7 +1051,8 @@ pub(crate) unsafe extern "system" fn wndproc(
                 // 桌面端已就绪并正在调用自己的重启时（pe_restarting）放行；
                 // 其它关机/重启请求一律要求先撤销 PE 引导或等部署停止。
                 let desktop_pending = app.pe_setup_locks_close() && !app.pe_restarting;
-                if app.pe_deploy_running() || desktop_pending {
+                // 成功完成后即使 worker 还在收尾，也不能再挡重启；否则自动重启会被自己否决并卡在 00。
+                if app.pe_deploy_blocks_shutdown() || desktop_pending {
                     let msg = if app.pe_setup_locks_close() {
                         if app.pe_setup_ready() {
                             "PE 部署已准备就绪，正在等待重启。\n\n请使用界面上的「立即重启，继续部署」继续；如要取消，请先点「撤销 PE 引导」。"
@@ -1082,6 +1091,19 @@ pub(crate) unsafe extern "system" fn wndproc(
                 } else {
                     // PE 真部署期间强制锁窗：不能直接销毁窗口，必须先在界面点“取消部署”，
                     // 等部署 worker 真正退出后才能关闭；否则会留下半写入的目标盘。
+                    // 完成页倒计时现在由本界面驱动（不再预排系统 shutdown），倒计时期间不能靠关窗把自动重启丢掉。
+                    let pe_countdown = app
+                        .pe_prog_view()
+                        .is_some_and(|p| p.done && p.err.is_none() && p.reboot_at.is_some());
+                    if pe_countdown {
+                        MessageBoxW(
+                            hwnd,
+                            w!("系统安装已完成，正在等待自动重启。\n\n倒计时期间不能关闭窗口。请等待倒计时结束，或点「立即重启」；需要稍后手动重启请点「取消自动重启」。"),
+                            w!("Palingenesis"),
+                            MB_OK | MB_ICONINFORMATION,
+                        );
+                        return LRESULT(0);
+                    }
                     if app.pe_deploy_running() || app.pe_setup_locks_close() {
                         let msg = if app.pe_setup_locks_close() {
                             if app.pe_cancel_pending {

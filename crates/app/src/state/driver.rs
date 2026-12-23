@@ -555,6 +555,8 @@ impl AppState {
             },
         ));
         self.pe_prog = Some(prog.clone());
+        self.pe_reboot_due = false;
+        self.pe_reboot_attempted = false;
         // 必须保存 JoinHandle：关窗保护 / active_tasks / 取消后等待都靠它识别部署是否还在进行。
         let worker = std::thread::spawn(move || {
             let _ = palingenesis_core::deploy::run_direct(&task, store, &prog);

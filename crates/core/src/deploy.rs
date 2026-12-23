@@ -615,12 +615,68 @@ pub fn reboot() {
     let _ = c.args(["/r", "/t", "5", "/f"]).spawn();
 }
 
-/// 延迟重启（秒）：给「部署完成」的画面留时间。
+/// 延迟重启（秒）：给无界面 PE 流程留时间（GUI 完成页改用 UI 倒计时和 [`force_reboot_now`]）。
 pub fn reboot_delayed(secs: u32) {
     crate::log::warn("deploy", &format!("触发重启（{secs} 秒后）"));
     let mut c = Command::new(crate::system32("shutdown.exe"));
     crate::hide_console(&mut c);
     let _ = c.args(["/r", "/t", &secs.to_string(), "/f"]).spawn();
+}
+
+/// 立即强制重启。优先原生 ExitWindowsEx（不经子进程），失败时依次回退 shutdown.exe、WinPE 的 wpeutil reboot。
+/// 只有启动重启成功才返回 Ok；错误包含每一步的原因，供界面提示与日志排查。
+pub fn force_reboot_now() -> Result<&'static str, String> {
+    let mut errors: Vec<String> = Vec::new();
+
+    #[cfg(windows)]
+    match force_reboot_native() {
+        Ok(()) => {
+            crate::log::info("reboot", "立即重启：ExitWindowsEx 成功");
+            return Ok("ExitWindowsEx");
+        }
+        Err(e) => {
+            crate::log::warn("reboot", &format!("立即重启：ExitWindowsEx 失败：{e}"));
+            errors.push(e);
+        }
+    }
+
+    match crate::run_tool("shutdown.exe", &["/r", "/t", "0", "/f"]) {
+        Ok(_) => {
+            crate::log::info("reboot", "立即重启：shutdown.exe 成功");
+            return Ok("shutdown.exe");
+        }
+        Err(e) => errors.push(format!("shutdown.exe：{e}")),
+    }
+
+    if crate::env::is_winpe() {
+        match crate::run_tool("wpeutil.exe", &["reboot"]) {
+            Ok(_) => {
+                crate::log::info("reboot", "立即重启：wpeutil reboot 成功");
+                return Ok("wpeutil reboot");
+            }
+            Err(e) => errors.push(format!("wpeutil：{e}")),
+        }
+    }
+
+    let e = errors.join("；");
+    crate::log::error("reboot", &format!("立即重启全部失败：{e}"));
+    Err(e)
+}
+
+#[cfg(windows)]
+fn force_reboot_native() -> Result<(), String> {
+    use windows::Win32::System::Shutdown::{
+        ExitWindowsEx, EWX_FORCE, EWX_REBOOT, EXIT_WINDOWS_FLAGS, SHTDN_REASON_FLAG_PLANNED,
+        SHTDN_REASON_MAJOR_APPLICATION, SHTDN_REASON_MINOR_INSTALLATION, SHUTDOWN_REASON,
+    };
+    crate::enable_privilege("SeShutdownPrivilege")?;
+    let flags = EXIT_WINDOWS_FLAGS(EWX_REBOOT.0 | EWX_FORCE.0);
+    let reason = SHUTDOWN_REASON(
+        SHTDN_REASON_MAJOR_APPLICATION.0
+            | SHTDN_REASON_MINOR_INSTALLATION.0
+            | SHTDN_REASON_FLAG_PLANNED.0,
+    );
+    unsafe { ExitWindowsEx(flags, reason).map_err(|e| format!("ExitWindowsEx 失败：{e}")) }
 }
 
 /// PE 侧入口（无界面）：返回退出码。与界面版共用 `pe_run`。
@@ -687,7 +743,7 @@ pub fn pe_main_ui(prog: std::sync::Arc<std::sync::Mutex<PeProgress>>) -> i32 {
 const GUI_REBOOT_DELAY_SECS: u32 = 60;
 
 /// 标记 WinPE 直接部署成功，并按 task.reboot_after 写入 GUI 的 60 秒自动重启截止时刻。
-/// 返回 true 表示调用方要真正排程 shutdown；把状态修改拆出来便于单测（测试不调用系统关机）。
+/// 返回 true 表示已开启 UI 倒计时；GUI 的 WM_TIMER 到期后会调用 [`force_reboot_now`]（本函数不直接关机）。
 fn finish_direct_success(
     prog: &std::sync::Arc<std::sync::Mutex<PeProgress>>,
     reboot_after: bool,
@@ -771,11 +827,9 @@ pub fn run_direct(
     }
     match deploy_inner(store, task, &mut log, Some(prog)) {
         Ok(()) => {
-            if finish_direct_success(prog, task.reboot_after) {
-                // 与桌面续跑 PE 的 pe_run 一致：GUI 留 60 秒画面并由 shutdown 定时重启，
-                // 界面弹窗按 prog.reboot_at 显示倒计时，取消时 shutdown /a 撤回。
-                reboot_delayed(GUI_REBOOT_DELAY_SECS);
-            }
+            // GUI 完成页不预排 shutdown：倒计时以 pe_prog.reboot_at 为准，
+            // WM_TIMER 到期后由界面调用 force_reboot_now；可避免 shutdown /a 重排竞态与预排失败后永远停在 00。
+            let _ = finish_direct_success(prog, task.reboot_after);
             Ok(())
         }
         Err(e) => {
@@ -917,7 +971,7 @@ fn pe_run(prog: Option<std::sync::Arc<std::sync::Mutex<PeProgress>>>) -> i32 {
                 });
             }
         }
-        if task.reboot_after {
+        if task.reboot_after && prog.is_none() {
             log(&format!("诊断完成，{delay} 秒后重启"));
             reboot_delayed(delay);
         }
@@ -951,7 +1005,8 @@ fn pe_run(prog: Option<std::sync::Arc<std::sync::Mutex<PeProgress>>>) -> i32 {
                     });
                 }
             }
-            if task.reboot_after {
+            if task.reboot_after && prog.is_none() {
+                // 无界面路径仍直接排程；GUI 的 60 秒倒计时由界面 WM_TIMER 到期调用 force_reboot_now。
                 reboot_delayed(delay);
             }
             0
@@ -2266,7 +2321,7 @@ mod tests {
         let prog = std::sync::Arc::new(std::sync::Mutex::new(PeProgress::default()));
         assert!(
             finish_direct_success(&prog, true),
-            "reboot_after 应排程自动重启"
+            "reboot_after 应开启 60 秒自动重启倒计时"
         );
         {
             let g = prog.lock().unwrap();

@@ -309,6 +309,25 @@ impl AppState {
         due
     }
 
+    /// PE 完成页：倒计时到期后由 WM_TIMER 取走一次兜底重启信号。
+    pub fn take_pe_reboot_due(&mut self) -> bool {
+        std::mem::take(&mut self.pe_reboot_due)
+    }
+
+    /// 部署已经成功完成（done 且无 err）。此时可能只是让出界面后仍有清理线程没收尾，
+    /// 不应再用 worker 存活状态阻塞重启。
+    pub fn pe_prog_done_ok(&self) -> bool {
+        self.pe_prog
+            .as_ref()
+            .and_then(|p| p.lock().ok().map(|g| g.done && g.err.is_none()))
+            .unwrap_or(false)
+    }
+
+    /// 是否仍处于不能关机/重启的 PE 部署阶段（成功完成后即放行）。
+    pub fn pe_deploy_blocks_shutdown(&self) -> bool {
+        self.pe_deploy_running() && !self.pe_prog_done_ok()
+    }
+
     /// 桌面模式：取消自动重启，保留 PE 引导，用户仍可手动「立即重启」。
     pub fn cancel_prep_restart(&mut self) {
         self.prep_restart_at = None;
@@ -366,6 +385,8 @@ impl AppState {
             },
         ));
         self.pe_prog = Some(prog.clone());
+        self.pe_reboot_due = false;
+        self.pe_reboot_attempted = false;
         #[cfg(debug_assertions)]
         if crate::debug_hooks::demo_pe_task(&prog) {
             return;

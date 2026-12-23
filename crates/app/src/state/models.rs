@@ -241,7 +241,7 @@ pub enum Action {
     AdvClearHook(u8),
     /// 恢复高级选项推荐值
     AdvResetOptions,
-    /// 完成页：取消 PE 侧的 60 秒自动重启（shutdown /a）
+    /// 完成页：取消 PE 侧的 60 秒自动重启倒计时
     CancelPeRestart,
     /// 桌面第 4 步：取消准备好后的 60 秒自动重启（仍保留 PE 引导）
     CancelPrepRestart,
@@ -1063,6 +1063,10 @@ pub struct AppState {
     pub prep_restart_due: bool,
     /// 桌面模式：用户点了「取消自动重启」，不再重新开始倒计时
     pub prep_restart_canceled: bool,
+    /// PE 部署完成页：倒计时到点，等 WM_TIMER 触发一次兜底重启
+    pub pe_reboot_due: bool,
+    /// PE 部署完成页：倒计时到期已处理过，避免每 300ms 重复触发
+    pub pe_reboot_attempted: bool,
     /// 开始页：切屏动画方向（+1 从右进＝向左平移；-1 从左进＝向右平移；0 无）
     pub slide_dir: i8,
     /// 开始页：切屏动画起点
