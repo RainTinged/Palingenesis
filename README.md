@@ -110,4 +110,24 @@ Palingenesis 采用 **PolyForm Noncommercial License 1.0.0**，许可全文与�
 - Rust 依赖：均为 MIT / Apache-2.0 / BSD / Zlib / 0BSD / Unlicense 等宽松许可；
 - `drivers/` 中的随包驱动：仍受 Microsoft / 各硬件厂商原始许可约束，详见 `drivers/README.txt` 及各包 `NOTICE.txt` / 许可证文件。
 
-第三方组件的许可文本与来源说明保留在 `vendor/` 和 `drivers/`，发布包会随附到 `Licenses/`。
+第三方组件的许可文本与来源说明保留在 `vendor/` 和 `drivers/`，发布包会随附到 `Licenses/`：
+
+- Rust/Cargo 依赖的完整版权与许可声明见 [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt)
+  （由 `scripts/generate-third-party-notices.ps1` 依据 `Cargo.lock` 生成，覆盖 Windows x64 构建的全部 Cargo 依赖）；
+- 发布包 `Licenses/` 中同时包含 `Palingenesis-LICENSE.txt`、`aria2-*`、`wimlib-*` 与
+  `Rust-THIRD-PARTY-NOTICES.txt`；随包驱动保留其原始目录结构与许可/来源说明。
+
+### 第三方源码获取（书面要约）
+
+aria2、wimlib 均为未修改的上游版本（wimlib 仅按 `vendor/wimlib/README.md` 记录的参数重编译），
+对应源码可从各自上游及本项目源码仓库获取：
+
+- Palingenesis 完整源码：<https://github.com/RainTinged/Palingenesis>
+- aria2 1.37.0 源码：<https://github.com/aria2/aria2/releases/tag/release-1.37.0>
+- wimlib 1.14.5 源码：<https://wimlib.net/downloads/wimlib-1.14.5.tar.gz>
+  （SHA-256 `84221A3ABD5B91228F15F8E6065C335A336237B5738197B75BF419EEA561A194`）
+
+依据 GPL-2.0 §3、GPL-3.0 §6 与 LGPL-2.1 §6(c)，本项目随每个发布包提供有效期至少三年的书面要约：
+若无法从上述地址获取，可通过 <https://github.com/RainTinged/Palingenesis/issues> 索取对应源码，
+我们将在合理期限内免费提供或给出同等可访问的下载地址。`libwim-15.dll` 的 SHA-256 校验与 LGPL
+源码提供方式的详细说明见 `vendor/wimlib/README.md`。

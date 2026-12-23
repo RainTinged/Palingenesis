@@ -2438,21 +2438,19 @@ mod tests {
 
     #[test]
     fn gitee_release_parses_assets_and_companion_checksum() {
-        let json = format!(
-            r#"[{{
+        let json = r#"[{
                 "tag_name":"v0.1.0-preview.99",
                 "name":"Palingenesis v0.1.0-preview.99",
                 "body":"gitee notes",
                 "prerelease":true,
                 "assets":[
-                    {{"name":"readme.txt","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/readme.txt"}},
-                    {{"name":"Palingenesis-win64-v0.1.0-preview.99.zip","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip","size":1234}},
-                    {{"name":"Palingenesis-win64-v0.1.0-preview.99.zip.sha256","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip.sha256"}},
-                    {{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/SHA256SUMS.txt"}}
+                    {"name":"readme.txt","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/readme.txt"},
+                    {"name":"Palingenesis-win64-v0.1.0-preview.99.zip","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip","size":1234},
+                    {"name":"Palingenesis-win64-v0.1.0-preview.99.zip.sha256","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip.sha256"},
+                    {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/SHA256SUMS.txt"}
                 ]
-            }}]"#
-        );
-        let outcome = select_release(UpdateSource::Gitee, &json, UpdateChannel::Preview).unwrap();
+            }]"#;
+        let outcome = select_release(UpdateSource::Gitee, json, UpdateChannel::Preview).unwrap();
         let CheckOutcome::Newer(rel) = outcome else {
             panic!("expected Newer")
         };
@@ -2475,7 +2473,7 @@ mod tests {
         assert!(rel.can_auto_download(UpdateSource::Gitee));
         assert!(!rel.can_auto_download(UpdateSource::GitHub));
 
-        let stable = select_release(UpdateSource::Gitee, &json, UpdateChannel::Stable).unwrap();
+        let stable = select_release(UpdateSource::Gitee, json, UpdateChannel::Stable).unwrap();
         assert!(matches!(stable, CheckOutcome::NoRelease));
     }
 

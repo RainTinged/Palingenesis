@@ -26,6 +26,17 @@ Palingenesis 主程序采用 PolyForm Noncommercial 1.0.0，与 aria2 的 GPL-2.
 - 保留 `aria2c.exe` 原样（可替换），不要改名嵌入资源；
 - 若对 aria2 有修改，需按 GPL 提供对应源码。
 
+### 对应源码与书面要约
+
+- 本项目分发的是 aria2 1.37.0 官方预编译的 `aria2c.exe`（win-64bit-build1），**未做任何修改**；
+- 对应源码（GPL-2.0-or-later）可从上游发布页获取：
+  <https://github.com/aria2/aria2/releases/tag/release-1.37.0>
+  （源码包 `aria2-1.37.0.tar.gz`）；
+- 依据 GPL-2.0 §3，本项目随每个发布包向任何第三方提供**书面要约**，有效期至该发布包发布之日起至少三年：
+  如因任何原因无法从上游获取源码，可通过
+  <https://github.com/RainTinged/Palingenesis/issues> 提出请求，我们将在合理期限内免费提供
+  aria2 1.37.0 的完整对应源码（或提供同等可访问的镜像下载地址）。
+
 ## 备注
 
 - 默认 `--file-allocation=none`：写多少占多少，避免 aria2 默认预分配直接把 6 GB ISO 的位置全占掉；

@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn dark_theme_has_distinct_tokens_and_keeps_geometry() {
-        assert!(!LIGHT.is_dark && DARK.is_dark);
+        const { assert!(!LIGHT.is_dark && DARK.is_dark) };
         assert_ne!(LIGHT.bg, DARK.bg);
         assert_ne!(LIGHT.card, DARK.card);
         assert_eq!(LIGHT.radius_lg, DARK.radius_lg);

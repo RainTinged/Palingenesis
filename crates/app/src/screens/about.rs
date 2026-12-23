@@ -26,7 +26,7 @@ const ABOUT_LIBS: [(&str, &str, &str, &str, bool, usize); 9] = [
         "wimlib",
         "1.14.5",
         "内置工具 · WIM 映像",
-        "LGPL-2.1+",
+        "LGPL-2.1+ / GPL-3.0+",
         true,
         8,
     ),

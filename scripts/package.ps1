@@ -138,6 +138,7 @@ Copy-One "vendor\aria2\README.md" (Join-Path $stage "Licenses\aria2-README.md")
 foreach ($f in @("COPYING.GPLv3.txt", "COPYING.LGPL.txt", "COPYING.txt", "README.md")) {
     Copy-One ("vendor\wimlib\" + $f) (Join-Path $stage ("Licenses\wimlib-" + $f))
 }
+Copy-One "THIRD-PARTY-NOTICES.txt" (Join-Path $stage "Licenses\Rust-THIRD-PARTY-NOTICES.txt")
 
 # 说明与镜像目录占位
 Copy-One "docs\release\使用说明.txt" (Join-Path $stage "Docs\使用说明.txt")
