@@ -74,6 +74,27 @@ fn truncated_notes_hint(truncated: bool, outcome: &Result<CheckOutcome, String>)
         .then(|| format!("更新说明较长，仅显示前 6 行；完整内容见「{FULL_NOTES_LABEL}」。"))
 }
 
+type NoticeView = (String, String, &'static str, NoticeIcon, u32, u32, u32);
+
+/// 「待接入」更新通道（Gitee）的统一弹窗文案：不出现 GitHub 兜底链接或下载/安装入口。
+fn pending_channel_view(t: &Theme, err: Option<&str>) -> NoticeView {
+    let body = match err {
+        Some(e) => format!(
+            "{e}\n\nGitee 更新通道尚未接入，当前无法通过 Gitee 检查或下载更新。\n请将更新通道切换为 GitHub 后重试。"
+        ),
+        None => "Gitee 更新通道尚未接入，当前不会连接 Gitee 或 GitHub 检查更新。\n请将更新通道切换为 GitHub 后重试。".to_string(),
+    };
+    (
+        "Gitee 更新通道待接入".to_string(),
+        body,
+        "知道了",
+        NoticeIcon::Warn,
+        t.warn_soft,
+        t.warn_line,
+        t.warn,
+    )
+}
+
 pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
     let Some(notice) = app.update_dialog.clone() else {
         return;
@@ -93,16 +114,19 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
     let inner_w = card_w - pad_x * 2;
     let border = px(1).max(1);
 
+    // 待接入更新通道：不管通知里混入了什么结果，都只显示一致的「待接入」提示。
+    let pending_channel = !notice.source.is_available()
+        || matches!(&notice.outcome, Ok(CheckOutcome::ChannelPending));
     let mut rich_body: Option<(String, String)> = None;
-    let (heading, body, accept, icon, ib_bg, ib_border, ib_fg): (
-        String,
-        String,
-        &str,
-        NoticeIcon,
-        u32,
-        u32,
-        u32,
-    ) = match &notice.outcome {
+    let (heading, body, accept, icon, ib_bg, ib_border, ib_fg): NoticeView = match &notice.outcome {
+        Ok(CheckOutcome::ChannelPending) => pending_channel_view(t, None),
+        _ if pending_channel => pending_channel_view(
+            t,
+            match &notice.outcome {
+                Err(e) => Some(e.as_str()),
+                _ => None,
+            },
+        ),
         Ok(CheckOutcome::Newer(rel)) => {
             let mut parts: Vec<String> = Vec::new();
             let name = rel.name.trim();
@@ -226,22 +250,35 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
         ),
     };
 
-    let busy = matches!(&notice.outcome, Ok(CheckOutcome::Downloading { .. }));
-    let accept = match &notice.outcome {
-        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => {
-            "下载并校验更新"
+    let busy = !pending_channel && matches!(&notice.outcome, Ok(CheckOutcome::Downloading { .. }));
+    let accept = if pending_channel {
+        accept
+    } else {
+        match &notice.outcome {
+            Ok(CheckOutcome::Newer(rel))
+                if rel.asset_url.is_some() && rel.asset_digest.is_some() =>
+            {
+                "下载并校验更新"
+            }
+            Ok(CheckOutcome::Downloading { .. }) => "正在下载…",
+            Ok(CheckOutcome::DownloadReady { .. }) => "立即更新",
+            _ => accept,
         }
-        Ok(CheckOutcome::Downloading { .. }) => "正在下载…",
-        Ok(CheckOutcome::DownloadReady { .. }) => "立即更新",
-        _ => accept,
     };
-    let primary_action = match &notice.outcome {
-        Ok(CheckOutcome::Newer(rel)) if rel.asset_url.is_some() && rel.asset_digest.is_some() => {
-            Action::UpdateDialogDownload
+    let primary_action = if pending_channel {
+        Action::UpdateDialogClose
+    } else {
+        match &notice.outcome {
+            Ok(CheckOutcome::Newer(rel))
+                if rel.asset_url.is_some() && rel.asset_digest.is_some() =>
+            {
+                Action::UpdateDialogDownload
+            }
+            Ok(CheckOutcome::DownloadReady { .. }) => Action::UpdateDialogInstall,
+            _ => Action::UpdateDialogOpen,
         }
-        Ok(CheckOutcome::DownloadReady { .. }) => Action::UpdateDialogInstall,
-        _ => Action::UpdateDialogOpen,
     };
+    let show_arrow = !busy && !pending_channel;
 
     // ── InfoBar 文案与尺寸 ──
     let ib_pad_x = px(16);
@@ -379,7 +416,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
     c.text(rx, kv_y, "更新通道", t.ink3, kv_label_size, W_BODY);
     c.text_ellipsis(
         &rc(rx, value_y, col_w, kv_value_h),
-        notice.channel.label(),
+        &notice.channel_label(),
         t.ink,
         kv_value_size,
         W_MEDIUM,
@@ -404,7 +441,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
     };
     let close_w = c.measure(close_label, btn_size, W_STRONG).cx + ghost_pad * 2;
     let open_label_w = c.measure(accept, btn_size, W_STRONG).cx;
-    let open_w = open_label_w + icon_gap + arrow_sz + primary_pad * 2;
+    let open_w = open_label_w + if show_arrow { icon_gap + arrow_sz } else { 0 } + primary_pad * 2;
     let open = rc(card.right - pad_x - open_w, btn_y, open_w, btn_h);
     let close = rc(open.left - btn_gap - close_w, btn_y, close_w, btn_h);
     let notes_w = c.measure(FULL_NOTES_LABEL, btn_size, W_STRONG).cx + ghost_pad * 2;
@@ -427,20 +464,22 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
         app.push(ElemKind::Act(Action::UpdateDialogOpen), notes, true, false);
     }
 
-    let id = app.elems.len();
-    widgets::button(
-        c,
-        t,
-        &close,
-        close_label,
-        BtnVariant::Ghost,
-        BtnState {
-            hovered: app.hover == Some(id),
-            pressed: app.pressed == Some(id),
-            enabled: true,
-        },
-    );
-    app.push(ElemKind::Act(close_action), close, true, false);
+    if !pending_channel {
+        let id = app.elems.len();
+        widgets::button(
+            c,
+            t,
+            &close,
+            close_label,
+            BtnVariant::Ghost,
+            BtnState {
+                hovered: app.hover == Some(id),
+                pressed: app.pressed == Some(id),
+                enabled: true,
+            },
+        );
+        app.push(ElemKind::Act(close_action), close, true, false);
+    }
 
     let id2 = app.elems.len();
     let hovered = app.hover == Some(id2);
@@ -456,7 +495,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
     };
     c.round_rect(&open, fill, fill, t.radius_md);
     let label_sz = c.measure(accept, btn_size, W_STRONG);
-    let content_w = label_sz.cx + icon_gap + arrow_sz;
+    let content_w = label_sz.cx + if show_arrow { icon_gap + arrow_sz } else { 0 };
     let content_x = open.left + ((open_w - content_w) / 2).max(0);
     let label_y = open.top + (btn_h - label_sz.cy) / 2;
     c.text(
@@ -469,7 +508,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
     );
     let arrow_x = content_x + label_sz.cx + icon_gap;
     let arrow_y = open.top + (btn_h - arrow_sz) / 2;
-    if !busy {
+    if show_arrow {
         external_arrow(c, arrow_x, arrow_y, arrow_sz, t.accent_ink);
     }
     app.push(ElemKind::Act(primary_action), open, !busy, false);

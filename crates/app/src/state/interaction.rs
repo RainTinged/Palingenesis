@@ -257,11 +257,17 @@ impl AppState {
                         "settings",
                         &format!("日志级别 → {}", dd_options(DD_SET_LOG)[i.min(2)]),
                     );
+                } else if k == DD_SET_UPDATE_SOURCE {
+                    self.save_dl();
+                    palingenesis_core::log::info(
+                        "settings",
+                        &format!("更新通道 → {}", dd_options(DD_SET_UPDATE_SOURCE)[i.min(1)]),
+                    );
                 } else if k == DD_SET_UPDATE {
                     self.save_dl();
                     palingenesis_core::log::info(
                         "settings",
-                        &format!("更新通道 → {}", dd_options(DD_SET_UPDATE)[i.min(1)]),
+                        &format!("版本通道 → {}", dd_options(DD_SET_UPDATE)[i.min(1)]),
                     );
                 } else if k == DD_SET_THEME {
                     self.theme_window_dirty = true;

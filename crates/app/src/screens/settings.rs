@@ -311,6 +311,7 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             || rb_dirty
             || app.dd_sel[DD_SET_LANG as usize] != 0
             || app.dd_sel[DD_SET_LOG as usize] != 0
+            || app.dd_sel[DD_SET_UPDATE_SOURCE as usize] != 0
             || app.dd_sel[DD_SET_UPDATE as usize] != 1
             || app.dd_sel[DD_SET_THEME as usize] != 0;
         let title = "恢复默认设置";
@@ -352,9 +353,12 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
     y += t.sp3;
     y += widgets::section(c, t, 0, y, w, "软件更新", false);
 
-    // 更新通道（只影响检查更新时的 Release 筛选）
+    // 更新通道（来源）：GitHub 已接入；Gitee 目前仅占位待接入
+    let source = crate::platform::update::UpdateSource::from_dd_index(
+        app.dd_sel[DD_SET_UPDATE_SOURCE as usize],
+    );
     {
-        let dw = dd_w(c, t, DD_SET_UPDATE).max(pxv(t, 176));
+        let dw = dd_w(c, t, DD_SET_UPDATE_SOURCE).max(pxv(t, 176));
         let sy = set_row(c, t, y, w, row_h, pad, "更新通道");
         set_sub(
             c,
@@ -362,7 +366,30 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             pad,
             sy,
             w - pad * 2 - dw - ctrl_gap,
-            "正式版只看稳定 Release；测试版同时接收 Preview",
+            source.description(),
+        );
+        dropdown_right(app, c, t, right, y + pv, DD_SET_UPDATE_SOURCE, pxv(t, 176));
+        y += row_h + gap;
+    }
+
+    // 版本通道（独立于更新通道，只决定 Release 筛选规则）
+    {
+        let channel = crate::platform::update::UpdateChannel::from_dd_index(
+            app.dd_sel[DD_SET_UPDATE as usize],
+        );
+        let dw = dd_w(c, t, DD_SET_UPDATE).max(pxv(t, 176));
+        let sy = set_row(c, t, y, w, row_h, pad, "版本通道");
+        set_sub(
+            c,
+            t,
+            pad,
+            sy,
+            w - pad * 2 - dw - ctrl_gap,
+            if source.is_available() {
+                channel.description()
+            } else {
+                "Gitee 更新通道尚未接入，版本通道暂不生效"
+            },
         );
         dropdown_right(app, c, t, right, y + pv, DD_SET_UPDATE, pxv(t, 176));
         y += row_h + gap;
@@ -380,7 +407,11 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             pad,
             sy,
             w - pad * 2 - bw - vw - ctrl_gap * 2,
-            "仅连接 GitHub Releases，不收集设备信息",
+            if source.is_available() {
+                "仅连接 GitHub Releases，不收集设备信息"
+            } else {
+                "Gitee 通道待接入；不会回退到 GitHub，也不会发起网络请求"
+            },
         );
         btn(
             app,

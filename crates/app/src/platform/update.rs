@@ -1,6 +1,8 @@
 //! 软件更新：GitHub Releases 检查 → 按通道选版 → 下载 zip + SHA-256 校验 →
 //! 独立更新助手窗口：显示解压 / 备份 / 替换进度，成功后启动新版，失败回滚。
 //! 旧的 `--apply-update` 无窗口助手保留，兼容尚未包含进度窗口的旧版本发起更新。
+//! 更新通道（来源）与版本通道拆成两个独立选项：GitHub / Gitee（待接入）、正式版 / 测试版。
+//! Gitee 目前仅占位：选中后只提示暂不可用，绝不回退到 GitHub。
 
 use super::*;
 use palingenesis_ui::sprites::SpriteId;
@@ -15,6 +17,8 @@ const RELEASES_API: &str =
 const RELEASES_PAGE: &str = "https://github.com/RainTinged/Palingenesis/releases";
 const HTTP_STATUS_MARKER: &str = "\n__PALINGENESIS_HTTP__:";
 static CHECKING: AtomicBool = AtomicBool::new(false);
+/// 检查代次：切换通道 / 发起待接入提示后，旧通道还在路上的结果必须丢弃。
+static CHECK_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
 
@@ -23,6 +27,44 @@ pub(crate) fn cancel_update_download() {
     DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
 }
 
+/// 更新通道（来源）：GitHub 已接入，Gitee 待接入。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateSource {
+    GitHub,
+    Gitee,
+}
+
+impl UpdateSource {
+    pub(crate) fn from_dd_index(i: usize) -> Self {
+        if i == 0 {
+            Self::GitHub
+        } else {
+            Self::Gitee
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::Gitee => "Gitee（待接入）",
+        }
+    }
+
+    /// 设置页副标题：待接入来源明确提示不可用。
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::GitHub => "通过 GitHub Releases 检查并下载更新",
+            Self::Gitee => "Gitee 更新通道尚未接入，暂不可用于检查或下载更新",
+        }
+    }
+
+    /// 当前是否已接入可用的更新源。待接入来源绝不能静默回退到 GitHub。
+    pub(crate) fn is_available(self) -> bool {
+        matches!(self, Self::GitHub)
+    }
+}
+
+/// 版本通道：正式版仅接收稳定 Release，测试版同时接收 Preview。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateChannel {
     Stable,
@@ -42,6 +84,14 @@ impl UpdateChannel {
         match self {
             Self::Stable => "正式版",
             Self::Preview => "测试版（Preview）",
+        }
+    }
+
+    /// 设置页副标题：随版本通道解释 Release 筛选规则。
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::Stable => "仅接收正式 Release，不会推送测试版（Preview）",
+            Self::Preview => "同时接收正式版与测试版（Preview）Release",
         }
     }
 }
@@ -110,6 +160,8 @@ pub(crate) enum CheckOutcome {
     Newer(ReleaseInfo),
     UpToDate(ReleaseInfo),
     NoRelease,
+    /// 选中了尚未接入的更新通道（目前为 Gitee）：不发起网络请求。
+    ChannelPending,
     Downloading {
         release: ReleaseInfo,
         downloaded: u64,
@@ -125,16 +177,27 @@ pub(crate) enum CheckOutcome {
 /// 更新检查完成后的弹窗数据（线程 → 主线程，经 WM_APP_UPDATE_DONE 传递）。
 #[derive(Clone, Debug)]
 pub(crate) struct UpdateNotice {
+    pub(crate) source: UpdateSource,
     pub(crate) channel: UpdateChannel,
     pub(crate) outcome: Result<CheckOutcome, String>,
 }
 
 impl UpdateNotice {
-    pub(crate) fn open_url(&self) -> String {
-        match &self.outcome {
-            Ok(CheckOutcome::Newer(rel)) => release_url(rel),
-            _ => RELEASES_PAGE.to_string(),
+    /// 返回可打开的外部页面；待接入来源或没有可用链接时返回 None，绝不打开 GitHub 兜底。
+    pub(crate) fn open_url(&self) -> Option<String> {
+        if !self.source.is_available() {
+            return None;
         }
+        match &self.outcome {
+            Ok(CheckOutcome::Newer(rel)) => Some(release_url(rel)),
+            Ok(CheckOutcome::ChannelPending) => None,
+            _ => Some(RELEASES_PAGE.to_string()),
+        }
+    }
+
+    /// 弹窗「更新通道」一栏：同时显示来源与版本通道。
+    pub(crate) fn channel_label(&self) -> String {
+        format!("{} · {}", self.source.label(), self.channel.label())
     }
 }
 
@@ -351,12 +414,49 @@ fn fetch_releases_json() -> Result<String, String> {
     Ok(body.to_string())
 }
 
+/// 将更新通知交给主线程弹窗；窗口已关闭等情况下 PostMessageW 失败会释放所有权。
+fn post_update_notice(hwnd: HWND, notice: UpdateNotice) -> bool {
+    let ptr = Box::into_raw(Box::new(notice));
+    let posted = unsafe { PostMessageW(hwnd, WM_APP_UPDATE_DONE, WPARAM(0), LPARAM(ptr as isize)) };
+    if posted.is_err() {
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
+    posted.is_ok()
+}
+
 /// 点击「检查更新」时调用：后台线程读 GitHub Releases，结果经 WM_APP_UPDATE_DONE 回传主线程。
 /// 返回 false 表示上一次检查还在进行，本次没有重复发起。
-pub(super) fn request_update_check(hwnd: HWND, channel: UpdateChannel) -> bool {
+/// 待接入更新通道（Gitee）同步返回「待接入」通知，不发起任何网络请求；同时作废旧通道在途结果。
+pub(super) fn request_update_check(
+    hwnd: HWND,
+    source: UpdateSource,
+    channel: UpdateChannel,
+) -> bool {
+    if !source.is_available() {
+        CHECK_GEN.fetch_add(1, Ordering::SeqCst);
+        palingenesis_core::log::info(
+            "update",
+            &format!(
+                "检查更新：{} / {} → 通道待接入，未发起网络请求",
+                source.label(),
+                channel.label()
+            ),
+        );
+        return post_update_notice(
+            hwnd,
+            UpdateNotice {
+                source,
+                channel,
+                outcome: Ok(CheckOutcome::ChannelPending),
+            },
+        );
+    }
     if CHECKING.swap(true, Ordering::SeqCst) {
         return false;
     }
+    let gen = CHECK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let owner = hwnd.0 as isize;
     struct ResetOnDrop;
     impl Drop for ResetOnDrop {
@@ -367,27 +467,38 @@ pub(super) fn request_update_check(hwnd: HWND, channel: UpdateChannel) -> bool {
     std::thread::spawn(move || {
         let _reset = ResetOnDrop;
         let outcome = fetch_releases_json().and_then(|json| select_release(&json, channel));
+        // 用户在检查期间切换到了待接入通道 / 发起了新一轮检查：旧结果不再弹窗。
+        if CHECK_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
         match &outcome {
             Ok(out) => palingenesis_core::log::info(
                 "update",
-                &format!("检查更新：{} → {:?}", channel.label(), out),
+                &format!(
+                    "检查更新：{} / {} → {:?}",
+                    source.label(),
+                    channel.label(),
+                    out
+                ),
             ),
             Err(e) => palingenesis_core::log::warn(
                 "update",
-                &format!("检查更新失败：{} → {e}", channel.label()),
+                &format!(
+                    "检查更新失败：{} / {} → {e}",
+                    source.label(),
+                    channel.label()
+                ),
             ),
         }
-        let notice = UpdateNotice { channel, outcome };
-        let ptr = Box::into_raw(Box::new(notice));
         let hwnd = HWND(owner as *mut _);
-        let posted =
-            unsafe { PostMessageW(hwnd, WM_APP_UPDATE_DONE, WPARAM(0), LPARAM(ptr as isize)) };
-        if posted.is_err() {
-            // 窗口已关闭等情况下 PostMessageW 失败：释放交接给主线程的所有权。
-            unsafe {
-                drop(Box::from_raw(ptr));
-            }
-        }
+        post_update_notice(
+            hwnd,
+            UpdateNotice {
+                source,
+                channel,
+                outcome,
+            },
+        );
     });
     true
 }
@@ -395,6 +506,8 @@ pub(super) fn request_update_check(hwnd: HWND, channel: UpdateChannel) -> bool {
 /// QA：仅 debug 构建。生成“检查更新”弹窗的各种真实文案状态，供逐条截图验收。
 #[cfg(debug_assertions)]
 pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
+    let github = UpdateSource::GitHub;
+    let gitee = UpdateSource::Gitee;
     let preview = UpdateChannel::Preview;
     let stable = UpdateChannel::Stable;
     let rel = |tag: &str, name: &str, body: &str| ReleaseInfo {
@@ -405,14 +518,23 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
     };
     let ok = |channel: UpdateChannel, outcome: CheckOutcome| {
         Some(UpdateNotice {
+            source: github,
             channel,
             outcome: Ok(outcome),
         })
     };
     let err = |channel: UpdateChannel, e: String| {
         Some(UpdateNotice {
+            source: github,
             channel,
             outcome: Err(e),
+        })
+    };
+    let gitee_pending = || {
+        Some(UpdateNotice {
+            source: gitee,
+            channel: preview,
+            outcome: Ok(CheckOutcome::ChannelPending),
         })
     };
     match scenario {
@@ -462,6 +584,7 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
         ),
         "none-preview" | "none" => ok(preview, CheckOutcome::NoRelease),
         "none-stable" => ok(stable, CheckOutcome::NoRelease),
+        "pending-gitee" | "gitee-pending" | "gitee" => gitee_pending(),
         "err-dns" => err(preview, curl_error_text(Some(6))),
         "err-connect" | "error" => err(preview, curl_error_text(Some(7))),
         "err-timeout" => err(preview, curl_error_text(Some(28))),
@@ -639,7 +762,24 @@ fn download_and_verify(
 }
 
 /// 第 2 步入口：在后台线程下载并校验；结果经 WM_APP_UPDATE_DONE 回到 UI。
-pub(super) fn start_update_download(hwnd: HWND, channel: UpdateChannel, rel: ReleaseInfo) -> bool {
+pub(super) fn start_update_download(
+    hwnd: HWND,
+    source: UpdateSource,
+    channel: UpdateChannel,
+    rel: ReleaseInfo,
+) -> bool {
+    if !source.is_available() {
+        // 待接入来源不下载任何 GitHub 资产，直接给出一致提示。
+        post_update_notice(
+            hwnd,
+            UpdateNotice {
+                source,
+                channel,
+                outcome: Ok(CheckOutcome::ChannelPending),
+            },
+        );
+        return true;
+    }
     if DOWNLOADING.swap(true, Ordering::SeqCst) {
         return false;
     }
@@ -648,6 +788,7 @@ pub(super) fn start_update_download(hwnd: HWND, channel: UpdateChannel, rel: Rel
     std::thread::spawn(move || {
         let reporter = |downloaded: u64, total: u64, speed: u64| {
             let notice = UpdateNotice {
+                source,
                 channel,
                 outcome: Ok(CheckOutcome::Downloading {
                     release: rel.clone(),
@@ -675,16 +816,15 @@ pub(super) fn start_update_download(hwnd: HWND, channel: UpdateChannel, rel: Rel
             Err(e) => Err(e),
         };
         DOWNLOADING.store(false, Ordering::SeqCst);
-        let notice = UpdateNotice { channel, outcome };
-        let ptr = Box::into_raw(Box::new(notice));
         let hwnd = HWND(owner as *mut _);
-        let posted =
-            unsafe { PostMessageW(hwnd, WM_APP_UPDATE_DONE, WPARAM(0), LPARAM(ptr as isize)) };
-        if posted.is_err() {
-            unsafe {
-                drop(Box::from_raw(ptr));
-            }
-        }
+        post_update_notice(
+            hwnd,
+            UpdateNotice {
+                source,
+                channel,
+                outcome,
+            },
+        );
     });
     true
 }
@@ -701,6 +841,9 @@ fn install_dir() -> Result<std::path::PathBuf, String> {
 /// 用户点「更新并重启」：把当前 exe 复制到临时目录作为独立更新助手并启动。
 /// 旧程序随后关闭；助手窗口接管进度显示、解压、备份与文件替换。
 pub(super) fn prepare_install_update(notice: &UpdateNotice) -> Result<(), String> {
+    if !notice.source.is_available() {
+        return Err("Gitee 更新通道待接入，无法安装该通道的更新包。".to_string());
+    }
     let (release, zip_path) = match &notice.outcome {
         Ok(CheckOutcome::DownloadReady { release, zip_path }) => (release, zip_path),
         _ => return Err("当前没有已下载并通过校验的更新包。".to_string()),
@@ -1857,6 +2000,82 @@ fn update_helper_demo(mode: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_source_and_version_channel_are_separate_dropdowns() {
+        assert_eq!(UpdateSource::from_dd_index(0), UpdateSource::GitHub);
+        assert_eq!(UpdateSource::from_dd_index(1), UpdateSource::Gitee);
+        assert!(UpdateSource::GitHub.is_available());
+        assert!(!UpdateSource::Gitee.is_available());
+        assert_eq!(UpdateSource::GitHub.label(), "GitHub");
+        assert_eq!(UpdateSource::Gitee.label(), "Gitee（待接入）");
+        assert!(UpdateSource::Gitee.description().contains("尚未接入"));
+
+        assert_eq!(UpdateChannel::from_dd_index(0), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::from_dd_index(1), UpdateChannel::Preview);
+        assert_eq!(UpdateChannel::from_dd_index(99), UpdateChannel::Preview);
+        assert_eq!(UpdateChannel::Stable.label(), "正式版");
+        assert_eq!(UpdateChannel::Preview.label(), "测试版（Preview）");
+    }
+
+    #[test]
+    fn gitee_notice_never_opens_github_url_or_installs() {
+        let pending = UpdateNotice {
+            source: UpdateSource::Gitee,
+            channel: UpdateChannel::Preview,
+            outcome: Ok(CheckOutcome::ChannelPending),
+        };
+        assert_eq!(pending.open_url(), None);
+        assert_eq!(
+            pending.channel_label(),
+            "Gitee（待接入） · 测试版（Preview）"
+        );
+        let err = prepare_install_update(&pending).unwrap_err();
+        assert!(err.contains("Gitee"), "{err}");
+
+        // 即使混入了 GitHub Release 结果，Gitee 更新源也不能外链或安装。
+        let forged = UpdateNotice {
+            source: UpdateSource::Gitee,
+            channel: UpdateChannel::Preview,
+            outcome: Ok(CheckOutcome::Newer(ReleaseInfo {
+                tag: "v9.9.9".into(),
+                asset_url: Some(
+                    "https://github.com/RainTinged/Palingenesis/releases/download/v9.9.9/a.zip"
+                        .into(),
+                ),
+                ..Default::default()
+            })),
+        };
+        assert_eq!(forged.open_url(), None);
+        let err = prepare_install_update(&forged).unwrap_err();
+        assert!(err.contains("Gitee"), "{err}");
+    }
+
+    #[test]
+    fn github_notice_links_stay_on_github_releases() {
+        let newer = UpdateNotice {
+            source: UpdateSource::GitHub,
+            channel: UpdateChannel::Preview,
+            outcome: Ok(CheckOutcome::Newer(ReleaseInfo {
+                tag: "v0.1.0".into(),
+                ..Default::default()
+            })),
+        };
+        assert_eq!(
+            newer.open_url().as_deref(),
+            Some("https://github.com/RainTinged/Palingenesis/releases/tag/v0.1.0")
+        );
+        assert_eq!(newer.channel_label(), "GitHub · 测试版（Preview）");
+        let up_to_date = UpdateNotice {
+            source: UpdateSource::GitHub,
+            channel: UpdateChannel::Stable,
+            outcome: Ok(CheckOutcome::NoRelease),
+        };
+        assert_eq!(
+            up_to_date.open_url().as_deref(),
+            Some("https://github.com/RainTinged/Palingenesis/releases")
+        );
+    }
 
     #[test]
     fn version_order_handles_preview_and_stable() {

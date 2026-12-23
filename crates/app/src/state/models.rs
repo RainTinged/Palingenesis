@@ -76,6 +76,7 @@ pub fn dd_options(k: u8) -> Vec<String> {
         DD_FS => vec!["exFAT".into(), "NTFS".into()],
         DD_SET_UPDATE => vec!["正式版".into(), "测试版（Preview）".into()],
         DD_SET_THEME => vec!["跟随系统".into(), "浅色".into(), "深色".into()],
+        DD_SET_UPDATE_SOURCE => vec!["GitHub".into(), "Gitee（待接入）".into()],
         _ => vec![],
     }
 }
@@ -914,7 +915,7 @@ pub struct AppState {
     pub footer_h: i32,
 
     pub dd_open: Option<u8>,
-    pub dd_sel: [usize; 10],
+    pub dd_sel: [usize; 11],
     /// 系统当前外观（Win10/11 自动模式 / 强调色；Win7 恒为浅色、无强调色）。
     /// `AppState::new` 里先给确定性默认值，真实探测在 main 创建窗口后进行。
     pub sys_theme: crate::platform::os_theme::SystemTheme,

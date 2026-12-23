@@ -1042,10 +1042,11 @@ impl AppState {
             }
             Action::UpdateDialogInstall => {
                 let ready = self.update_dialog.as_ref().is_some_and(|n| {
-                    matches!(
-                        n.outcome,
-                        Ok(crate::platform::update::CheckOutcome::DownloadReady { .. })
-                    )
+                    n.source.is_available()
+                        && matches!(
+                            n.outcome,
+                            Ok(crate::platform::update::CheckOutcome::DownloadReady { .. })
+                        )
                 });
                 if ready && self.update_confirm.is_none() {
                     self.update_confirm = Some(if self.active_tasks().any() {
@@ -1074,6 +1075,7 @@ impl AppState {
                 self.reg_backup_dir.clear();
                 self.dd_sel[DD_SET_LANG as usize] = 0;
                 self.dd_sel[DD_SET_LOG as usize] = 0;
+                self.dd_sel[DD_SET_UPDATE_SOURCE as usize] = 0;
                 self.dd_sel[DD_SET_UPDATE as usize] = 1;
                 self.dd_sel[DD_SET_THEME as usize] = 0;
                 self.theme_window_dirty = true;
@@ -1188,11 +1190,12 @@ mod pe_fresh_navigation_tests {
 mod update_confirm_tests {
     use super::*;
     use crate::platform::update::{
-        CheckOutcome, ReleaseInfo, UpdateChannel, UpdateConfirm, UpdateNotice,
+        CheckOutcome, ReleaseInfo, UpdateChannel, UpdateConfirm, UpdateNotice, UpdateSource,
     };
 
     fn ready_notice() -> UpdateNotice {
         UpdateNotice {
+            source: UpdateSource::GitHub,
             channel: UpdateChannel::Preview,
             outcome: Ok(CheckOutcome::DownloadReady {
                 release: ReleaseInfo {
@@ -1254,6 +1257,7 @@ mod update_confirm_tests {
     fn only_download_ready_opens_confirm() {
         let mut s = app_with_ready_update();
         s.update_dialog = Some(UpdateNotice {
+            source: UpdateSource::GitHub,
             channel: UpdateChannel::Preview,
             outcome: Ok(CheckOutcome::Newer(ReleaseInfo::default())),
         });

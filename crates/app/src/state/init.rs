@@ -118,7 +118,7 @@ impl AppState {
             sep_y: 0,
             footer_h: 0,
             dd_open: None,
-            dd_sel: [0; 10],
+            dd_sel: [0; 11],
             sys_theme: crate::platform::os_theme::SystemTheme::default(),
             theme_window_dirty: false,
             move_menu: false,
@@ -241,7 +241,8 @@ impl AppState {
             bk_env_dir: String::new(),
             bk_env_at: None,
         };
-        // 当前构建是 Preview：首次启动默认走测试版通道；load_dl 有保存值时覆盖。
+        // 当前构建是 Preview：首次启动默认走 GitHub 更新源 + 测试版通道；load_dl 有保存值时覆盖。
+        s.dd_sel[DD_SET_UPDATE_SOURCE as usize] = 0;
         s.dd_sel[DD_SET_UPDATE as usize] = 1;
         s.load_dl();
         // 上次手动选过的本地 PE 镜像还在 → 启动时继续选中它
@@ -329,6 +330,7 @@ impl AppState {
             "conn": self.dl_conn,
             "reg_backup_dir": self.reg_backup_dir,
             "log_level": self.dd_sel[DD_SET_LOG as usize],
+            "update_source": self.dd_sel[DD_SET_UPDATE_SOURCE as usize].min(1),
             "update_channel": self.dd_sel[DD_SET_UPDATE as usize].min(1),
             "theme_mode": self.dd_sel[DD_SET_THEME as usize].min(2),
             "bk_dir": self.bk_dir,
@@ -418,8 +420,20 @@ impl AppState {
             self.dd_sel[DD_SET_LOG as usize] = lv as usize;
             palingenesis_core::log::set_verbosity(lv);
         }
+        // 旧版把 Gitee 混在 update_channel = 2 里；迁移为独立更新源 + 默认 Preview 版本通道。
+        let mut legacy_gitee_source = false;
         if let Some(c) = v.get("update_channel").and_then(|x| x.as_u64()) {
-            self.dd_sel[DD_SET_UPDATE as usize] = c.min(1) as usize;
+            if c >= 2 {
+                legacy_gitee_source = true;
+                self.dd_sel[DD_SET_UPDATE as usize] = 1;
+            } else {
+                self.dd_sel[DD_SET_UPDATE as usize] = c as usize;
+            }
+        }
+        if let Some(s) = v.get("update_source").and_then(|x| x.as_u64()) {
+            self.dd_sel[DD_SET_UPDATE_SOURCE as usize] = s.min(1) as usize;
+        } else if legacy_gitee_source {
+            self.dd_sel[DD_SET_UPDATE_SOURCE as usize] = 1;
         }
         if let Some(m) = v.get("theme_mode").and_then(|x| x.as_u64()) {
             self.dd_sel[DD_SET_THEME as usize] = m.min(2) as usize;

@@ -224,10 +224,13 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             }
         }
         Action::CheckUpdate => {
+            let source = super::update::UpdateSource::from_dd_index(
+                app.dd_sel[state::DD_SET_UPDATE_SOURCE as usize],
+            );
             let channel = super::update::UpdateChannel::from_dd_index(
                 app.dd_sel[state::DD_SET_UPDATE as usize],
             );
-            let _ = super::update::request_update_check(hwnd, channel);
+            let _ = super::update::request_update_check(hwnd, source, channel);
         }
 
         Action::UpdateDialogOpen => {
@@ -248,8 +251,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                         None,
                         SW_SHOWNORMAL,
                     );
-                } else {
-                    let url = notice.open_url();
+                } else if let Some(url) = notice.open_url() {
                     let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
                     ShellExecuteW(
                         hwnd,
@@ -259,18 +261,32 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                         None,
                         SW_SHOWNORMAL,
                     );
+                } else {
+                    // Gitee 等待接入 / 无外链：保持提示弹窗，不用 GitHub 页面顶替。
+                    app.update_dialog = Some(notice);
                 }
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
         Action::UpdateDialogDownload => {
             if let Some(notice) = app.update_dialog.take() {
+                let source = notice.source;
                 let channel = notice.channel;
+                if !source.is_available() {
+                    app.update_dialog = Some(super::update::UpdateNotice {
+                        source,
+                        channel,
+                        outcome: Ok(super::update::CheckOutcome::ChannelPending),
+                    });
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return;
+                }
                 match notice.outcome {
                     Ok(super::update::CheckOutcome::Newer(rel))
                         if rel.asset_url.is_some() && rel.asset_digest.is_some() =>
                     {
                         app.update_dialog = Some(super::update::UpdateNotice {
+                            source,
                             channel,
                             outcome: Ok(super::update::CheckOutcome::Downloading {
                                 release: rel.clone(),
@@ -279,8 +295,9 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                                 speed: 0,
                             }),
                         });
-                        if !super::update::start_update_download(hwnd, channel, rel) {
+                        if !super::update::start_update_download(hwnd, source, channel, rel) {
                             app.update_dialog = Some(super::update::UpdateNotice {
+                                source,
                                 channel,
                                 outcome: Err("已有更新包正在下载，请稍候。".to_string()),
                             });
@@ -288,6 +305,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                     }
                     other => {
                         app.update_dialog = Some(super::update::UpdateNotice {
+                            source,
                             channel,
                             outcome: other,
                         });
@@ -321,6 +339,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                 Err(e) => {
                     app.update_confirm = None;
                     app.update_dialog = Some(super::update::UpdateNotice {
+                        source: notice.source,
                         channel: notice.channel,
                         outcome: Err(e),
                     });
