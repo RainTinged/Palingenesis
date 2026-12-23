@@ -1042,11 +1042,10 @@ impl AppState {
             }
             Action::UpdateDialogInstall => {
                 let ready = self.update_dialog.as_ref().is_some_and(|n| {
-                    n.source.is_available()
-                        && matches!(
-                            n.outcome,
-                            Ok(crate::platform::update::CheckOutcome::DownloadReady { .. })
-                        )
+                    matches!(
+                        n.outcome,
+                        Ok(crate::platform::update::CheckOutcome::DownloadReady { .. })
+                    )
                 });
                 if ready && self.update_confirm.is_none() {
                     self.update_confirm = Some(if self.active_tasks().any() {

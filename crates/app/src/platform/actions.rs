@@ -262,7 +262,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                         SW_SHOWNORMAL,
                     );
                 } else {
-                    // Gitee 等待接入 / 无外链：保持提示弹窗，不用 GitHub 页面顶替。
+                    // 无外链时保持提示弹窗，不跨来源顶替。
                     app.update_dialog = Some(notice);
                 }
                 let _ = InvalidateRect(hwnd, None, false);
@@ -272,18 +272,9 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             if let Some(notice) = app.update_dialog.take() {
                 let source = notice.source;
                 let channel = notice.channel;
-                if !source.is_available() {
-                    app.update_dialog = Some(super::update::UpdateNotice {
-                        source,
-                        channel,
-                        outcome: Ok(super::update::CheckOutcome::ChannelPending),
-                    });
-                    let _ = InvalidateRect(hwnd, None, false);
-                    return;
-                }
                 match notice.outcome {
                     Ok(super::update::CheckOutcome::Newer(rel))
-                        if rel.asset_url.is_some() && rel.asset_digest.is_some() =>
+                        if rel.can_auto_download(source) =>
                     {
                         app.update_dialog = Some(super::update::UpdateNotice {
                             source,

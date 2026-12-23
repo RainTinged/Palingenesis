@@ -76,7 +76,7 @@ pub fn dd_options(k: u8) -> Vec<String> {
         DD_FS => vec!["exFAT".into(), "NTFS".into()],
         DD_SET_UPDATE => vec!["正式版".into(), "测试版（Preview）".into()],
         DD_SET_THEME => vec!["跟随系统".into(), "浅色".into(), "深色".into()],
-        DD_SET_UPDATE_SOURCE => vec!["GitHub".into(), "Gitee（待接入）".into()],
+        DD_SET_UPDATE_SOURCE => vec!["GitHub".into(), "Gitee".into()],
         _ => vec![],
     }
 }

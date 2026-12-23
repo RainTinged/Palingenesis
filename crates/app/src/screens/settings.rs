@@ -353,7 +353,7 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
     y += t.sp3;
     y += widgets::section(c, t, 0, y, w, "软件更新", false);
 
-    // 更新通道（来源）：GitHub 已接入；Gitee 目前仅占位待接入
+    // 更新通道（来源）：GitHub / Gitee 独立选择，互不回退
     let source = crate::platform::update::UpdateSource::from_dd_index(
         app.dd_sel[DD_SET_UPDATE_SOURCE as usize],
     );
@@ -385,11 +385,7 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             pad,
             sy,
             w - pad * 2 - dw - ctrl_gap,
-            if source.is_available() {
-                channel.description()
-            } else {
-                "Gitee 更新通道尚未接入，版本通道暂不生效"
-            },
+            channel.description(),
         );
         dropdown_right(app, c, t, right, y + pv, DD_SET_UPDATE, pxv(t, 176));
         y += row_h + gap;
@@ -407,11 +403,7 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             pad,
             sy,
             w - pad * 2 - bw - vw - ctrl_gap * 2,
-            if source.is_available() {
-                "仅连接 GitHub Releases，不收集设备信息"
-            } else {
-                "Gitee 通道待接入；不会回退到 GitHub，也不会发起网络请求"
-            },
+            source.check_description(),
         );
         btn(
             app,

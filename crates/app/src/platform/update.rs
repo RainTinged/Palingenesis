@@ -1,8 +1,9 @@
-//! 软件更新：GitHub Releases 检查 → 按通道选版 → 下载 zip + SHA-256 校验 →
-//! 独立更新助手窗口：显示解压 / 备份 / 替换进度，成功后启动新版，失败回滚。
+//! 软件更新：按所选来源（GitHub / Gitee）读取 Releases → 按版本通道选版 →
+//! 下载 zip + SHA-256 校验 → 独立更新助手窗口：显示解压 / 备份 / 替换进度，
+//! 成功后启动新版，失败回滚。
 //! 旧的 `--apply-update` 无窗口助手保留，兼容尚未包含进度窗口的旧版本发起更新。
-//! 更新通道（来源）与版本通道拆成两个独立选项：GitHub / Gitee（待接入）、正式版 / 测试版。
-//! Gitee 目前仅占位：选中后只提示暂不可用，绝不回退到 GitHub。
+//! 更新通道（来源）与版本通道是两个独立选项：GitHub / Gitee、正式版 / 测试版（Preview）。
+//! 两条来源严格隔离：GitHub 只访问 GitHub，Gitee 只访问 Gitee，绝不互相回退。
 
 use super::*;
 use palingenesis_ui::sprites::SpriteId;
@@ -11,13 +12,22 @@ use palingenesis_ui::widgets::{self, BtnState, BtnVariant};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-const REPO_PATH: &str = "RainTinged/Palingenesis";
-const RELEASES_API: &str =
+const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/RainTinged/Palingenesis/releases?per_page=100";
-const RELEASES_PAGE: &str = "https://github.com/RainTinged/Palingenesis/releases";
+const GITEE_RELEASES_API: &str =
+    "https://gitee.com/api/v5/repos/RainTinged/Palingenesis/releases?per_page=100&direction=desc";
+const GITHUB_RELEASES_PAGE: &str = "https://github.com/RainTinged/Palingenesis/releases";
+const GITEE_RELEASES_PAGE: &str = "https://gitee.com/RainTinged/Palingenesis/releases";
+const GITHUB_ASSET_PREFIX: &str = "https://github.com/RainTinged/Palingenesis/releases/download/";
+const GITEE_ASSET_PREFIX: &str = "https://gitee.com/RainTinged/Palingenesis/releases/download/";
+const GITHUB_API_HEADERS: &[(&str, &str)] = &[
+    ("Accept", "application/vnd.github+json"),
+    ("X-GitHub-Api-Version", "2022-11-28"),
+];
+const GITEE_API_HEADERS: &[(&str, &str)] = &[("Accept", "application/json")];
 const HTTP_STATUS_MARKER: &str = "\n__PALINGENESIS_HTTP__:";
 static CHECKING: AtomicBool = AtomicBool::new(false);
-/// 检查代次：切换通道 / 发起待接入提示后，旧通道还在路上的结果必须丢弃。
+/// 检查代次：切换来源或发起新一轮检查后，旧来源还在路上的结果必须丢弃。
 static CHECK_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -27,7 +37,7 @@ pub(crate) fn cancel_update_download() {
     DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// 更新通道（来源）：GitHub 已接入，Gitee 待接入。
+/// 更新通道（来源）：GitHub 与 Gitee 各自独立，不互相回退。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateSource {
     GitHub,
@@ -46,21 +56,61 @@ impl UpdateSource {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::GitHub => "GitHub",
-            Self::Gitee => "Gitee（待接入）",
+            Self::Gitee => "Gitee",
         }
     }
 
-    /// 设置页副标题：待接入来源明确提示不可用。
+    /// 设置页「更新通道」副标题。
     pub(crate) fn description(self) -> &'static str {
         match self {
             Self::GitHub => "通过 GitHub Releases 检查并下载更新",
-            Self::Gitee => "Gitee 更新通道尚未接入，暂不可用于检查或下载更新",
+            Self::Gitee => "通过 Gitee Releases 检查并下载更新",
         }
     }
 
-    /// 当前是否已接入可用的更新源。待接入来源绝不能静默回退到 GitHub。
-    pub(crate) fn is_available(self) -> bool {
-        matches!(self, Self::GitHub)
+    /// 设置页「检查更新」副标题：不收集设备信息，且只连接当前来源。
+    pub(crate) fn check_description(self) -> &'static str {
+        match self {
+            Self::GitHub => "仅连接 GitHub Releases，不收集设备信息",
+            Self::Gitee => "仅连接 Gitee Releases，不收集设备信息",
+        }
+    }
+
+    fn releases_api(self) -> &'static str {
+        match self {
+            Self::GitHub => GITHUB_RELEASES_API,
+            Self::Gitee => GITEE_RELEASES_API,
+        }
+    }
+
+    fn releases_page(self) -> &'static str {
+        match self {
+            Self::GitHub => GITHUB_RELEASES_PAGE,
+            Self::Gitee => GITEE_RELEASES_PAGE,
+        }
+    }
+
+    fn release_url(self, tag: &str) -> String {
+        format!("{}/tag/{}", self.releases_page(), tag)
+    }
+
+    fn asset_prefix(self) -> &'static str {
+        match self {
+            Self::GitHub => GITHUB_ASSET_PREFIX,
+            Self::Gitee => GITEE_ASSET_PREFIX,
+        }
+    }
+
+    /// 只允许下载/读取当前来源本仓库 Release 下的资产地址。
+    fn allows_asset_url(self, url: &str) -> bool {
+        url.starts_with(self.asset_prefix())
+    }
+
+    fn api_headers(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::GitHub => GITHUB_API_HEADERS,
+            Self::Gitee => GITEE_API_HEADERS,
+        }
     }
 }
 
@@ -153,6 +203,29 @@ pub(crate) struct ReleaseInfo {
     pub(crate) asset_url: Option<String>,
     pub(crate) asset_digest: Option<String>,
     pub(crate) asset_size: Option<u64>,
+    /// Gitee Release 不提供摘要字段时，同 Release 下随包上传的 SHA-256 校验文件地址。
+    pub(crate) checksum_url: Option<String>,
+}
+
+impl ReleaseInfo {
+    fn has_sha256(&self, source: UpdateSource) -> bool {
+        self.asset_digest
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(is_sha256_hex)
+            || self
+                .checksum_url
+                .as_deref()
+                .is_some_and(|url| source.allows_asset_url(url))
+    }
+
+    /// 是否可以自动下载并校验；地址必须属于当前更新来源。
+    pub(crate) fn can_auto_download(&self, source: UpdateSource) -> bool {
+        self.asset_url
+            .as_deref()
+            .is_some_and(|url| source.allows_asset_url(url))
+            && self.has_sha256(source)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -160,8 +233,6 @@ pub(crate) enum CheckOutcome {
     Newer(ReleaseInfo),
     UpToDate(ReleaseInfo),
     NoRelease,
-    /// 选中了尚未接入的更新通道（目前为 Gitee）：不发起网络请求。
-    ChannelPending,
     Downloading {
         release: ReleaseInfo,
         downloaded: u64,
@@ -183,15 +254,11 @@ pub(crate) struct UpdateNotice {
 }
 
 impl UpdateNotice {
-    /// 返回可打开的外部页面；待接入来源或没有可用链接时返回 None，绝不打开 GitHub 兜底。
+    /// 返回可打开的外部页面；始终停留在当前更新来源，绝不跨来源兜底。
     pub(crate) fn open_url(&self) -> Option<String> {
-        if !self.source.is_available() {
-            return None;
-        }
         match &self.outcome {
-            Ok(CheckOutcome::Newer(rel)) => Some(release_url(rel)),
-            Ok(CheckOutcome::ChannelPending) => None,
-            _ => Some(RELEASES_PAGE.to_string()),
+            Ok(CheckOutcome::Newer(rel)) => Some(self.source.release_url(&rel.tag)),
+            _ => Some(self.source.releases_page().to_string()),
         }
     }
 
@@ -210,14 +277,81 @@ pub(crate) enum UpdateConfirm {
     Busy,
 }
 
-fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, String> {
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_checksum_asset(zip_name: &str, candidate: &str) -> bool {
+    let lower = candidate.to_ascii_lowercase();
+    lower == format!("{}.sha256", zip_name.to_ascii_lowercase())
+        || matches!(
+            lower.as_str(),
+            "sha256sums.txt" | "sha256sums" | "checksums.txt"
+        )
+}
+
+/// 从校验和文件解析指定 zip 的 SHA-256。
+/// 支持 `<hash>  <name>`、`<hash> *<name>`、`<hash>` 单行，以及 `SHA256 (<name>) = <hash>`。
+fn parse_sha256_checksum(text: &str, asset_name: &str) -> Option<String> {
+    let target = std::path::Path::new(asset_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(asset_name)
+        .to_ascii_lowercase();
+    let mut unnamed: Vec<String> = Vec::new();
+    let mut saw_named = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(hash_idx) = tokens.iter().position(|t| is_sha256_hex(t)) else {
+            continue;
+        };
+        let hash = tokens[hash_idx].to_ascii_lowercase();
+        let name = if hash_idx == 0 {
+            tokens.get(1).map(|s| s.trim_start_matches('*'))
+        } else {
+            line.find('(').and_then(|a| {
+                line.find(')')
+                    .and_then(|b| (a < b).then(|| &line[a + 1..b]))
+            })
+        };
+        match name {
+            Some(n) if !n.is_empty() => {
+                saw_named = true;
+                let n = std::path::Path::new(n)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(n)
+                    .to_ascii_lowercase();
+                if n == target {
+                    return Some(hash);
+                }
+            }
+            _ => unnamed.push(hash),
+        }
+    }
+    if !saw_named && unnamed.len() == 1 {
+        unnamed.pop()
+    } else {
+        None
+    }
+}
+
+fn select_release(
+    source: UpdateSource,
+    json: &str,
+    channel: UpdateChannel,
+) -> Result<CheckOutcome, String> {
     let current = Version::parse(env!("CARGO_PKG_VERSION"))
         .ok_or_else(|| "当前程序的版本号不是可比较的 SemVer".to_string())?;
-    let data: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("GitHub 返回内容无法解析：{e}"))?;
+    let data: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| format!("{} 返回内容无法解析：{e}", source.label()))?;
     let items = data
         .as_array()
-        .ok_or_else(|| "GitHub Releases 返回格式异常".to_string())?;
+        .ok_or_else(|| format!("{} Releases 返回格式异常", source.label()))?;
     let mut best: Option<(Version, ReleaseInfo)> = None;
     let mut seen_release = 0usize;
     let mut parsed_tags = 0usize;
@@ -257,18 +391,16 @@ fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, St
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let asset = item
-                .get("assets")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|arr| {
-                    arr.iter().find(|a| {
-                        a.get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|n| {
-                                n.starts_with("Palingenesis-win64-") && n.ends_with(".zip")
-                            })
-                    })
-                });
+            let assets = item.get("assets").and_then(serde_json::Value::as_array);
+            let asset = assets.and_then(|arr| {
+                arr.iter().find(|a| {
+                    a.get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|n| {
+                            n.starts_with("Palingenesis-win64-") && n.ends_with(".zip")
+                        })
+                })
+            });
             let asset_name = asset
                 .and_then(|a| a.get("name"))
                 .and_then(serde_json::Value::as_str)
@@ -284,6 +416,20 @@ fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, St
             let asset_size = asset
                 .and_then(|a| a.get("size"))
                 .and_then(serde_json::Value::as_u64);
+            let checksum_url = asset_name.as_deref().and_then(|zip_name| {
+                assets.and_then(|arr| {
+                    arr.iter().find_map(|a| {
+                        let name = a.get("name").and_then(serde_json::Value::as_str)?;
+                        if !is_checksum_asset(zip_name, name) {
+                            return None;
+                        }
+                        let url = a
+                            .get("browser_download_url")
+                            .and_then(serde_json::Value::as_str)?;
+                        source.allows_asset_url(url).then(|| url.to_string())
+                    })
+                })
+            });
             best = Some((
                 ver,
                 ReleaseInfo {
@@ -294,12 +440,16 @@ fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, St
                     asset_url,
                     asset_digest,
                     asset_size,
+                    checksum_url,
                 },
             ));
         }
     }
     if best.is_none() && seen_release > 0 && parsed_tags == 0 {
-        return Err("GitHub 上的 Release 版本号都无法识别，无法比较版本。".to_string());
+        return Err(format!(
+            "{} 上的 Release 版本号都无法识别，无法比较版本。",
+            source.label()
+        ));
     }
     match best {
         None => Ok(CheckOutcome::NoRelease),
@@ -313,33 +463,43 @@ fn select_release(json: &str, channel: UpdateChannel) -> Result<CheckOutcome, St
     }
 }
 
-fn release_url(rel: &ReleaseInfo) -> String {
-    format!("https://github.com/{REPO_PATH}/releases/tag/{}", rel.tag)
-}
-
 /// curl 失败时按退出码给出可执行的下一步提示（不改系统代理/证书，只解释原因）。
-fn curl_error_text(code: Option<i32>) -> String {
+fn curl_error_text(source: UpdateSource, code: Option<i32>) -> String {
     match code {
-        Some(6) => "无法解析 GitHub 域名（DNS 失败）。请检查网络连接后重试。".to_string(),
-        Some(7) => "无法连接 GitHub。请检查网络连接、代理或防火墙设置后重试。".to_string(),
-        Some(28) => "连接 GitHub 超时。请检查网络后重试。".to_string(),
+        Some(6) => format!(
+            "无法解析 {} 域名（DNS 失败）。请检查网络连接后重试。",
+            source.label()
+        ),
+        Some(7) => format!(
+            "无法连接 {}。请检查网络连接、代理或防火墙设置后重试。",
+            source.label()
+        ),
+        Some(28) => format!("连接 {} 超时。请检查网络后重试。", source.label()),
         Some(35 | 51 | 52 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 83 | 90 | 91) => {
             "无法建立安全的 HTTPS 连接。请检查系统时间、证书或代理设置后重试。".to_string()
         }
-        Some(code) => format!("无法连接 GitHub Releases（curl 退出码 {code}）。请检查网络后重试。"),
+        Some(code) => format!(
+            "无法连接 {} Releases（curl 退出码 {code}）。请检查网络后重试。",
+            source.label()
+        ),
         None => "更新检查进程异常退出。请稍后重试。".to_string(),
     }
 }
 
-/// GitHub API 返回非 200 时的可读错误（限流、404、5xx 等）。
-fn github_http_error(status: u16, body: &str) -> String {
-    let api_message = serde_json::from_str::<serde_json::Value>(body)
+fn api_error_message(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| {
             v.get("message")
                 .and_then(serde_json::Value::as_str)
+                .or_else(|| v.get("error").and_then(serde_json::Value::as_str))
                 .map(str::to_string)
-        });
+        })
+}
+
+/// GitHub API 返回非 200 时的可读错误（限流、404、5xx 等）。
+fn github_http_error(status: u16, body: &str) -> String {
+    let api_message = api_error_message(body);
     let lower = api_message.as_deref().unwrap_or("").to_ascii_lowercase();
     if status == 429 || (status == 403 && lower.contains("rate limit")) {
         return format!("GitHub API 请求次数已达上限（HTTP {status}），请稍后再试。");
@@ -358,19 +518,53 @@ fn github_http_error(status: u16, body: &str) -> String {
     }
 }
 
+/// Gitee API 返回非 200 时的可读错误（限流、404、5xx 等）。
+fn gitee_http_error(status: u16, body: &str) -> String {
+    let api_message = api_error_message(body);
+    let lower = api_message.as_deref().unwrap_or("").to_ascii_lowercase();
+    if status == 429 || (status == 403 && (lower.contains("rate limit") || lower.contains("limit")))
+    {
+        return format!("Gitee API 请求次数已达上限（HTTP {status}），请稍后再试。");
+    }
+    if status == 404 {
+        return "找不到 Gitee Releases 信息（HTTP 404）。".to_string();
+    }
+    if (500..=599).contains(&status) {
+        return format!("Gitee 服务暂时不可用（HTTP {status}），请稍后再试。");
+    }
+    match api_message {
+        Some(m) if !m.trim().is_empty() => {
+            format!("Gitee Releases 请求失败（HTTP {status}）：{}", m.trim())
+        }
+        _ => format!("Gitee Releases 请求失败（HTTP {status}）。"),
+    }
+}
+
+fn source_http_error(source: UpdateSource, status: u16, body: &str) -> String {
+    match source {
+        UpdateSource::GitHub => github_http_error(status, body),
+        UpdateSource::Gitee => gitee_http_error(status, body),
+    }
+}
+
 /// curl `--write-out` 在正文后追加的分隔标记。
 fn split_http_response(raw: &str) -> Result<(u16, &str), String> {
     let Some((body, status_text)) = raw.rsplit_once(HTTP_STATUS_MARKER) else {
-        return Err("GitHub 返回中没有 HTTP 状态码，无法判断结果。".to_string());
+        return Err("更新服务器返回中没有 HTTP 状态码，无法判断结果。".to_string());
     };
     let status = status_text
         .trim()
         .parse::<u16>()
-        .map_err(|_| "GitHub 返回的 HTTP 状态码无效。".to_string())?;
+        .map_err(|_| "更新服务器返回的 HTTP 状态码无效。".to_string())?;
     Ok((status, body))
 }
 
-fn fetch_releases_json() -> Result<String, String> {
+fn curl_fetch(
+    source: UpdateSource,
+    url: &str,
+    max_time: u32,
+    headers: &[(&str, &str)],
+) -> Result<(u16, String), String> {
     let curl = palingenesis_core::system32("curl.exe");
     if !std::path::Path::new(&curl).is_file() {
         return Err("当前系统没有 curl.exe，无法在线检查更新".to_string());
@@ -378,40 +572,46 @@ fn fetch_releases_json() -> Result<String, String> {
     let mut cmd = std::process::Command::new(&curl);
     palingenesis_core::hide_console(&mut cmd);
     let status_fmt = format!("{HTTP_STATUS_MARKER}%{{http_code}}");
+    let max_time_s = max_time.to_string();
+    cmd.args([
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--ssl-no-revoke",
+        "--max-time",
+        max_time_s.as_str(),
+        "--connect-timeout",
+        "8",
+        "--user-agent",
+        "Palingenesis-UpdateChecker",
+    ]);
+    for (name, value) in headers {
+        cmd.arg("--header").arg(format!("{name}: {value}"));
+    }
     let out = cmd
-        .args([
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--ssl-no-revoke",
-            "--max-time",
-            "20",
-            "--connect-timeout",
-            "8",
-            "--header",
-            "Accept: application/vnd.github+json",
-            "--header",
-            "X-GitHub-Api-Version: 2022-11-28",
-            "--user-agent",
-            "Palingenesis-UpdateChecker",
-        ])
         .arg("--write-out")
         .arg(&status_fmt)
-        .arg(RELEASES_API)
+        .arg(url)
         .output()
         .map_err(|e| format!("无法启动更新检查：{e}"))?;
     let code = out.status.code();
     if !out.status.success() {
-        return Err(curl_error_text(code));
+        return Err(curl_error_text(source, code));
     }
-    let raw = String::from_utf8(out.stdout).map_err(|_| "GitHub 返回内容不是 UTF-8".to_string())?;
+    let raw = String::from_utf8(out.stdout)
+        .map_err(|_| format!("{} 返回内容不是 UTF-8", source.label()))?;
     let (status, body) = split_http_response(&raw)?;
+    Ok((status, body.to_string()))
+}
+
+fn fetch_releases_json(source: UpdateSource) -> Result<String, String> {
+    let (status, body) = curl_fetch(source, source.releases_api(), 20, source.api_headers())?;
     if status != 200 {
-        return Err(github_http_error(status, body));
+        return Err(source_http_error(source, status, &body));
     }
-    Ok(body.to_string())
+    Ok(body)
 }
 
 /// 将更新通知交给主线程弹窗；窗口已关闭等情况下 PostMessageW 失败会释放所有权。
@@ -426,33 +626,13 @@ fn post_update_notice(hwnd: HWND, notice: UpdateNotice) -> bool {
     posted.is_ok()
 }
 
-/// 点击「检查更新」时调用：后台线程读 GitHub Releases，结果经 WM_APP_UPDATE_DONE 回传主线程。
+/// 点击「检查更新」时调用：后台线程读取当前来源的 Releases，结果经 WM_APP_UPDATE_DONE 回传主线程。
 /// 返回 false 表示上一次检查还在进行，本次没有重复发起。
-/// 待接入更新通道（Gitee）同步返回「待接入」通知，不发起任何网络请求；同时作废旧通道在途结果。
 pub(super) fn request_update_check(
     hwnd: HWND,
     source: UpdateSource,
     channel: UpdateChannel,
 ) -> bool {
-    if !source.is_available() {
-        CHECK_GEN.fetch_add(1, Ordering::SeqCst);
-        palingenesis_core::log::info(
-            "update",
-            &format!(
-                "检查更新：{} / {} → 通道待接入，未发起网络请求",
-                source.label(),
-                channel.label()
-            ),
-        );
-        return post_update_notice(
-            hwnd,
-            UpdateNotice {
-                source,
-                channel,
-                outcome: Ok(CheckOutcome::ChannelPending),
-            },
-        );
-    }
     if CHECKING.swap(true, Ordering::SeqCst) {
         return false;
     }
@@ -466,8 +646,9 @@ pub(super) fn request_update_check(
     }
     std::thread::spawn(move || {
         let _reset = ResetOnDrop;
-        let outcome = fetch_releases_json().and_then(|json| select_release(&json, channel));
-        // 用户在检查期间切换到了待接入通道 / 发起了新一轮检查：旧结果不再弹窗。
+        let outcome =
+            fetch_releases_json(source).and_then(|json| select_release(source, &json, channel));
+        // 用户在检查期间切换了来源 / 发起了新一轮检查：旧结果不再弹窗。
         if CHECK_GEN.load(Ordering::SeqCst) != gen {
             return;
         }
@@ -516,37 +697,33 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
         body: body.to_string(),
         ..Default::default()
     };
-    let ok = |channel: UpdateChannel, outcome: CheckOutcome| {
+    let ok = |source: UpdateSource, channel: UpdateChannel, outcome: CheckOutcome| {
         Some(UpdateNotice {
-            source: github,
+            source,
             channel,
             outcome: Ok(outcome),
         })
     };
-    let err = |channel: UpdateChannel, e: String| {
+    let err = |source: UpdateSource, channel: UpdateChannel, e: String| {
         Some(UpdateNotice {
-            source: github,
+            source,
             channel,
             outcome: Err(e),
         })
     };
-    let gitee_pending = || {
-        Some(UpdateNotice {
-            source: gitee,
-            channel: preview,
-            outcome: Ok(CheckOutcome::ChannelPending),
-        })
-    };
     match scenario {
         "uptodate-preview" | "uptodate" => ok(
+            github,
             preview,
             CheckOutcome::UpToDate(rel(crate::APP_VERSION_TAG, "Palingenesis Preview 1", "")),
         ),
         "uptodate-stable" => ok(
+            github,
             stable,
             CheckOutcome::UpToDate(rel("v0.0.9", "Palingenesis v0.0.9", "")),
         ),
         "newer-preview" | "newer" => ok(
+            github,
             preview,
             CheckOutcome::Newer(rel(
                 "v0.1.0-preview.2",
@@ -555,6 +732,7 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
             )),
         ),
         "newer-long" => ok(
+            github,
             preview,
             CheckOutcome::Newer(rel(
                 "v0.1.0-preview.3",
@@ -563,6 +741,7 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
             )),
         ),
         "newer-stable" => ok(
+            github,
             stable,
             CheckOutcome::Newer(rel(
                 "v0.1.0",
@@ -572,6 +751,7 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
         ),
         // 下载并校验完成态：QA 截图 / 点击「立即更新」进入确认框用。
         "download-ready" => ok(
+            github,
             preview,
             CheckOutcome::DownloadReady {
                 release: ReleaseInfo {
@@ -582,46 +762,151 @@ pub(crate) fn qa_update_notice(scenario: &str) -> Option<UpdateNotice> {
                 zip_path: r"C:\Users\Public\Palingenesis-update-demo.zip".into(),
             },
         ),
-        "none-preview" | "none" => ok(preview, CheckOutcome::NoRelease),
-        "none-stable" => ok(stable, CheckOutcome::NoRelease),
-        "pending-gitee" | "gitee-pending" | "gitee" => gitee_pending(),
-        "err-dns" => err(preview, curl_error_text(Some(6))),
-        "err-connect" | "error" => err(preview, curl_error_text(Some(7))),
-        "err-timeout" => err(preview, curl_error_text(Some(28))),
-        "err-tls" => err(preview, curl_error_text(Some(35))),
-        "err-curl" => err(preview, curl_error_text(Some(99))),
-        "err-exitnone" => err(preview, curl_error_text(None)),
-        "err-nocurl" => err(preview, "当前系统没有 curl.exe，无法在线检查更新".to_string()),
-        "err-spawn" => err(preview, "无法启动更新检查：系统找不到指定的文件。 (os error 2)".to_string()),
-        "err-ratelimit" => err(preview, github_http_error(403, r#"{"message":"API rate limit exceeded"}"#)),
-        "err-429" => err(preview, github_http_error(429, "{}")),
-        "err-404" => err(preview, github_http_error(404, "{}")),
-        "err-502" => err(preview, github_http_error(502, "{}")),
-        "err-http-msg" => err(preview, github_http_error(400, r#"{"message":"Bad credentials"}"#)),
-        "err-http" => err(preview, github_http_error(400, "{}")),
-        "err-nostatus" => err(preview, split_http_response("{}").unwrap_err()),
+        "none-preview" | "none" => ok(github, preview, CheckOutcome::NoRelease),
+        "none-stable" => ok(github, stable, CheckOutcome::NoRelease),
+        "gitee-uptodate" | "gitee" => ok(
+            gitee,
+            preview,
+            CheckOutcome::UpToDate(rel(
+                crate::APP_VERSION_TAG,
+                "Palingenesis v0.1.0-preview.6",
+                "",
+            )),
+        ),
+        "gitee-newer" => ok(
+            gitee,
+            preview,
+            CheckOutcome::Newer(ReleaseInfo {
+                tag: "v0.1.0-preview.7".into(),
+                name: "Palingenesis v0.1.0-preview.7".into(),
+                body: "- 通过 Gitee Releases 检查并下载更新\n- 保持 GitHub / Gitee 两条更新来源独立".into(),
+                asset_name: Some("Palingenesis-win64-v0.1.0-preview.7.zip".into()),
+                asset_url: Some(
+                    "https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.7/Palingenesis-win64-v0.1.0-preview.7.zip"
+                        .into(),
+                ),
+                asset_digest: Some(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                ),
+                asset_size: Some(31_824_265),
+                checksum_url: None,
+            }),
+        ),
+        "err-dns" => err(github, preview, curl_error_text(github, Some(6))),
+        "err-connect" | "error" => err(github, preview, curl_error_text(github, Some(7))),
+        "err-timeout" => err(github, preview, curl_error_text(github, Some(28))),
+        "err-tls" => err(github, preview, curl_error_text(github, Some(35))),
+        "err-curl" => err(github, preview, curl_error_text(github, Some(99))),
+        "err-exitnone" => err(github, preview, curl_error_text(github, None)),
+        "err-nocurl" => err(
+            github,
+            preview,
+            "当前系统没有 curl.exe，无法在线检查更新".to_string(),
+        ),
+        "err-spawn" => err(
+            github,
+            preview,
+            "无法启动更新检查：系统找不到指定的文件。 (os error 2)".to_string(),
+        ),
+        "err-ratelimit" => err(
+            github,
+            preview,
+            github_http_error(403, r#"{"message":"API rate limit exceeded"}"#),
+        ),
+        "err-429" => err(github, preview, github_http_error(429, "{}")),
+        "err-404" => err(github, preview, github_http_error(404, "{}")),
+        "err-502" => err(github, preview, github_http_error(502, "{}")),
+        "err-http-msg" => err(
+            github,
+            preview,
+            github_http_error(400, r#"{"message":"Bad credentials"}"#),
+        ),
+        "err-http" => err(github, preview, github_http_error(400, "{}")),
+        "err-nostatus" => err(github, preview, split_http_response("{}").unwrap_err()),
         "err-badstatus" => err(
+            github,
             preview,
             split_http_response(&format!("{{}}{HTTP_STATUS_MARKER}abc")).unwrap_err(),
         ),
-        "err-utf8" => err(preview, "GitHub 返回内容不是 UTF-8".to_string()),
-        "err-json" => err(preview, select_release("{not json", preview).unwrap_err()),
-        "err-nonarray" => err(preview, select_release("{}", preview).unwrap_err()),
-        "err-badversion" => err(preview, "当前程序的版本号不是可比较的 SemVer".to_string()),
+        "err-utf8" => err(github, preview, "GitHub 返回内容不是 UTF-8".to_string()),
+        "err-json" => err(
+            github,
+            preview,
+            select_release(github, "{not json", preview).unwrap_err(),
+        ),
+        "err-nonarray" => err(
+            github,
+            preview,
+            select_release(github, "{}", preview).unwrap_err(),
+        ),
+        "err-badversion" => err(
+            github,
+            preview,
+            "当前程序的版本号不是可比较的 SemVer".to_string(),
+        ),
         "err-tags" => err(
+            github,
             preview,
             select_release(
+                github,
                 r#"[{"tag_name":"nightly","draft":false,"prerelease":false}]"#,
                 preview,
             )
             .unwrap_err(),
         ),
+        "err-gitee-dns" => err(gitee, preview, curl_error_text(gitee, Some(6))),
+        "err-gitee-404" => err(gitee, preview, gitee_http_error(404, "{}")),
+        "err-gitee-json" => err(
+            gitee,
+            preview,
+            select_release(gitee, "{not json", preview).unwrap_err(),
+        ),
         _ => None,
     }
 }
 
-/// 第 2 步：下载更新 zip，并校验 GitHub API 提供的 SHA-256。
+/// 解析更新包的 SHA-256：GitHub 直接读取 API 摘要；Gitee 读取同 Release 的校验和附件。
+fn resolve_expected_digest(source: UpdateSource, rel: &ReleaseInfo) -> Result<String, String> {
+    if let Some(digest) = rel.asset_digest.as_deref().map(str::trim) {
+        if is_sha256_hex(digest) {
+            return Ok(digest.to_ascii_lowercase());
+        }
+    }
+    if let Some(url) = rel.checksum_url.as_deref() {
+        if !source.allows_asset_url(url) {
+            return Err(format!(
+                "校验和文件地址不在本仓库的 {} Release 下，已拒绝读取。",
+                source.label()
+            ));
+        }
+        let (status, body) = curl_fetch(source, url, 20, &[])?;
+        if status != 200 {
+            return Err(format!(
+                "读取 {} 校验和文件失败（HTTP {status}）。",
+                source.label()
+            ));
+        }
+        let name = rel
+            .asset_name
+            .as_deref()
+            .unwrap_or("Palingenesis-update.zip");
+        if let Some(hash) = parse_sha256_checksum(&body, name) {
+            return Ok(hash);
+        }
+        return Err(format!(
+            "{} Release 的校验和文件中没有找到 {name} 的 SHA-256。",
+            source.label()
+        ));
+    }
+    Err(format!(
+        "该 Release 没有可用的 SHA-256 摘要，无法自动下载校验；请打开 {} Release 手动下载。",
+        source.label()
+    ))
+}
+
+/// 第 2 步：下载更新 zip，并校验当前来源对应的 SHA-256。
 fn download_and_verify(
+    source: UpdateSource,
     rel: &ReleaseInfo,
     mut progress: impl FnMut(u64, u64, u64),
 ) -> Result<String, String> {
@@ -629,17 +914,14 @@ fn download_and_verify(
         .asset_url
         .as_deref()
         .ok_or_else(|| "该 Release 没有找到适合当前版本的 zip 更新包。".to_string())?;
-    if !url.starts_with("https://github.com/RainTinged/Palingenesis/releases/download/") {
-        return Err("更新包下载地址不在本仓库的 GitHub Release 下，已拒绝下载。".to_string());
+    if !source.allows_asset_url(url) {
+        return Err(format!(
+            "更新包下载地址不在本仓库的 {} Release 下，已拒绝下载。",
+            source.label()
+        ));
     }
-    let expected = rel
-        .asset_digest
-        .as_deref()
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| {
-            "该 Release 没有可用的 SHA-256 摘要，无法自动下载校验；请打开 GitHub Release 手动下载。"
-                .to_string()
-        })?;
+    let expected = resolve_expected_digest(source, rel)?;
+    let expected = expected.as_str();
     let curl = palingenesis_core::system32("curl.exe");
     if !std::path::Path::new(&curl).is_file() {
         return Err("当前系统没有 curl.exe，无法下载更新包。".to_string());
@@ -730,11 +1012,14 @@ fn download_and_verify(
                 .unwrap_or(0);
             if !status.success() {
                 let _ = std::fs::remove_file(&part);
-                return Err(curl_error_text(status.code()));
+                return Err(curl_error_text(source, status.code()));
             }
             if http != 200 {
                 let _ = std::fs::remove_file(&part);
-                return Err(format!("下载更新包失败（HTTP {http}）。"));
+                return Err(format!(
+                    "从 {} 下载更新包失败（HTTP {http}）。",
+                    source.label()
+                ));
             }
             break;
         }
@@ -768,18 +1053,6 @@ pub(super) fn start_update_download(
     channel: UpdateChannel,
     rel: ReleaseInfo,
 ) -> bool {
-    if !source.is_available() {
-        // 待接入来源不下载任何 GitHub 资产，直接给出一致提示。
-        post_update_notice(
-            hwnd,
-            UpdateNotice {
-                source,
-                channel,
-                outcome: Ok(CheckOutcome::ChannelPending),
-            },
-        );
-        return true;
-    }
     if DOWNLOADING.swap(true, Ordering::SeqCst) {
         return false;
     }
@@ -807,7 +1080,7 @@ pub(super) fn start_update_download(
                 }
             }
         };
-        let result = download_and_verify(&rel, reporter);
+        let result = download_and_verify(source, &rel, reporter);
         let outcome = match result {
             Ok(path) => Ok(CheckOutcome::DownloadReady {
                 release: rel,
@@ -841,9 +1114,6 @@ fn install_dir() -> Result<std::path::PathBuf, String> {
 /// 用户点「更新并重启」：把当前 exe 复制到临时目录作为独立更新助手并启动。
 /// 旧程序随后关闭；助手窗口接管进度显示、解压、备份与文件替换。
 pub(super) fn prepare_install_update(notice: &UpdateNotice) -> Result<(), String> {
-    if !notice.source.is_available() {
-        return Err("Gitee 更新通道待接入，无法安装该通道的更新包。".to_string());
-    }
     let (release, zip_path) = match &notice.outcome {
         Ok(CheckOutcome::DownloadReady { release, zip_path }) => (release, zip_path),
         _ => return Err("当前没有已下载并通过校验的更新包。".to_string()),
@@ -2005,11 +2275,35 @@ mod tests {
     fn update_source_and_version_channel_are_separate_dropdowns() {
         assert_eq!(UpdateSource::from_dd_index(0), UpdateSource::GitHub);
         assert_eq!(UpdateSource::from_dd_index(1), UpdateSource::Gitee);
-        assert!(UpdateSource::GitHub.is_available());
-        assert!(!UpdateSource::Gitee.is_available());
+        assert_eq!(UpdateSource::from_dd_index(99), UpdateSource::Gitee);
         assert_eq!(UpdateSource::GitHub.label(), "GitHub");
-        assert_eq!(UpdateSource::Gitee.label(), "Gitee（待接入）");
-        assert!(UpdateSource::Gitee.description().contains("尚未接入"));
+        assert_eq!(UpdateSource::Gitee.label(), "Gitee");
+        assert!(UpdateSource::GitHub
+            .description()
+            .contains("GitHub Releases"));
+        assert!(UpdateSource::Gitee.description().contains("Gitee Releases"));
+        assert!(UpdateSource::GitHub
+            .check_description()
+            .contains("仅连接 GitHub"));
+        assert!(UpdateSource::Gitee
+            .check_description()
+            .contains("仅连接 Gitee"));
+        assert_eq!(
+            UpdateSource::GitHub.releases_api(),
+            "https://api.github.com/repos/RainTinged/Palingenesis/releases?per_page=100"
+        );
+        assert_eq!(
+            UpdateSource::Gitee.releases_api(),
+            "https://gitee.com/api/v5/repos/RainTinged/Palingenesis/releases?per_page=100&direction=desc"
+        );
+        assert_ne!(
+            UpdateSource::GitHub.releases_page(),
+            UpdateSource::Gitee.releases_page()
+        );
+        assert_ne!(
+            UpdateSource::GitHub.asset_prefix(),
+            UpdateSource::Gitee.asset_prefix()
+        );
 
         assert_eq!(UpdateChannel::from_dd_index(0), UpdateChannel::Stable);
         assert_eq!(UpdateChannel::from_dd_index(1), UpdateChannel::Preview);
@@ -2019,36 +2313,237 @@ mod tests {
     }
 
     #[test]
-    fn gitee_notice_never_opens_github_url_or_installs() {
-        let pending = UpdateNotice {
-            source: UpdateSource::Gitee,
-            channel: UpdateChannel::Preview,
-            outcome: Ok(CheckOutcome::ChannelPending),
-        };
-        assert_eq!(pending.open_url(), None);
-        assert_eq!(
-            pending.channel_label(),
-            "Gitee（待接入） · 测试版（Preview）"
-        );
-        let err = prepare_install_update(&pending).unwrap_err();
-        assert!(err.contains("Gitee"), "{err}");
+    fn gitee_notice_stays_on_gitee_and_rejects_cross_source_assets() {
+        let gitee_zip = "https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.7/Palingenesis-win64-v0.1.0-preview.7.zip";
+        let gitee_sum = "https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.7/Palingenesis-win64-v0.1.0-preview.7.zip.sha256";
+        let github_zip = "https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.7/Palingenesis-win64-v0.1.0-preview.7.zip";
+        let github_sum = "https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.7/SHA256SUMS.txt";
 
-        // 即使混入了 GitHub Release 结果，Gitee 更新源也不能外链或安装。
-        let forged = UpdateNotice {
+        // Gitee 通知的外链必须停留在 Gitee，不能顶替为 GitHub 页面。
+        let notice = UpdateNotice {
             source: UpdateSource::Gitee,
             channel: UpdateChannel::Preview,
             outcome: Ok(CheckOutcome::Newer(ReleaseInfo {
-                tag: "v9.9.9".into(),
-                asset_url: Some(
-                    "https://github.com/RainTinged/Palingenesis/releases/download/v9.9.9/a.zip"
-                        .into(),
-                ),
+                tag: "v0.1.0-preview.7".into(),
+                asset_name: Some("Palingenesis-win64-v0.1.0-preview.7.zip".into()),
+                asset_url: Some(gitee_zip.into()),
+                checksum_url: Some(gitee_sum.into()),
                 ..Default::default()
             })),
         };
-        assert_eq!(forged.open_url(), None);
-        let err = prepare_install_update(&forged).unwrap_err();
+        assert_eq!(
+            notice.open_url().as_deref(),
+            Some("https://gitee.com/RainTinged/Palingenesis/releases/tag/v0.1.0-preview.7")
+        );
+        assert_eq!(notice.channel_label(), "Gitee · 测试版（Preview）");
+        let no_release = UpdateNotice {
+            source: UpdateSource::Gitee,
+            channel: UpdateChannel::Preview,
+            outcome: Ok(CheckOutcome::NoRelease),
+        };
+        assert_eq!(no_release.open_url().as_deref(), Some(GITEE_RELEASES_PAGE));
+
+        // 同来源的 zip + 校验和附件才允许自动下载。
+        let legit = ReleaseInfo {
+            tag: "v0.1.0-preview.7".into(),
+            asset_name: Some("Palingenesis-win64-v0.1.0-preview.7.zip".into()),
+            asset_url: Some(gitee_zip.into()),
+            checksum_url: Some(gitee_sum.into()),
+            ..Default::default()
+        };
+        assert!(legit.can_auto_download(UpdateSource::Gitee));
+        assert!(!legit.can_auto_download(UpdateSource::GitHub));
+
+        // 混入 GitHub 资产的 Gitee Release：不能自动下载，尤其不能跨来源兜底。
+        let forged = ReleaseInfo {
+            tag: "v0.1.0-preview.7".into(),
+            asset_name: Some("Palingenesis-win64-v0.1.0-preview.7.zip".into()),
+            asset_url: Some(github_zip.into()),
+            asset_digest: Some("a".repeat(64)),
+            checksum_url: Some(github_sum.into()),
+            ..Default::default()
+        };
+        assert!(!forged.can_auto_download(UpdateSource::Gitee));
+        // 地址归属可由来源校验判定：GitHub 资产只对 GitHub 来源有效。
+        assert!(forged.can_auto_download(UpdateSource::GitHub));
+        let err = download_and_verify(UpdateSource::Gitee, &forged, |_, _, _| {}).unwrap_err();
         assert!(err.contains("Gitee"), "{err}");
+
+        // 也有 Gitee 资产地址混入 GitHub 校验和地址的情况：同样拒绝。
+        let forged_sum = ReleaseInfo {
+            asset_url: Some(gitee_zip.into()),
+            checksum_url: Some(github_sum.into()),
+            ..Default::default()
+        };
+        assert!(!forged_sum.can_auto_download(UpdateSource::Gitee));
+        assert!(!forged_sum.can_auto_download(UpdateSource::GitHub));
+        let err = resolve_expected_digest(UpdateSource::Gitee, &forged_sum).unwrap_err();
+        assert!(err.contains("Gitee"), "{err}");
+
+        let err = prepare_install_update(&notice).unwrap_err();
+        assert!(err.contains("没有已下载"), "{err}");
+    }
+
+    #[test]
+    fn parse_sha256_checksum_supports_common_formats() {
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let name = "Palingenesis-win64-v0.1.0-preview.6.zip";
+        assert_eq!(
+            parse_sha256_checksum(&format!("{hash}  {name}\n"), name).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            parse_sha256_checksum(&format!("{hash} *{name}\n"), name).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            parse_sha256_checksum(&format!("{hash}  ./{name}\n"), name).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            parse_sha256_checksum(&format!("SHA256 ({name}) = {hash}\n"), name).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            parse_sha256_checksum(&format!("{hash}\n"), name).as_deref(),
+            Some(hash)
+        );
+        let other = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        let multi = format!("# comments\n{hash}  other.zip\n{other}  {name}\n");
+        assert_eq!(parse_sha256_checksum(&multi, name).as_deref(), Some(other));
+        assert_eq!(
+            parse_sha256_checksum(&format!("{hash}  other.zip\n"), name),
+            None
+        );
+        assert_eq!(parse_sha256_checksum("not a checksum", name), None);
+    }
+
+    #[test]
+    fn checksum_asset_names_are_discovered_only_for_expected_files() {
+        let zip = "Palingenesis-win64-v0.1.0-preview.6.zip";
+        assert!(is_checksum_asset(
+            zip,
+            "Palingenesis-win64-v0.1.0-preview.6.zip.sha256"
+        ));
+        assert!(is_checksum_asset(zip, "SHA256SUMS.txt"));
+        assert!(is_checksum_asset(zip, "SHA256SUMS"));
+        assert!(is_checksum_asset(zip, "checksums.txt"));
+        assert!(!is_checksum_asset(zip, "readme.txt"));
+        assert!(!is_checksum_asset(zip, "other.zip.sha256"));
+        assert!(!is_checksum_asset(
+            zip,
+            "Palingenesis-win64-v0.1.0-preview.6.zip.asc"
+        ));
+    }
+
+    #[test]
+    fn gitee_release_parses_assets_and_companion_checksum() {
+        let json = format!(
+            r#"[{{
+                "tag_name":"v0.1.0-preview.99",
+                "name":"Palingenesis v0.1.0-preview.99",
+                "body":"gitee notes",
+                "prerelease":true,
+                "assets":[
+                    {{"name":"readme.txt","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/readme.txt"}},
+                    {{"name":"Palingenesis-win64-v0.1.0-preview.99.zip","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip","size":1234}},
+                    {{"name":"Palingenesis-win64-v0.1.0-preview.99.zip.sha256","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip.sha256"}},
+                    {{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/SHA256SUMS.txt"}}
+                ]
+            }}]"#
+        );
+        let outcome = select_release(UpdateSource::Gitee, &json, UpdateChannel::Preview).unwrap();
+        let CheckOutcome::Newer(rel) = outcome else {
+            panic!("expected Newer")
+        };
+        assert_eq!(rel.name, "Palingenesis v0.1.0-preview.99");
+        assert_eq!(rel.body, "gitee notes");
+        assert_eq!(
+            rel.asset_name.as_deref(),
+            Some("Palingenesis-win64-v0.1.0-preview.99.zip")
+        );
+        assert_eq!(
+            rel.asset_url.as_deref(),
+            Some("https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip")
+        );
+        assert_eq!(rel.asset_size, Some(1234));
+        assert_eq!(rel.asset_digest, None);
+        assert_eq!(
+            rel.checksum_url.as_deref(),
+            Some("https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip.sha256")
+        );
+        assert!(rel.can_auto_download(UpdateSource::Gitee));
+        assert!(!rel.can_auto_download(UpdateSource::GitHub));
+
+        let stable = select_release(UpdateSource::Gitee, &json, UpdateChannel::Stable).unwrap();
+        assert!(matches!(stable, CheckOutcome::NoRelease));
+    }
+
+    #[test]
+    fn gitee_sha256sums_and_checksums_txt_are_discovered() {
+        let json = r#"[{
+            "tag_name":"v0.1.0-preview.99",
+            "name":"Palingenesis v0.1.0-preview.99",
+            "body":"",
+            "prerelease":true,
+            "assets":[
+                {"name":"Palingenesis-win64-v0.1.0-preview.99.zip","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip"},
+                {"name":"SHA256SUMS.txt","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/SHA256SUMS.txt"}
+            ]
+        }]"#;
+        let CheckOutcome::Newer(rel) =
+            select_release(UpdateSource::Gitee, json, UpdateChannel::Preview).unwrap()
+        else {
+            panic!("expected Newer");
+        };
+        assert!(rel
+            .checksum_url
+            .as_deref()
+            .is_some_and(|u| u.ends_with("/SHA256SUMS.txt")));
+        assert!(rel.can_auto_download(UpdateSource::Gitee));
+    }
+
+    #[test]
+    fn gitee_release_without_checksum_requires_manual_download() {
+        let json = r#"[{
+            "tag_name":"v0.1.0-preview.99",
+            "name":"Palingenesis v0.1.0-preview.99",
+            "body":"",
+            "prerelease":true,
+            "assets":[
+                {"name":"Palingenesis-win64-v0.1.0-preview.99.zip","browser_download_url":"https://gitee.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip"}
+            ]
+        }]"#;
+        let CheckOutcome::Newer(rel) =
+            select_release(UpdateSource::Gitee, json, UpdateChannel::Preview).unwrap()
+        else {
+            panic!("expected Newer");
+        };
+        assert!(!rel.can_auto_download(UpdateSource::Gitee));
+        let err = resolve_expected_digest(UpdateSource::Gitee, &rel).unwrap_err();
+        assert!(err.contains("Gitee"), "{err}");
+    }
+
+    #[test]
+    fn expected_digest_uses_valid_digest_before_checksum() {
+        let rel = ReleaseInfo {
+            asset_digest: Some(
+                "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789".into(),
+            ),
+            checksum_url: Some(
+                "https://gitee.com/RainTinged/Palingenesis/releases/download/v1/nope".into(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_expected_digest(UpdateSource::Gitee, &rel).unwrap(),
+            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        );
+        let bad = ReleaseInfo {
+            asset_digest: Some("sha256:short".into()),
+            ..Default::default()
+        };
+        assert!(resolve_expected_digest(UpdateSource::GitHub, &bad).is_err());
     }
 
     #[test]
@@ -2099,14 +2594,24 @@ mod tests {
 
     #[test]
     fn stable_channel_only_accepts_non_prerelease_and_preview_accepts_newest() {
-        let stable = select_release(sample_releases(), UpdateChannel::Stable).unwrap();
+        let stable = select_release(
+            UpdateSource::GitHub,
+            sample_releases(),
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         match stable {
             CheckOutcome::Newer(rel) => assert_eq!(rel.tag, "v0.1.0"),
             other => panic!("stable channel picked {other:?}"),
         }
 
-        // 当前版本是 0.1.0-preview.1；预览通道应跳过 draft，并取到稳定版 0.1.0。
-        let preview = select_release(sample_releases(), UpdateChannel::Preview).unwrap();
+        // 预览通道应跳过 draft，并取到最新的稳定版 0.1.0。
+        let preview = select_release(
+            UpdateSource::GitHub,
+            sample_releases(),
+            UpdateChannel::Preview,
+        )
+        .unwrap();
         match preview {
             CheckOutcome::Newer(rel) => assert_eq!(rel.tag, "v0.1.0"),
             other => panic!("preview channel picked {other:?}"),
@@ -2115,43 +2620,64 @@ mod tests {
 
     #[test]
     fn preview_channel_reports_up_to_date_when_latest_is_current() {
-        let json = r#"[{"tag_name":"v0.1.0-preview.1","name":"Preview 1","body":"","prerelease":true,"draft":false}]"#;
-        let outcome = select_release(json, UpdateChannel::Preview).unwrap();
+        let json = r#"[{"tag_name":"v0.1.0-preview.6","name":"Preview 6","body":"","prerelease":true,"draft":false}]"#;
+        let outcome = select_release(UpdateSource::GitHub, json, UpdateChannel::Preview).unwrap();
         assert!(matches!(outcome, CheckOutcome::UpToDate(_)));
-        let stable = select_release(json, UpdateChannel::Stable).unwrap();
+        let stable = select_release(UpdateSource::GitHub, json, UpdateChannel::Stable).unwrap();
         assert!(matches!(stable, CheckOutcome::NoRelease));
     }
 
     #[test]
     fn malformed_and_non_array_json_are_reported_cleanly() {
-        let bad = select_release("{not json", UpdateChannel::Preview).unwrap_err();
+        let bad =
+            select_release(UpdateSource::GitHub, "{not json", UpdateChannel::Preview).unwrap_err();
         assert!(bad.contains("无法解析"), "{bad}");
-        let shape = select_release("{}", UpdateChannel::Preview).unwrap_err();
+        let shape = select_release(UpdateSource::GitHub, "{}", UpdateChannel::Preview).unwrap_err();
         assert!(shape.contains("格式异常"), "{shape}");
+        let gitee_bad =
+            select_release(UpdateSource::Gitee, "{not json", UpdateChannel::Preview).unwrap_err();
+        assert!(
+            gitee_bad.contains("Gitee") && gitee_bad.contains("无法解析"),
+            "{gitee_bad}"
+        );
     }
 
     #[test]
     fn empty_release_list_is_no_release_but_bad_tags_are_an_error() {
         assert!(matches!(
-            select_release("[]", UpdateChannel::Preview).unwrap(),
+            select_release(UpdateSource::GitHub, "[]", UpdateChannel::Preview).unwrap(),
+            CheckOutcome::NoRelease
+        ));
+        assert!(matches!(
+            select_release(UpdateSource::Gitee, "[]", UpdateChannel::Preview).unwrap(),
             CheckOutcome::NoRelease
         ));
         let bad = select_release(
+            UpdateSource::GitHub,
             r#"[{"tag_name":"nightly","draft":false,"prerelease":false}]"#,
             UpdateChannel::Preview,
         )
         .unwrap_err();
         assert!(bad.contains("版本号都无法识别"), "{bad}");
+        let gitee_bad = select_release(
+            UpdateSource::Gitee,
+            r#"[{"tag_name":"nightly","draft":false,"prerelease":false}]"#,
+            UpdateChannel::Preview,
+        )
+        .unwrap_err();
+        assert!(gitee_bad.contains("Gitee"), "{gitee_bad}");
     }
 
     #[test]
     fn curl_failures_map_to_specific_messages() {
-        assert!(curl_error_text(Some(6)).contains("DNS"));
-        assert!(curl_error_text(Some(7)).contains("无法连接 GitHub"));
-        assert!(curl_error_text(Some(28)).contains("超时"));
-        assert!(curl_error_text(Some(35)).contains("HTTPS"));
-        assert!(curl_error_text(Some(99)).contains("退出码 99"));
-        assert!(curl_error_text(None).contains("异常退出"));
+        assert!(curl_error_text(UpdateSource::GitHub, Some(6)).contains("DNS"));
+        assert!(curl_error_text(UpdateSource::GitHub, Some(7)).contains("无法连接 GitHub"));
+        assert!(curl_error_text(UpdateSource::Gitee, Some(6)).contains("Gitee"));
+        assert!(curl_error_text(UpdateSource::Gitee, Some(7)).contains("无法连接 Gitee"));
+        assert!(curl_error_text(UpdateSource::GitHub, Some(28)).contains("超时"));
+        assert!(curl_error_text(UpdateSource::Gitee, Some(35)).contains("HTTPS"));
+        assert!(curl_error_text(UpdateSource::GitHub, Some(99)).contains("退出码 99"));
+        assert!(curl_error_text(UpdateSource::Gitee, None).contains("异常退出"));
     }
 
     #[test]
@@ -2165,6 +2691,16 @@ mod tests {
         assert!(github_http_error(502, "{}").contains("暂时不可用"));
         let plain = github_http_error(400, r#"{"message":"bad request detail"}"#);
         assert!(plain.contains("bad request detail"));
+
+        assert!(
+            gitee_http_error(403, r#"{"message":"rate limit exceeded"}"#)
+                .contains("Gitee API 请求次数已达上限")
+        );
+        assert!(gitee_http_error(404, "{}").contains("找不到 Gitee Releases"));
+        assert!(gitee_http_error(503, "{}").contains("Gitee 服务暂时不可用"));
+        let gitee_plain = gitee_http_error(400, r#"{"error":"bad gitee request"}"#);
+        assert!(gitee_plain.contains("Gitee Releases 请求失败"));
+        assert!(gitee_plain.contains("bad gitee request"));
     }
 
     #[test]
@@ -2262,7 +2798,7 @@ mod tests {
     #[test]
     fn release_asset_is_selected_from_assets_array() {
         let json = r#"[{"tag_name":"v0.1.0-preview.99","name":"Preview 2","body":"notes","prerelease":true,"draft":false,"assets":[{"name":"readme.txt","browser_download_url":"https://example.invalid/readme.txt","digest":"sha256:abc","size":3},{"name":"Palingenesis-win64-v0.1.0-preview.99.zip","browser_download_url":"https://github.com/RainTinged/Palingenesis/releases/download/v0.1.0-preview.99/Palingenesis-win64-v0.1.0-preview.99.zip","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":1234}]}]"#;
-        let outcome = select_release(json, UpdateChannel::Preview).unwrap();
+        let outcome = select_release(UpdateSource::GitHub, json, UpdateChannel::Preview).unwrap();
         let CheckOutcome::Newer(rel) = outcome else {
             panic!("expected Newer")
         };
@@ -2282,14 +2818,16 @@ mod tests {
     #[test]
     #[ignore = "需要网络下载 30MB 的正式发布资产"]
     fn live_download_published_zip_verifies_sha256() {
-        let json = fetch_releases_json().expect("GitHub API 可访问");
-        let out = select_release(&json, UpdateChannel::Preview).expect("解析 Release");
+        let json = fetch_releases_json(UpdateSource::GitHub).expect("GitHub API 可访问");
+        let out = select_release(UpdateSource::GitHub, &json, UpdateChannel::Preview)
+            .expect("解析 Release");
         let rel = match out {
             CheckOutcome::UpToDate(r) | CheckOutcome::Newer(r) => r,
             _ => panic!("no Release"),
         };
         assert!(rel.asset_url.is_some() && rel.asset_digest.is_some());
-        let path = download_and_verify(&rel, |_, _, _| {}).expect("下载并校验成功");
+        let path =
+            download_and_verify(UpdateSource::GitHub, &rel, |_, _, _| {}).expect("下载并校验成功");
         let meta = std::fs::metadata(&path).expect("下载的文件存在");
         assert_eq!(Some(meta.len()), rel.asset_size);
         std::fs::remove_file(&path).ok();
@@ -2297,14 +2835,63 @@ mod tests {
     #[test]
     #[ignore = "需要网络访问 GitHub API"]
     fn live_github_releases_check_sees_current_release() {
-        let json = fetch_releases_json().expect("GitHub API 应可访问");
-        let preview = select_release(&json, UpdateChannel::Preview).expect("解析 Release 列表");
+        let json = fetch_releases_json(UpdateSource::GitHub).expect("GitHub API 应可访问");
+        let preview = select_release(UpdateSource::GitHub, &json, UpdateChannel::Preview)
+            .expect("解析 Release 列表");
         match preview {
-            CheckOutcome::UpToDate(rel) => assert_eq!(rel.tag, "v0.1.0-preview.1"),
+            CheckOutcome::UpToDate(rel) => assert_eq!(rel.tag, crate::APP_VERSION_TAG),
             other => panic!("preview channel 意外结果：{other:?}"),
         }
-        let stable = select_release(&json, UpdateChannel::Stable).expect("解析 Release 列表");
+        let stable = select_release(UpdateSource::GitHub, &json, UpdateChannel::Stable)
+            .expect("解析 Release 列表");
         assert!(matches!(stable, CheckOutcome::NoRelease));
+    }
+
+    #[test]
+    #[ignore = "需要网络访问 Gitee API，且 Gitee 已上传当前 Preview Release"]
+    fn live_gitee_releases_check_sees_current_release() {
+        let json = fetch_releases_json(UpdateSource::Gitee).expect("Gitee API 应可访问");
+        let preview = select_release(UpdateSource::Gitee, &json, UpdateChannel::Preview)
+            .expect("解析 Gitee Release 列表");
+        match preview {
+            CheckOutcome::UpToDate(rel) => {
+                assert_eq!(rel.tag, crate::APP_VERSION_TAG);
+                assert!(rel.asset_url.is_some());
+                assert!(rel.can_auto_download(UpdateSource::Gitee));
+                assert!(!rel.can_auto_download(UpdateSource::GitHub));
+            }
+            CheckOutcome::Newer(rel) => {
+                assert!(rel
+                    .asset_url
+                    .as_deref()
+                    .is_some_and(|u| UpdateSource::Gitee.allows_asset_url(u)));
+            }
+            other => panic!("Gitee preview channel 意外结果：{other:?}"),
+        }
+        let stable = select_release(UpdateSource::Gitee, &json, UpdateChannel::Stable)
+            .expect("解析 Gitee Release 列表");
+        assert!(matches!(stable, CheckOutcome::NoRelease));
+    }
+
+    #[test]
+    #[ignore = "需要网络从 Gitee 下载约 30MB 的更新资产并通过校验和附件验证"]
+    fn live_gitee_download_published_zip_verifies_checksum_asset() {
+        let json = fetch_releases_json(UpdateSource::Gitee).expect("Gitee API 可访问");
+        let out = select_release(UpdateSource::Gitee, &json, UpdateChannel::Preview)
+            .expect("解析 Gitee Release");
+        let rel = match out {
+            CheckOutcome::UpToDate(r) | CheckOutcome::Newer(r) => r,
+            _ => panic!("no Gitee Release"),
+        };
+        assert!(rel.can_auto_download(UpdateSource::Gitee));
+        let path = download_and_verify(UpdateSource::Gitee, &rel, |_, _, _| {})
+            .expect("从 Gitee 下载并校验成功");
+        let meta = std::fs::metadata(&path).expect("下载的文件存在");
+        assert!(meta.len() > 0);
+        if let Some(expected) = rel.asset_size {
+            assert_eq!(meta.len(), expected);
+        }
+        std::fs::remove_file(&path).ok();
     }
 
     fn helper_temp(tag: &str) -> std::path::PathBuf {

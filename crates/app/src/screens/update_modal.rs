@@ -74,26 +74,7 @@ fn truncated_notes_hint(truncated: bool, outcome: &Result<CheckOutcome, String>)
         .then(|| format!("更新说明较长，仅显示前 6 行；完整内容见「{FULL_NOTES_LABEL}」。"))
 }
 
-type NoticeView = (String, String, &'static str, NoticeIcon, u32, u32, u32);
-
-/// 「待接入」更新通道（Gitee）的统一弹窗文案：不出现 GitHub 兜底链接或下载/安装入口。
-fn pending_channel_view(t: &Theme, err: Option<&str>) -> NoticeView {
-    let body = match err {
-        Some(e) => format!(
-            "{e}\n\nGitee 更新通道尚未接入，当前无法通过 Gitee 检查或下载更新。\n请将更新通道切换为 GitHub 后重试。"
-        ),
-        None => "Gitee 更新通道尚未接入，当前不会连接 Gitee 或 GitHub 检查更新。\n请将更新通道切换为 GitHub 后重试。".to_string(),
-    };
-    (
-        "Gitee 更新通道待接入".to_string(),
-        body,
-        "知道了",
-        NoticeIcon::Warn,
-        t.warn_soft,
-        t.warn_line,
-        t.warn,
-    )
-}
+type NoticeView = (String, String, String, NoticeIcon, u32, u32, u32);
 
 pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
     let Some(notice) = app.update_dialog.clone() else {
@@ -114,19 +95,8 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
     let inner_w = card_w - pad_x * 2;
     let border = px(1).max(1);
 
-    // 待接入更新通道：不管通知里混入了什么结果，都只显示一致的「待接入」提示。
-    let pending_channel = !notice.source.is_available()
-        || matches!(&notice.outcome, Ok(CheckOutcome::ChannelPending));
     let mut rich_body: Option<(String, String)> = None;
     let (heading, body, accept, icon, ib_bg, ib_border, ib_fg): NoticeView = match &notice.outcome {
-        Ok(CheckOutcome::ChannelPending) => pending_channel_view(t, None),
-        _ if pending_channel => pending_channel_view(
-            t,
-            match &notice.outcome {
-                Err(e) => Some(e.as_str()),
-                _ => None,
-            },
-        ),
         Ok(CheckOutcome::Newer(rel)) => {
             let mut parts: Vec<String> = Vec::new();
             let name = rel.name.trim();
@@ -139,14 +109,14 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
                 parts.push(notes.to_string());
             }
             let body = if parts.is_empty() {
-                "GitHub 上有比当前版本更新的 Release。".to_string()
+                format!("{} 上有比当前版本更新的 Release。", notice.source.label())
             } else {
                 parts.join("\n\n")
             };
             (
                 format!("发现新版本 {}", rel.tag),
                 body,
-                "打开 GitHub Release",
+                format!("打开 {} Release", notice.source.label()),
                 NoticeIcon::Info,
                 t.accent_soft,
                 t.accent_line,
@@ -161,7 +131,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
             (
                 "已是最新版本".to_string(),
                 body,
-                "打开 Releases 页面",
+                "打开 Releases 页面".to_string(),
                 NoticeIcon::Check,
                 t.ok_soft,
                 t.ok_line,
@@ -178,7 +148,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
             (
                 "当前通道暂无已发布版本".to_string(),
                 body,
-                "打开 Releases 页面",
+                "打开 Releases 页面".to_string(),
                 NoticeIcon::Warn,
                 t.warn_soft,
                 t.warn_line,
@@ -208,7 +178,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
             (
                 format!("正在下载更新 {}", release.tag),
                 body,
-                "正在下载…",
+                "正在下载…".to_string(),
                 NoticeIcon::Info,
                 t.accent_soft,
                 t.accent_line,
@@ -223,7 +193,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
             (
                 "更新包已下载并校验通过".to_string(),
                 format!("版本：{}\n文件：{file}\nSHA-256 校验通过。\n点击「立即更新」后将关闭程序并替换当前安装目录。", release.tag),
-                "立即更新",
+                "立即更新".to_string(),
                 NoticeIcon::Check,
                 t.ok_soft,
                 t.ok_line,
@@ -241,8 +211,11 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
                     "检查更新失败".to_string()
                 }
             },
-            format!("{err}\n\n请稍后重试，或打开 GitHub Releases 页面手动查看。"),
-            "打开 Releases 页面",
+            format!(
+                "{err}\n\n请稍后重试，或打开 {} Releases 页面手动查看。",
+                notice.source.label()
+            ),
+            "打开 Releases 页面".to_string(),
             NoticeIcon::Cross,
             t.danger_soft,
             t.danger_line,
@@ -250,35 +223,23 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
         ),
     };
 
-    let busy = !pending_channel && matches!(&notice.outcome, Ok(CheckOutcome::Downloading { .. }));
-    let accept = if pending_channel {
-        accept
-    } else {
-        match &notice.outcome {
-            Ok(CheckOutcome::Newer(rel))
-                if rel.asset_url.is_some() && rel.asset_digest.is_some() =>
-            {
-                "下载并校验更新"
-            }
-            Ok(CheckOutcome::Downloading { .. }) => "正在下载…",
-            Ok(CheckOutcome::DownloadReady { .. }) => "立即更新",
-            _ => accept,
+    let busy = matches!(&notice.outcome, Ok(CheckOutcome::Downloading { .. }));
+    let accept = match &notice.outcome {
+        Ok(CheckOutcome::Newer(rel)) if rel.can_auto_download(notice.source) => {
+            "下载并校验更新".to_string()
         }
+        Ok(CheckOutcome::Downloading { .. }) => "正在下载…".to_string(),
+        Ok(CheckOutcome::DownloadReady { .. }) => "立即更新".to_string(),
+        _ => accept,
     };
-    let primary_action = if pending_channel {
-        Action::UpdateDialogClose
-    } else {
-        match &notice.outcome {
-            Ok(CheckOutcome::Newer(rel))
-                if rel.asset_url.is_some() && rel.asset_digest.is_some() =>
-            {
-                Action::UpdateDialogDownload
-            }
-            Ok(CheckOutcome::DownloadReady { .. }) => Action::UpdateDialogInstall,
-            _ => Action::UpdateDialogOpen,
+    let primary_action = match &notice.outcome {
+        Ok(CheckOutcome::Newer(rel)) if rel.can_auto_download(notice.source) => {
+            Action::UpdateDialogDownload
         }
+        Ok(CheckOutcome::DownloadReady { .. }) => Action::UpdateDialogInstall,
+        _ => Action::UpdateDialogOpen,
     };
-    let show_arrow = !busy && !pending_channel;
+    let show_arrow = !busy;
 
     // ── InfoBar 文案与尺寸 ──
     let ib_pad_x = px(16);
@@ -440,7 +401,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
         ("关闭", Action::UpdateDialogClose)
     };
     let close_w = c.measure(close_label, btn_size, W_STRONG).cx + ghost_pad * 2;
-    let open_label_w = c.measure(accept, btn_size, W_STRONG).cx;
+    let open_label_w = c.measure(&accept, btn_size, W_STRONG).cx;
     let open_w = open_label_w + if show_arrow { icon_gap + arrow_sz } else { 0 } + primary_pad * 2;
     let open = rc(card.right - pad_x - open_w, btn_y, open_w, btn_h);
     let close = rc(open.left - btn_gap - close_w, btn_y, close_w, btn_h);
@@ -464,22 +425,20 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
         app.push(ElemKind::Act(Action::UpdateDialogOpen), notes, true, false);
     }
 
-    if !pending_channel {
-        let id = app.elems.len();
-        widgets::button(
-            c,
-            t,
-            &close,
-            close_label,
-            BtnVariant::Ghost,
-            BtnState {
-                hovered: app.hover == Some(id),
-                pressed: app.pressed == Some(id),
-                enabled: true,
-            },
-        );
-        app.push(ElemKind::Act(close_action), close, true, false);
-    }
+    let id = app.elems.len();
+    widgets::button(
+        c,
+        t,
+        &close,
+        close_label,
+        BtnVariant::Ghost,
+        BtnState {
+            hovered: app.hover == Some(id),
+            pressed: app.pressed == Some(id),
+            enabled: true,
+        },
+    );
+    app.push(ElemKind::Act(close_action), close, true, false);
 
     let id2 = app.elems.len();
     let hovered = app.hover == Some(id2);
@@ -494,14 +453,14 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
         t.accent
     };
     c.round_rect(&open, fill, fill, t.radius_md);
-    let label_sz = c.measure(accept, btn_size, W_STRONG);
+    let label_sz = c.measure(&accept, btn_size, W_STRONG);
     let content_w = label_sz.cx + if show_arrow { icon_gap + arrow_sz } else { 0 };
     let content_x = open.left + ((open_w - content_w) / 2).max(0);
     let label_y = open.top + (btn_h - label_sz.cy) / 2;
     c.text(
         content_x,
         label_y,
-        accept,
+        &accept,
         if busy { t.ink3 } else { t.accent_ink },
         btn_size,
         W_STRONG,
