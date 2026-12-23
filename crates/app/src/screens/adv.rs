@@ -517,214 +517,6 @@ unsafe fn adv_hook_card(
     y + h + px(10)
 }
 
-fn adv_changed_items(
-    app: &AppState,
-    snap: Option<&palingenesis_core::drivers::DriverSnapshot>,
-) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut add = |k: &str, v: String| out.push((k.to_string(), v));
-    if app.adv_unattended {
-        add("无人值守", "开".into());
-        if !app.adv_a1.trim().is_empty() {
-            add("计算机名", app.adv_a1.trim().to_string());
-        }
-        add("本地账户", app.adv_effective_username().to_string());
-    }
-    if !app.adv_reg_files.is_empty() {
-        add("注册表文件", format!("{} 个", app.adv_reg_files.len()));
-    }
-    if app.adv_c15 {
-        add("桌面「此电脑」图标", "开".into());
-    }
-    if app.adv_e5 {
-        add("关闭 UAC", "开".into());
-    }
-    if app.adv_e9 {
-        add("关闭 BitLocker 自动加密", "开".into());
-    }
-    if app.adv_e10 && app.is_win11_target() && !app.adv_unattended {
-        add("跳过 Win11 联网账户", "开".into());
-    }
-    if app.adv_e11 && app.is_win11_target() {
-        add("跳过 Win11 硬件检查", "开".into());
-    }
-    let fname = |p: &str| {
-        std::path::Path::new(p)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(p)
-            .to_string()
-    };
-    if !app.adv_f1.cmd.trim().is_empty() {
-        add("重启前运行命令", fname(app.adv_f1.cmd.trim()));
-    }
-    if !app.adv_f2.cmd.trim().is_empty() {
-        add("首次配置时运行命令", fname(app.adv_f2.cmd.trim()));
-    }
-    if !app.adv_f3.cmd.trim().is_empty() {
-        add("首次进桌面运行命令", fname(app.adv_f3.cmd.trim()));
-    }
-    if let Some(snap) = snap {
-        if snap.user_inf_count > 0 {
-            add(
-                "自定义驱动",
-                if !snap.user_custom_dir.is_empty() {
-                    if snap.user_default_count > 0 {
-                        format!("默认 + 自定义 {} 个", snap.user_inf_count)
-                    } else {
-                        format!("自定义 {} 个", snap.user_inf_count)
-                    }
-                } else {
-                    format!("默认目录 {} 个", snap.user_inf_count)
-                },
-            );
-        }
-        let (major, arch) = app.driver_target_info();
-        let win7_x64 = major == 6 && arch.eq_ignore_ascii_case("amd64");
-        // 未手动改过时开关跟随自动识别结果；只有与自动结果不同才算“改动”。
-        if win7_x64 && app.adv_force_nvme != snap.nvme.active {
-            add(
-                "Win7 NVMe 驱动",
-                if app.adv_force_nvme {
-                    "强制"
-                } else {
-                    "关闭"
-                }
-                .into(),
-            );
-        }
-        if win7_x64 && app.adv_force_usb3 != snap.usb3.active {
-            add(
-                "Win7 USB3 驱动",
-                if app.adv_force_usb3 {
-                    "全部注入"
-                } else {
-                    "关闭"
-                }
-                .into(),
-            );
-        }
-        if app.adv_force_storage != snap.storage.active {
-            add(
-                "存储控制器驱动",
-                if app.adv_force_storage {
-                    "两个都试"
-                } else {
-                    "关闭"
-                }
-                .into(),
-            );
-        }
-    }
-    if app.adv_g9 && app.adv_g9_ok && app.g9_available() {
-        add("清空其他硬盘", "已确认".into());
-    }
-    out
-}
-
-unsafe fn adv_summary_card(
-    app: &AppState,
-    c: &Canvas,
-    t: &Theme,
-    x: i32,
-    y: i32,
-    w: i32,
-    snap: &palingenesis_core::drivers::DriverSnapshot,
-) -> i32 {
-    let px = |v: i32| t.px(v);
-    let items = adv_changed_items(app, Some(snap));
-    let n = items.len();
-    let pad = px(12);
-    let inner_w = w - pad * 2;
-    let title_h = c.measure("本次改动", t.font_body, W_STRONG).cy;
-    let lh = c.measure("国", t.font_caption, W_BODY).cy;
-    let item_lh = px(21);
-    let body_h = if n == 0 {
-        let lines = widgets::wrap_lines(
-            c,
-            "没有改动，按推荐值部署。",
-            t.font_caption,
-            W_BODY,
-            inner_w,
-        );
-        lines.len() as i32 * lh + px(4)
-    } else {
-        n.min(3) as i32 * item_lh
-    };
-    let foot_text = if n == 0 {
-        "默认值即推荐值，可直接保存".to_string()
-    } else if n <= 3 {
-        "其余选项保持推荐值".to_string()
-    } else {
-        format!("其余 {} 项已改动 · 仅显示前 3 项", n - 3)
-    };
-    let foot_h = c.measure(&foot_text, t.font_mini, W_BODY).cy;
-    let h = pad + title_h + px(8) + body_h + px(10) + 1 + px(10) + foot_h + pad;
-    c.sprite(SpriteId::Card, &rc(x, y, w, h));
-
-    c.text(x + pad, y + pad, "本次改动", t.ink, t.font_body, W_STRONG);
-    let cnt = format!("{n} 项");
-    let cw = c.measure(&cnt, t.font_caption, W_BODY).cx;
-    c.text(
-        x + w - pad - cw,
-        y + pad + px(2),
-        &cnt,
-        t.ink3,
-        t.font_caption,
-        W_BODY,
-    );
-
-    let mut by = y + pad + title_h + px(8);
-    if n == 0 {
-        for ln in widgets::wrap_lines(
-            c,
-            "没有改动，按推荐值部署。",
-            t.font_caption,
-            W_BODY,
-            inner_w,
-        ) {
-            c.text(x + pad, by, &ln, t.ink2, t.font_caption, W_BODY);
-            by += lh;
-        }
-    } else {
-        for (label, val) in items.iter().take(3) {
-            c.round_rect(
-                &rc(x + pad, by + px(7), px(4), px(4)),
-                t.accent,
-                t.accent,
-                px(2),
-            );
-            let line = format!("{label}  {val}");
-            c.text_ellipsis(
-                &rc(
-                    x + pad + px(10),
-                    by + (item_lh - lh) / 2,
-                    inner_w - px(10),
-                    lh,
-                ),
-                &line,
-                t.ink2,
-                t.font_caption,
-                W_BODY,
-                false,
-            );
-            by += item_lh;
-        }
-    }
-    by += px(10);
-    c.fill(&rc(x + pad, by, inner_w, 1), t.line);
-    by += 1 + px(10);
-    c.text_ellipsis(
-        &rc(x + pad, by, inner_w, foot_h),
-        &foot_text,
-        t.ink3,
-        t.font_mini,
-        W_BODY,
-        false,
-    );
-    y + h + px(10)
-}
-
 unsafe fn adv_force_card(
     app: &mut AppState,
     c: &Canvas,
@@ -952,9 +744,9 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         ("随包驱动校验失败".to_string(), 3u8)
     };
     pill_x += chip(c, t, pill_x, y - px(2), &ver_text, ver_kind) + px(8);
-    let changed = adv_changed_items(app, Some(&snap)).len();
+    let changed = app.adv_changed_items(Some(&snap)).len();
     let ch_label = if changed > 0 {
-        format!("已配置 {changed} 项")
+        format!("已改 {changed} 项")
     } else {
         "全部使用推荐值".into()
     };
@@ -1012,7 +804,6 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         app.push(ElemKind::Act(Action::AdvCat(i)), r, true, true);
         sy += h + px(8);
     }
-    let ny = adv_summary_card(app, c, t, 0, sy + px(4), side_w, &snap);
 
     let mut py = y;
     match app.adv_cat {
@@ -1775,7 +1566,289 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             py += t.btn_h + px(8);
         }
     }
-    let result = y.max(ny).max(py);
+    let result = y.max(sy).max(py);
     app.driver_snapshot = Some(snap);
     result
+}
+
+/// 高级选项「保存并返回」确认弹窗：完整展示本次改动，标题与底部按钮固定，
+/// 改动项过多时只滚动中间清单区域。由顶层绘制调用，覆盖标题栏以下区域。
+pub(crate) unsafe fn adv_confirm_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
+    if !app.adv_confirm || !app.adv_open {
+        return;
+    }
+    let items = app.adv_changed_items(app.driver_snapshot.as_ref());
+    if items.is_empty() {
+        // 状态已回到无改动（例如外部重置）：关闭空弹窗，下次点保存即可直接返回。
+        app.clear_adv_confirm();
+        return;
+    }
+
+    let px = |v: i32| t.px(v);
+    c.fill_alpha(area, 0x0B0D12, 54);
+
+    let n = items.len();
+    let area_w = area.right - area.left;
+    let area_h = area.bottom - area.top;
+    let card_w = px(520).min((area_w - px(36)).max(px(320)));
+    let pad_top = px(18);
+    let pad_x = px(18);
+    let pad_bottom = px(16);
+    let inner_w = card_w - pad_x * 2;
+    let border = px(1).max(1);
+
+    // ---- 标题区（固定）----
+    let badge_sz = px(28);
+    let badge_gap = px(11);
+    let head_text_w = (inner_w - badge_sz - badge_gap).max(0);
+    let title_size = t.font_strong;
+    let title = "确认本次改动";
+    let title_h = c.measure(title, title_size, W_TITLE).cy;
+    let body = format!("保存后以下 {n} 项将应用到新系统，仍可在第 4 步最终确认中核对。");
+    let body_size = t.font_caption;
+    let body_lines = widgets::wrap_lines(c, &body, body_size, W_BODY, head_text_w);
+    let body_lh = c.measure("汉", body_size, W_BODY).cy;
+    let body_h = body_lines.len() as i32 * body_lh;
+    let head_text_h = title_h + px(3) + body_h;
+    let head_h = badge_sz.max(head_text_h);
+    let gap_list = px(14);
+
+    // ---- 底部区（固定）----
+    let note = "改动较多时可在列表内滚动查看；「返回修改」会保留当前编辑。";
+    let note_size = t.font_mini;
+    let note_lines = widgets::wrap_lines(c, note, note_size, W_BODY, inner_w);
+    let note_lh = c.measure("汉", note_size, W_BODY).cy;
+    let note_h = note_lines.len() as i32 * note_lh;
+    let gap_note = px(9);
+    let gap_foot = px(14);
+    let rule_h = px(1).max(1);
+    let gap_btn = px(12);
+    let btn_h = t.btn_h;
+    let foot_h = rule_h + gap_btn + btn_h;
+    let fixed_h = pad_top + head_h + gap_list + gap_note + note_h + gap_foot + foot_h + pad_bottom;
+
+    // ---- 清单区（可滚动）----
+    let row_h = px(34);
+    let rows_h = n as i32 * row_h;
+    let list_max_h = (area_h - px(36) - fixed_h).max(row_h + border * 2);
+    let list_h = (rows_h + border * 2).min(list_max_h);
+    let view_h = (list_h - border * 2).max(0);
+    let max_scroll = (rows_h - view_h).max(0);
+    let scroll = app.adv_confirm_scroll.clamp(0, max_scroll);
+    app.adv_confirm_scroll = scroll;
+    app.adv_confirm_max = max_scroll;
+
+    let card_h = fixed_h + list_h;
+    let cx = (area.left + area.right) / 2;
+    let cy = (area.top + area.bottom) / 2;
+    let card = rc(cx - card_w / 2, cy - card_h / 2, card_w, card_h);
+
+    // 全屏遮罩吞掉下层点击；弹窗按钮最后登记，保持最高命中优先级。
+    app.push(ElemKind::Blank, *area, true, false);
+    c.sprite(SpriteId::Bar, &card);
+
+    // 标题区
+    let badge = rc(card.left + pad_x, card.top + pad_top, badge_sz, badge_sz);
+    c.round_rect(&badge, t.accent_soft, t.accent_line, badge_sz / 2);
+    let isz = c.measure("i", t.font_strong, W_STRONG);
+    c.text(
+        badge.left + (badge_sz - isz.cx) / 2,
+        badge.top + (badge_sz - isz.cy) / 2,
+        "i",
+        t.accent,
+        t.font_strong,
+        W_STRONG,
+    );
+    let tx = badge.right + badge_gap;
+    c.text(tx, card.top + pad_top, title, t.ink, title_size, W_TITLE);
+    let mut by = card.top + pad_top + title_h + px(3);
+    for line in &body_lines {
+        c.text(tx, by, line, t.ink2, body_size, W_BODY);
+        by += body_lh;
+    }
+
+    // 清单容器
+    let list_top = card.top + pad_top + head_h + gap_list;
+    let list_rect = rc(card.left + pad_x, list_top, inner_w, list_h);
+    c.round_rect(&list_rect, t.surface, t.line, t.radius_md);
+
+    let view = rc(
+        list_rect.left + border,
+        list_rect.top + border,
+        (inner_w - border * 2).max(0),
+        view_h.max(0),
+    );
+    let row_pad_l = px(12);
+    let row_pad_r = if max_scroll > 0 { px(15) } else { px(12) };
+    let dot_sz = px(15);
+    let row_lh = c.measure("国", t.font_caption, W_BODY).cy;
+    let row_inner_right = view.right - row_pad_r;
+
+    if view.bottom > view.top && view.right > view.left {
+        let clip = c.clip(&view);
+        for (i, (label, val)) in items.iter().enumerate() {
+            let row_top = view.top - scroll + i as i32 * row_h;
+            if row_top + row_h <= view.top {
+                continue;
+            }
+            if row_top >= view.bottom {
+                break;
+            }
+            if i > 0 {
+                c.fill(
+                    &rc(view.left, row_top, view.right - view.left, px(1).max(1)),
+                    t.line,
+                );
+            }
+            let dot_x = view.left + row_pad_l;
+            let dot_y = row_top + (row_h - dot_sz) / 2;
+            let dot = rc(dot_x, dot_y, dot_sz, dot_sz);
+            c.round_rect(&dot, t.ok_soft, t.ok_line, dot_sz / 2);
+            let check_sz = px(11);
+            icons::state_icon(
+                c,
+                StateIcon::Check,
+                dot.left + (dot_sz - check_sz) / 2,
+                dot.top + (dot_sz - check_sz) / 2,
+                check_sz,
+                t.ok,
+            );
+
+            let label_x = dot.right + px(8);
+            let gap_v = px(14);
+            let avail = (row_inner_right - label_x).max(0);
+            let label_w = c.measure(label, t.font_caption, W_BODY).cx;
+            let val_w = c.measure(val, t.font_caption, W_STRONG).cx;
+            let ty = row_top + (row_h - row_lh) / 2;
+            if label_w + gap_v + val_w <= avail {
+                c.text(label_x, ty, label, t.ink2, t.font_caption, W_BODY);
+                c.text(
+                    row_inner_right - val_w,
+                    ty,
+                    val,
+                    t.ink,
+                    t.font_caption,
+                    W_STRONG,
+                );
+            } else {
+                let val_max = ((avail * 45) / 100).min(val_w).max(px(64)).min(avail);
+                let label_max = (avail - gap_v - val_max).max(0);
+                if label_max > 0 {
+                    c.text_ellipsis(
+                        &rc(label_x, ty, label_max, row_lh),
+                        label,
+                        t.ink2,
+                        t.font_caption,
+                        W_BODY,
+                        false,
+                    );
+                }
+                if val_w <= val_max {
+                    c.text(
+                        row_inner_right - val_w,
+                        ty,
+                        val,
+                        t.ink,
+                        t.font_caption,
+                        W_STRONG,
+                    );
+                } else {
+                    let vx = (row_inner_right - val_max).max(label_x);
+                    c.text_ellipsis(
+                        &rc(vx, ty, row_inner_right - vx, row_lh),
+                        val,
+                        t.ink,
+                        t.font_caption,
+                        W_STRONG,
+                        false,
+                    );
+                }
+            }
+        }
+        c.restore_clip(clip);
+    }
+
+    // 清单内滚动条：仅内容超高时显示。
+    if max_scroll > 0 && view_h > 0 {
+        let track_w = px(4);
+        let track_x = view.right - px(5) - track_w;
+        let track = rc(track_x, view.top + px(3), track_w, (view_h - px(6)).max(1));
+        c.round_rect(&track, t.line, t.line, track_w / 2);
+        let thumb_h = (view_h * view_h / rows_h.max(1))
+            .max(px(24))
+            .min(track.bottom - track.top);
+        let travel = (track.bottom - track.top - thumb_h).max(0);
+        let thumb_y = track.top + travel * scroll / max_scroll.max(1);
+        let thumb = rc(track.left, thumb_y, track_w, thumb_h.max(1));
+        c.round_rect(&thumb, t.sbar, t.sbar, track_w / 2);
+    }
+
+    // 说明文字
+    let mut ny = list_top + list_h + gap_note;
+    for line in &note_lines {
+        c.text(card.left + pad_x, ny, line, t.ink3, note_size, W_BODY);
+        ny += note_lh;
+    }
+
+    // 底部固定区
+    let btn_y = card.bottom - pad_bottom - btn_h;
+    let rule_y = btn_y - gap_btn - rule_h;
+    c.fill(&rc(card.left + pad_x, rule_y, inner_w, rule_h), t.line);
+    let hint = format!("共 {n} 项改动");
+    let hint_h = c.measure(&hint, t.font_mini, W_BODY).cy;
+    c.text(
+        card.left + pad_x,
+        btn_y + (btn_h - hint_h) / 2,
+        &hint,
+        t.ink3,
+        t.font_mini,
+        W_BODY,
+    );
+
+    let accept_label = "确认保存";
+    let back_label = "返回修改";
+    let accept_w = btn_w(c, t, accept_label, false);
+    let accept_rect = rc(card.right - pad_x - accept_w, btn_y, accept_w, btn_h);
+    let back_w = btn_w(c, t, back_label, false);
+    let back_rect = rc(accept_rect.left - px(10) - back_w, btn_y, back_w, btn_h);
+
+    let bid = app.elems.len();
+    widgets::button(
+        c,
+        t,
+        &back_rect,
+        back_label,
+        BtnVariant::Ghost,
+        BtnState {
+            hovered: app.hover == Some(bid),
+            pressed: app.pressed == Some(bid),
+            enabled: true,
+        },
+    );
+    app.push(
+        ElemKind::Act(Action::AdvConfirmBack),
+        back_rect,
+        true,
+        false,
+    );
+
+    let aid = app.elems.len();
+    widgets::button(
+        c,
+        t,
+        &accept_rect,
+        accept_label,
+        BtnVariant::Primary,
+        BtnState {
+            hovered: app.hover == Some(aid),
+            pressed: app.pressed == Some(aid),
+            enabled: true,
+        },
+    );
+    app.push(
+        ElemKind::Act(Action::AdvConfirmSave),
+        accept_rect,
+        true,
+        false,
+    );
 }

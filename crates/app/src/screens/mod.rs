@@ -40,6 +40,7 @@ mod deploy;
 use deploy::{deploy_restarting, flash_phase_text, flash_write_row_states, sum_row};
 
 mod adv;
+pub(crate) use adv::adv_confirm_modal;
 
 mod chrome;
 pub(crate) use chrome::*;

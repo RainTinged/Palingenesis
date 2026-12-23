@@ -472,6 +472,7 @@ impl AppState {
     pub(super) fn enter_page(&mut self, p: usize) {
         if p != PAGE_INSTALL {
             self.adv_open = false;
+            self.clear_adv_confirm();
         }
         if p == PAGE_DOWNLOAD {
             self.img_rescan_on_install = true;
@@ -580,6 +581,7 @@ impl AppState {
             self.step = STEP_IMAGE;
             self.scroll = 0;
             self.adv_open = false;
+            self.clear_adv_confirm();
             self.hw_hover = None;
             self.hw_pinned = None;
             self.hw_press = None;

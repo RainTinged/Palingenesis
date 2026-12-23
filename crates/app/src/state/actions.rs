@@ -149,6 +149,7 @@ impl AppState {
                 self.adv_open = true;
                 self.adv_cat = 0;
                 self.adv_text_focus = None;
+                self.clear_adv_confirm();
                 self.refresh_driver_snapshot();
                 self.adv_initial = Some(self.capture_adv());
                 self.scroll = 0;
@@ -157,11 +158,47 @@ impl AppState {
                 // 保存并返回：校验与 G9 确认都在按钮层拦截，这里再兜底一次。
                 let blocked = self.adv_g9 && self.g9_available() && !self.adv_g9_ok;
                 if !blocked && self.adv_validation_error().is_none() {
-                    self.adv_open = false;
-                    self.adv_initial = None;
+                    if self
+                        .adv_changed_items(self.driver_snapshot.as_ref())
+                        .is_empty()
+                    {
+                        self.adv_open = false;
+                        self.adv_initial = None;
+                        self.clear_adv_confirm();
+                    } else {
+                        self.adv_confirm = true;
+                        self.adv_confirm_scroll = 0;
+                        self.adv_confirm_max = 0;
+                        self.hover = None;
+                        self.pressed = None;
+                        self.focus = None;
+                        self.kbd = false;
+                    }
                 }
                 self.adv_text_focus = None;
                 self.scroll = 0;
+            }
+            Action::AdvConfirmSave => {
+                // 弹窗打开期间背景状态被锁定，这里仍复核一次，避免状态异常时误保存。
+                let blocked = self.adv_g9 && self.g9_available() && !self.adv_g9_ok;
+                if !blocked && self.adv_validation_error().is_none() {
+                    self.adv_open = false;
+                    self.adv_initial = None;
+                }
+                self.clear_adv_confirm();
+                self.adv_text_focus = None;
+                self.scroll = 0;
+                self.hover = None;
+                self.pressed = None;
+                self.focus = None;
+                self.kbd = false;
+            }
+            Action::AdvConfirmBack => {
+                self.clear_adv_confirm();
+                self.hover = None;
+                self.pressed = None;
+                self.focus = None;
+                self.kbd = false;
             }
             Action::AdvCancel => {
                 if let Some(snap) = self.adv_initial.take() {
@@ -171,6 +208,7 @@ impl AppState {
                 self.adv_open = false;
                 self.adv_text_focus = None;
                 self.scroll = 0;
+                self.clear_adv_confirm();
             }
             Action::AdvCat(i) => {
                 self.adv_cat = i.min(3);
@@ -1262,5 +1300,118 @@ mod update_confirm_tests {
         });
         s.do_action(Action::UpdateDialogInstall);
         assert!(s.update_confirm.is_none());
+    }
+}
+
+#[cfg(test)]
+mod adv_confirm_tests {
+    use super::*;
+
+    fn open_advanced() -> AppState {
+        let mut s = AppState::new(Ctx::Desktop);
+        s.page = PAGE_INSTALL;
+        s.adv_open = true;
+        s.adv_initial = Some(s.capture_adv());
+        s
+    }
+
+    #[test]
+    fn close_without_changes_saves_directly_without_modal() {
+        let mut s = open_advanced();
+        s.do_action(Action::AdvClose);
+        assert!(!s.adv_open, "没有改动时应直接关闭高级选项页");
+        assert!(!s.adv_confirm, "没有改动时不应弹出确认框");
+        assert!(s.adv_initial.is_none());
+    }
+
+    #[test]
+    fn close_with_changes_opens_confirm_and_back_keeps_editing() {
+        let mut s = open_advanced();
+        s.adv_unattended = true;
+        s.adv_a1 = "DESKTOP-8K2M1A".into();
+        s.adv_c15 = true;
+        s.adv_e5 = true;
+        s.adv_e9 = true;
+        s.do_action(Action::AdvClose);
+        assert!(s.adv_open, "有改动时先不离开编辑页");
+        assert!(s.adv_confirm, "有改动时应打开保存确认弹窗");
+        assert_eq!(s.adv_confirm_scroll, 0);
+        assert_eq!(s.adv_confirm_max, 0);
+        assert!(s.adv_initial.is_some(), "确认前仍保留进入时的快照");
+
+        s.adv_confirm_scroll = 48;
+        s.do_action(Action::AdvConfirmBack);
+        assert!(!s.adv_confirm, "返回修改只关闭弹窗");
+        assert!(s.adv_open, "返回修改后仍停留在高级选项页");
+        assert!(s.adv_unattended && s.adv_c15 && s.adv_e5 && s.adv_e9);
+        assert_eq!(s.adv_a1, "DESKTOP-8K2M1A");
+        assert_eq!(s.adv_confirm_scroll, 0);
+        assert!(s.adv_initial.is_some());
+    }
+
+    #[test]
+    fn confirm_save_applies_changes_and_leaves_advanced_page() {
+        let mut s = open_advanced();
+        s.adv_unattended = true;
+        s.adv_c15 = true;
+        s.adv_e5 = true;
+        s.do_action(Action::AdvClose);
+        assert!(s.adv_confirm);
+        s.do_action(Action::AdvConfirmSave);
+        assert!(!s.adv_confirm);
+        assert!(!s.adv_open, "确认保存后关闭高级选项页");
+        assert!(s.adv_initial.is_none());
+        assert!(s.adv_unattended && s.adv_c15 && s.adv_e5, "确认后改动保留");
+    }
+
+    #[test]
+    fn changed_items_are_complete_not_limited_to_sidebar_preview() {
+        let mut s = AppState::new(Ctx::Desktop);
+        s.adv_unattended = true;
+        s.adv_a1 = "DESKTOP-8K2M1A".into();
+        s.adv_reg_files = vec![r"C:\a.reg".into(), r"C:\b.reg".into()];
+        s.adv_c15 = true;
+        s.adv_e5 = true;
+        s.adv_e9 = true;
+        let items = s.adv_changed_items(None);
+        assert_eq!(items.len(), 7, "全部改动项都应返回，不截断为 3 项");
+        let labels: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(labels.contains(&"计算机名"));
+        assert!(labels.contains(&"关闭 BitLocker 自动加密"));
+        assert!(items.iter().any(|(k, v)| k == "注册表文件" && v == "2 个"));
+    }
+
+    #[test]
+    fn invalid_advanced_input_never_opens_confirm_or_closes() {
+        let mut s = open_advanced();
+        s.adv_unattended = true;
+        s.adv_a1 = "12345".into(); // 全数字非法
+        s.adv_e5 = true;
+        assert!(s.adv_validation_error().is_some());
+        s.do_action(Action::AdvClose);
+        assert!(s.adv_open);
+        assert!(!s.adv_confirm);
+    }
+
+    #[test]
+    fn cancel_and_page_leave_clear_confirm_state() {
+        let mut s = open_advanced();
+        s.adv_e5 = true;
+        s.do_action(Action::AdvClose);
+        assert!(s.adv_confirm);
+        s.do_action(Action::AdvCancel);
+        assert!(!s.adv_open);
+        assert!(!s.adv_confirm);
+        assert!(!s.adv_e5, "取消应恢复进入高级选项前的快照");
+
+        let mut s = open_advanced();
+        s.adv_e5 = true;
+        s.do_action(Action::AdvClose);
+        assert!(s.adv_confirm);
+        s.adv_confirm_scroll = 120;
+        s.enter_page(PAGE_HARDWARE);
+        assert!(!s.adv_open);
+        assert!(!s.adv_confirm);
+        assert_eq!(s.adv_confirm_scroll, 0);
     }
 }

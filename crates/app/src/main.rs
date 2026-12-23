@@ -765,6 +765,7 @@ fn main() {
             app.page = state::PAGE_INSTALL;
             app.step = 1;
             app.adv_open = true;
+            app.clear_adv_confirm();
             app.adv_cat = 0;
             if let Some(pos) = args.iter().position(|a| a == "--adv-cat") {
                 if let Some(v) = args.get(pos + 1).and_then(|s| s.parse::<usize>().ok()) {

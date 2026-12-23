@@ -707,6 +707,17 @@ pub(crate) unsafe extern "system" fn wndproc(
                     }
                     return LRESULT(0);
                 }
+                // 高级选项保存确认弹窗打开时，同样只允许点弹窗自己的按钮。
+                if app.adv_confirm {
+                    if let Some(id) = app.hit(x, y) {
+                        app.pressed = Some(id);
+                        app.focus = Some(id);
+                        app.kbd = false;
+                        SetCapture(hwnd);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
                 // 可拖拽滚动条优先
                 if let Some((k, g)) = app.sbar_at(x, y) {
                     let grab = app.sbar_begin(k, g, y);
@@ -829,6 +840,14 @@ pub(crate) unsafe extern "system" fn wndproc(
                 }
                 let delta = (wparam.0 >> 16) as i16 as i32;
                 let t = theme::LIGHT.scaled(ui_dpi(hwnd));
+                if app.adv_confirm {
+                    let step = t.px(48);
+                    let max = app.adv_confirm_max.max(0);
+                    app.adv_confirm_scroll =
+                        (app.adv_confirm_scroll - delta.signum() * step).clamp(0, max);
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 // 命中列表内滚区时优先滚列表，否则滚整页。
                 let mut pt = POINT {
                     x: lparam.0 as i16 as i32,
@@ -887,6 +906,20 @@ pub(crate) unsafe extern "system" fn wndproc(
         WM_KEYDOWN => {
             if let Some(app) = app_of(hwnd) {
                 let key = VIRTUAL_KEY(wparam.0 as u16);
+                // 高级选项保存确认弹窗是模态的：Esc 返回修改，Enter 确认保存。
+                if app.adv_confirm {
+                    match key {
+                        VK_ESCAPE => {
+                            let _ = app.do_action(Action::AdvConfirmBack);
+                        }
+                        VK_RETURN => {
+                            let _ = app.do_action(Action::AdvConfirmSave);
+                        }
+                        _ => {}
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 // 更新结果弹窗是模态的：只允许 Esc 关闭，其他按键不落到后方页面。
                 if app.update_dialog.is_some() {
                     // 二级确认框打开时：Esc 返回下载完成弹窗，Enter 触发主按钮。
@@ -993,6 +1026,9 @@ pub(crate) unsafe extern "system" fn wndproc(
         }
         WM_CHAR => {
             if let Some(app) = app_of(hwnd) {
+                if app.adv_confirm {
+                    return LRESULT(0);
+                }
                 if app.adv_open {
                     if app.adv_handle_char(wparam.0 as u16) {
                         let _ = InvalidateRect(hwnd, None, false);
@@ -1772,6 +1808,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     screens::update_notice_modal(app, &c, &t, &modal_area);
     // 更新安装二次确认：继续覆盖在结果弹窗之上，保持模态。
     screens::update_confirm_modal(app, &c, &t, &modal_area);
+    // 高级选项保存确认弹窗：完整列出本次改动，同样覆盖标题栏以下区域。
+    screens::adv_confirm_modal(app, &c, &t, &modal_area);
 
     // ---- 自绘标题栏 ----
     let tb = RECT {

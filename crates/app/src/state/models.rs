@@ -215,8 +215,12 @@ pub enum Action {
     ToggleOptAddBoot,
     /// 打开高级选项页
     OpenAdvanced,
-    /// 关闭高级选项页（保存并返回）
+    /// 关闭高级选项页（保存并返回；有改动时先弹出确认）
     AdvClose,
+    /// 高级选项确认弹窗：「确认保存」并返回
+    AdvConfirmSave,
+    /// 高级选项确认弹窗：「返回修改」关闭弹窗
+    AdvConfirmBack,
     /// 取消高级选项页改动并返回
     AdvCancel,
     /// 切换高级选项分类
@@ -861,6 +865,12 @@ pub struct AppState {
     pub adv_force_storage_touched: bool,
     /// 打开高级选项页时的快照，用于「取消」撤销本次改动
     pub(super) adv_initial: Option<AdvSnapshot>,
+    /// 高级选项「保存并返回」确认弹窗是否打开
+    pub adv_confirm: bool,
+    /// 确认弹窗改动清单滚动偏移
+    pub adv_confirm_scroll: i32,
+    /// 确认弹窗改动清单最大滚动偏移（渲染时刷新）
+    pub adv_confirm_max: i32,
 
     pub scroll: i32,
     pub content_h: i32,

@@ -85,6 +85,120 @@ impl AppState {
         None
     }
 
+    /// 关闭高级选项保存确认弹窗并重置清单滚动状态。
+    pub(crate) fn clear_adv_confirm(&mut self) {
+        self.adv_confirm = false;
+        self.adv_confirm_scroll = 0;
+        self.adv_confirm_max = 0;
+    }
+
+    /// 当前高级选项相对推荐值的改动清单（label, value）。
+    /// 编辑页摘要、标题芯片与保存确认弹窗共用同一份口径。
+    pub fn adv_changed_items(
+        &self,
+        snap: Option<&palingenesis_core::drivers::DriverSnapshot>,
+    ) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut add = |k: &str, v: String| out.push((k.to_string(), v));
+        if self.adv_unattended {
+            add("无人值守", "开".into());
+            if !self.adv_a1.trim().is_empty() {
+                add("计算机名", self.adv_a1.trim().to_string());
+            }
+            add("本地账户", self.adv_effective_username().to_string());
+        }
+        if !self.adv_reg_files.is_empty() {
+            add("注册表文件", format!("{} 个", self.adv_reg_files.len()));
+        }
+        if self.adv_c15 {
+            add("桌面「此电脑」图标", "开".into());
+        }
+        if self.adv_e5 {
+            add("关闭 UAC", "开".into());
+        }
+        if self.adv_e9 {
+            add("关闭 BitLocker 自动加密", "开".into());
+        }
+        if self.adv_e10 && self.is_win11_target() && !self.adv_unattended {
+            add("跳过 Win11 联网账户", "开".into());
+        }
+        if self.adv_e11 && self.is_win11_target() {
+            add("跳过 Win11 硬件检查", "开".into());
+        }
+        let fname = |p: &str| {
+            std::path::Path::new(p)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(p)
+                .to_string()
+        };
+        if !self.adv_f1.cmd.trim().is_empty() {
+            add("重启前运行命令", fname(self.adv_f1.cmd.trim()));
+        }
+        if !self.adv_f2.cmd.trim().is_empty() {
+            add("首次配置时运行命令", fname(self.adv_f2.cmd.trim()));
+        }
+        if !self.adv_f3.cmd.trim().is_empty() {
+            add("首次进桌面运行命令", fname(self.adv_f3.cmd.trim()));
+        }
+        if let Some(snap) = snap {
+            if snap.user_inf_count > 0 {
+                add(
+                    "自定义驱动",
+                    if !snap.user_custom_dir.is_empty() {
+                        if snap.user_default_count > 0 {
+                            format!("默认 + 自定义 {} 个", snap.user_inf_count)
+                        } else {
+                            format!("自定义 {} 个", snap.user_inf_count)
+                        }
+                    } else {
+                        format!("默认目录 {} 个", snap.user_inf_count)
+                    },
+                );
+            }
+            let (major, arch) = self.driver_target_info();
+            let win7_x64 = major == 6 && arch.eq_ignore_ascii_case("amd64");
+            // 未手动改过时开关跟随自动识别结果；只有与自动结果不同才算“改动”。
+            if win7_x64 && self.adv_force_nvme != snap.nvme.active {
+                add(
+                    "Win7 NVMe 驱动",
+                    if self.adv_force_nvme {
+                        "强制"
+                    } else {
+                        "关闭"
+                    }
+                    .into(),
+                );
+            }
+            if win7_x64 && self.adv_force_usb3 != snap.usb3.active {
+                add(
+                    "Win7 USB3 驱动",
+                    if self.adv_force_usb3 {
+                        "全部注入"
+                    } else {
+                        "关闭"
+                    }
+                    .into(),
+                );
+            }
+            if self.adv_force_storage != snap.storage.active {
+                add(
+                    "存储控制器驱动",
+                    if self.adv_force_storage {
+                        "两个都试"
+                    } else {
+                        "关闭"
+                    }
+                    .into(),
+                );
+            }
+        }
+        if self.adv_g9 && self.adv_g9_ok && self.g9_available() {
+            add("清空其他硬盘", "已确认".into());
+        }
+        out
+    }
+
     /// 当前能否使用 G9（磁盘信息已知且存在可清空的其他非保护磁盘）。
     pub fn g9_available(&self) -> bool {
         let Some(p) = self.target() else {
