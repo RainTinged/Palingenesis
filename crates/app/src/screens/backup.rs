@@ -64,6 +64,15 @@ unsafe fn bk_icon_info(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
     c.round_rect(&rc(x + i(7.0), y + i(4.0), i(2.0), i(2.0)), color, color, 1);
 }
 
+/// 语义色实底上的前景色：浅色主题用白，深色主题用深底（亮绿/亮黄/亮红上更清晰）。
+fn on_semantic(t: &Theme) -> u32 {
+    if t.is_dark {
+        palingenesis_ui::theme::rgb(0x0B, 0x0D, 0x12)
+    } else {
+        0xFFFFFF
+    }
+}
+
 /// 绿色勾圆。
 unsafe fn bk_dot_check(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
     c.round_rect(&rc(cx - d / 2, cy - d / 2, d, d), t.ok, t.ok, d / 2);
@@ -80,7 +89,7 @@ unsafe fn bk_dot_check(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
                 cy - (h * 0.42).round() as i32,
             ),
         ],
-        0xFFFFFF,
+        on_semantic(t),
         (d / 8).max(2),
     );
 }
@@ -91,7 +100,7 @@ unsafe fn bk_dot_warn(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
     c.text_center(
         &rc(cx - d / 2, cy - d / 2, d, d),
         "!",
-        0xFFFFFF,
+        on_semantic(t),
         t.font_mini,
         W_STRONG,
     );
@@ -103,7 +112,7 @@ unsafe fn bk_dot_bad(c: &Canvas, t: &Theme, cx: i32, cy: i32, d: i32) {
     c.text_center(
         &rc(cx - d / 2, cy - d / 2, d, d),
         "!",
-        0xFFFFFF,
+        on_semantic(t),
         t.font_mini,
         W_STRONG,
     );

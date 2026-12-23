@@ -181,6 +181,22 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         y += row_h + gap;
     }
 
+    // 主题模式（跟随系统时跟随 Windows 浅色/深色与强调色）
+    {
+        let dw = dd_w(c, t, DD_SET_THEME).max(pxv(t, 176));
+        let sy = set_row(c, t, y, w, row_h, pad, "主题模式");
+        set_sub(
+            c,
+            t,
+            pad,
+            sy,
+            w - pad * 2 - dw - ctrl_gap,
+            "跟随系统时随 Windows 深浅色与强调色自动切换",
+        );
+        dropdown_right(app, c, t, right, y + pv, DD_SET_THEME, pxv(t, 176));
+        y += row_h + gap;
+    }
+
     // ---- 系统安装 ----
     y += t.sp3;
     y += widgets::section(c, t, 0, y, w, "系统安装", false);
@@ -284,6 +300,58 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
         y += row_h + gap;
     }
 
+    // 恢复默认设置：同样做成设置行卡片；只重置偏好，不动下载队列和已下载文件。
+    {
+        let def_dir = format!("{}\\ISO\\", app.exe_dir.trim_end_matches('\\'));
+        let rb = app.reg_backup_dir.trim();
+        let rb_dirty = !rb.is_empty() && !rb.eq_ignore_ascii_case(&app.reg_backup_default_dir());
+        let dirty = app.dl_conn != 8
+            || app.dl_save_dir != def_dir
+            || app.scan_root != palingenesis_core::images::default_root()
+            || rb_dirty
+            || app.dd_sel[DD_SET_LANG as usize] != 0
+            || app.dd_sel[DD_SET_LOG as usize] != 0
+            || app.dd_sel[DD_SET_UPDATE as usize] != 1
+            || app.dd_sel[DD_SET_THEME as usize] != 0;
+        let title = "恢复默认设置";
+        let sub = "将偏好恢复为默认值，不会删除下载队列和已下载文件";
+        let sy = set_row(c, t, y, w, row_h, pad, title);
+        if dirty {
+            let bw = btn_w(c, t, "恢复默认设置", false);
+            set_sub(c, t, pad, sy, w - pad * 2 - bw - ctrl_gap, sub);
+            btn(
+                app,
+                c,
+                t,
+                right - bw,
+                y + pv,
+                "恢复默认设置",
+                BtnVariant::Ghost,
+                true,
+                Action::ResetSettings,
+                false,
+            );
+        } else {
+            let status = "当前均为默认值";
+            let sw = c.measure(status, t.font_mini, W_BODY).cx;
+            let sh = c.measure(status, t.font_mini, W_BODY).cy;
+            set_sub(c, t, pad, sy, w - pad * 2 - sw - ctrl_gap, sub);
+            c.text(
+                right - sw,
+                y + (row_h - sh) / 2,
+                status,
+                t.ink3,
+                t.font_mini,
+                W_BODY,
+            );
+        }
+        y += row_h + gap;
+    }
+
+    // ---- 软件更新 ----
+    y += t.sp3;
+    y += widgets::section(c, t, 0, y, w, "软件更新", false);
+
     // 更新通道（只影响检查更新时的 Release 筛选）
     {
         let dw = dd_w(c, t, DD_SET_UPDATE).max(pxv(t, 176));
@@ -334,53 +402,6 @@ pub(super) unsafe fn settings(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             t.font_mini,
             W_BODY,
         );
-        y += row_h + gap;
-    }
-
-    // 恢复默认设置：同样做成设置行卡片；只重置偏好，不动下载队列和已下载文件。
-    {
-        let def_dir = format!("{}\\ISO\\", app.exe_dir.trim_end_matches('\\'));
-        let rb = app.reg_backup_dir.trim();
-        let rb_dirty = !rb.is_empty() && !rb.eq_ignore_ascii_case(&app.reg_backup_default_dir());
-        let dirty = app.dl_conn != 8
-            || app.dl_save_dir != def_dir
-            || app.scan_root != palingenesis_core::images::default_root()
-            || rb_dirty
-            || app.dd_sel[DD_SET_LANG as usize] != 0
-            || app.dd_sel[DD_SET_LOG as usize] != 0
-            || app.dd_sel[DD_SET_UPDATE as usize] != 1;
-        let title = "恢复默认设置";
-        let sub = "将偏好恢复为默认值，不会删除下载队列和已下载文件";
-        let sy = set_row(c, t, y, w, row_h, pad, title);
-        if dirty {
-            let bw = btn_w(c, t, "恢复默认设置", false);
-            set_sub(c, t, pad, sy, w - pad * 2 - bw - ctrl_gap, sub);
-            btn(
-                app,
-                c,
-                t,
-                right - bw,
-                y + pv,
-                "恢复默认设置",
-                BtnVariant::Ghost,
-                true,
-                Action::ResetSettings,
-                false,
-            );
-        } else {
-            let status = "当前均为默认值";
-            let sw = c.measure(status, t.font_mini, W_BODY).cx;
-            let sh = c.measure(status, t.font_mini, W_BODY).cy;
-            set_sub(c, t, pad, sy, w - pad * 2 - sw - ctrl_gap, sub);
-            c.text(
-                right - sw,
-                y + (row_h - sh) / 2,
-                status,
-                t.ink3,
-                t.font_mini,
-                W_BODY,
-            );
-        }
         y += row_h;
     }
 

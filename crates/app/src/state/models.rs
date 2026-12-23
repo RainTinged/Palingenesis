@@ -75,6 +75,7 @@ pub fn dd_options(k: u8) -> Vec<String> {
         DD_SET_LOG => vec!["标准".into(), "详细（调试）".into(), "仅错误".into()],
         DD_FS => vec!["exFAT".into(), "NTFS".into()],
         DD_SET_UPDATE => vec!["正式版".into(), "测试版（Preview）".into()],
+        DD_SET_THEME => vec!["跟随系统".into(), "浅色".into(), "深色".into()],
         _ => vec![],
     }
 }
@@ -913,7 +914,12 @@ pub struct AppState {
     pub footer_h: i32,
 
     pub dd_open: Option<u8>,
-    pub dd_sel: [usize; 9],
+    pub dd_sel: [usize; 10],
+    /// 系统当前外观（Win10/11 自动模式 / 强调色；Win7 恒为浅色、无强调色）。
+    /// `AppState::new` 里先给确定性默认值，真实探测在 main 创建窗口后进行。
+    pub sys_theme: crate::platform::os_theme::SystemTheme,
+    /// 需要把深色标题栏属性同步给 DWM（切换主题 / 系统主题变化 / 启动时）。
+    pub theme_window_dirty: bool,
     pub move_menu: bool,
     pub move_pick: Option<usize>,
     pub img_move: Option<MoveProg>,

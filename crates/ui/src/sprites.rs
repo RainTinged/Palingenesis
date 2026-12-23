@@ -16,6 +16,12 @@ macro_rules! table {
     };
 }
 
+macro_rules! table_dark {
+    ($tier:literal; $($name:ident),* $(,)?) => {
+        [ $( include_bytes!(concat!(env!("OUT_DIR"), "/sprites/", stringify!($name), "_", $tier, "_dark.bin")) as &[u8] ),* ]
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpriteId {
     Card,
@@ -32,13 +38,26 @@ const T0: [&[u8]; N] = table!("0"; card, card_sel, nav_hover, bar, card_dark);
 const T1: [&[u8]; N] = table!("1"; card, card_sel, nav_hover, bar, card_dark);
 const T2: [&[u8]; N] = table!("2"; card, card_sel, nav_hover, bar, card_dark);
 const T3: [&[u8]; N] = table!("3"; card, card_sel, nav_hover, bar, card_dark);
+const D0: [&[u8]; N] = table_dark!("0"; card, card_sel, nav_hover, bar, card_dark);
+const D1: [&[u8]; N] = table_dark!("1"; card, card_sel, nav_hover, bar, card_dark);
+const D2: [&[u8]; N] = table_dark!("2"; card, card_sel, nav_hover, bar, card_dark);
+const D3: [&[u8]; N] = table_dark!("3"; card, card_sel, nav_hover, bar, card_dark);
 
-fn bytes(id: SpriteId, tier: usize) -> &'static [u8] {
-    let t = match tier {
-        0 => &T0,
-        1 => &T1,
-        2 => &T2,
-        _ => &T3,
+fn bytes(id: SpriteId, tier: usize, dark: bool) -> &'static [u8] {
+    let t = if dark {
+        match tier {
+            0 => &D0,
+            1 => &D1,
+            2 => &D2,
+            _ => &D3,
+        }
+    } else {
+        match tier {
+            0 => &T0,
+            1 => &T1,
+            2 => &T2,
+            _ => &T3,
+        }
     };
     t[id as usize]
 }
@@ -113,11 +132,12 @@ fn crop_nine(src: &Pixmap, corner: u32) -> Option<Vec<Pixmap>> {
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<(usize, SpriteId), Rc<Sliced>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<(usize, SpriteId, bool), Rc<Sliced>>> =
+        RefCell::new(HashMap::new());
 }
 
-fn load(id: SpriteId, tier: usize) -> Rc<Sliced> {
-    let data = bytes(id, tier);
+fn load(id: SpriteId, tier: usize, dark: bool) -> Rc<Sliced> {
+    let data = bytes(id, tier, dark);
     let rd = |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
     let (w, h, corner, bleed) = (rd(0), rd(4), rd(8), rd(12));
     let mut pm = Pixmap::new(w, h).unwrap();
@@ -185,12 +205,13 @@ fn draw_loaded(dst: &mut Pixmap, s: &Sliced, tier: usize, dpi: u32, rc: &RECT) {
 
 /// 九宫格贴图：rc = 控件边框盒，阴影按 bleed 外扩。`dpi` 是当前界面 DPI，
 /// 用于把烘焙档位精确缩放到与 Theme 相同的比例（非标准 DPI 不再错位）。
-pub fn draw(dst: &mut Pixmap, id: SpriteId, tier: usize, dpi: u32, rc: &RECT) {
+/// `dark` 选择浅色或深色主题的烘焙变体。
+pub fn draw(dst: &mut Pixmap, id: SpriteId, tier: usize, dpi: u32, rc: &RECT, dark: bool) {
     CACHE.with(|cache| {
         let s = {
             let mut c = cache.borrow_mut();
-            c.entry((tier, id))
-                .or_insert_with(|| load(id, tier))
+            c.entry((tier, id, dark))
+                .or_insert_with(|| load(id, tier, dark))
                 .clone()
         };
         draw_loaded(dst, &s, tier, dpi, rc);
@@ -213,7 +234,7 @@ mod tests {
                 SpriteId::Bar,
                 SpriteId::CardDark,
             ] {
-                let s = load(id, tier);
+                let s = load(id, tier, false);
                 let (cs, bleed) = slice_metrics(tier, dpi, s.corner, s.bleed);
                 // 标准档位的档位 DPI == 当前 DPI：不应有任何额外缩放/漂移。
                 assert!((cs - s.corner).abs() < 1e-4, "{id:?} tier {tier} corner");
@@ -232,7 +253,7 @@ mod tests {
         let tier = tier_for(dpi);
         assert_eq!(tier, 1);
         for id in [SpriteId::Card, SpriteId::Bar, SpriteId::CardDark] {
-            let s = load(id, tier);
+            let s = load(id, tier, false);
             let (cs, bleed) = slice_metrics(tier, dpi, s.corner, s.bleed);
             let k = dpi as f32 / TIER_DPI[tier] as f32;
             assert!((cs - s.corner * k).abs() < 1e-4);
@@ -248,7 +269,7 @@ mod tests {
         // 非标准 DPI 的几何与 Theme::px 使用同一比例：Theme 圆角 8px@110dpi = 9px，
         // 烘焙 corner - bleed ≈ 8px 的设计半径，缩放后应接近 9px。
         let t = crate::theme::LIGHT.scaled(dpi);
-        let s = load(SpriteId::Card, tier);
+        let s = load(SpriteId::Card, tier, false);
         let (cs, bleed) = slice_metrics(tier, dpi, s.corner, s.bleed);
         assert!(((cs - bleed) - t.px(8) as f32).abs() <= 1.01);
     }
@@ -313,5 +334,35 @@ mod tests {
             "右边界末个中块像素不得采到右角蓝色"
         );
         assert_eq!(px(16, 2), [0, 0, 255, 255], "右角应保持纯蓝");
+    }
+
+    #[test]
+    fn dark_variants_bake_same_geometry_with_dark_fill() {
+        for tier in 0..TIER_DPI.len() {
+            for id in [SpriteId::Card, SpriteId::CardSel, SpriteId::NavHover, SpriteId::Bar] {
+                let light = load(id, tier, false);
+                let dark = load(id, tier, true);
+                assert_eq!(
+                    light.pm.width(),
+                    dark.pm.width(),
+                    "{id:?} tier {tier} width"
+                );
+                assert_eq!(
+                    light.pm.height(),
+                    dark.pm.height(),
+                    "{id:?} tier {tier} height"
+                );
+                // 中心像素：浅色为白 / 深色显著更暗，证明选对了变体。
+                let lc = center_rgb(&light);
+                let dc = center_rgb(&dark);
+                assert!(lc.iter().all(|&c| c > 230), "{id:?} light center {lc:?}");
+                assert!(dc.iter().all(|&c| c < 60), "{id:?} dark center {dc:?}");
+            }
+        }
+    }
+
+    fn center_rgb(s: &Sliced) -> [u8; 3] {
+        let p = s.parts[4].data();
+        [p[0], p[1], p[2]]
     }
 }

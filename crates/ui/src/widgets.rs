@@ -196,7 +196,9 @@ pub unsafe fn checkbox(c: &Canvas, t: &Theme, x: i32, y: i32, checked: bool, dan
             (x + d * 45 / 100, y + d * 7 / 10),
             (x + d * 72 / 100, y + d * 3 / 10),
         ];
-        c.polyline(&pts, 0xFFFFFF, t.px(2));
+        // 复选框实底上的勾：深色主题的强调色/危险色更亮，用深色前景更清晰。
+        let fg = if t.is_dark { t.accent_ink } else { 0xFFFFFF };
+        c.polyline(&pts, fg, t.px(2));
     } else {
         c.round_rect(&rc, t.card, t.line_strong, t.radius_sm);
     }
@@ -518,7 +520,12 @@ pub unsafe fn phase_row(
     let (dbg, dborder, dfg, mark) = match state {
         PhaseState::Done => (t.ok_soft, t.ok, t.ok, String::new()),
         PhaseState::Run => (t.accent, t.accent, t.accent_ink, (idx + 1).to_string()),
-        PhaseState::Fail => (t.danger, t.danger, 0xFFFFFF, String::new()),
+        PhaseState::Fail => (
+            t.danger,
+            t.danger,
+            if t.is_dark { t.bg } else { 0xFFFFFF },
+            String::new(),
+        ),
         PhaseState::Wait => (t.bg, t.line_strong, t.ink3, (idx + 1).to_string()),
     };
     c.round_rect(&dot, dbg, dborder, d / 2);

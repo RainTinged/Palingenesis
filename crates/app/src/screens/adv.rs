@@ -25,7 +25,13 @@ unsafe fn adv_draw_switch(c: &Canvas, t: &Theme, right: i32, cy: i32, on: bool, 
         right - w + px(2)
     };
     let kr = rc(kx, cy - d / 2, d, d);
-    let knob = if enabled { 0xFFFFFF } else { 0xF3F4F6 };
+    let knob = if enabled {
+        0xFFFFFF
+    } else if t.is_dark {
+        t.ink3
+    } else {
+        0xF3F4F6
+    };
     c.round_rect(&kr, knob, knob, d / 2);
 }
 
@@ -831,18 +837,13 @@ unsafe fn adv_force_card(
     ty += px(10);
     let rec_h = rec_lines.len().max(1) as i32 * lh + px(20);
     let rr = rc(x + pad, ty, inner_w, rec_h);
-    // 与 HTML 预览一致：推荐选择始终使用琥珀色高亮，不随开关变灰。
-    c.round_rect(
-        &rr,
-        palingenesis_ui::theme::rgb(0xFF, 0xF9, 0xEF),
-        palingenesis_ui::theme::rgb(0xF0, 0xD9, 0xB5),
-        t.radius_sm,
-    );
+    // 与 HTML 预览一致：推荐选择始终使用琥珀色高亮，不随开关变灰；随主题取 warn 令牌。
+    c.round_rect(&rr, t.warn_soft, t.warn_line, t.radius_sm);
     c.text(
         rr.left + px(10),
         ty + px(10),
         "推荐选择",
-        palingenesis_ui::theme::rgb(0x8A, 0x5A, 0x0B),
+        t.warn,
         t.font_caption,
         W_STRONG,
     );
@@ -863,7 +864,7 @@ unsafe fn adv_force_card(
                 nr.left + px(10),
                 ny,
                 ln,
-                palingenesis_ui::theme::rgb(0xA5, 0x2A, 0x2A),
+                t.danger,
                 t.font_caption,
                 W_BODY,
             );

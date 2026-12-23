@@ -4,6 +4,7 @@ use super::*;
 
 mod actions;
 mod launch;
+pub(crate) mod os_theme;
 pub(crate) mod update;
 mod window;
 pub(crate) use actions::*;

@@ -9,6 +9,9 @@ struct Spec {
     radius: f32,
     fill: (u8, u8, u8),
     border: Option<(u8, u8, u8)>,
+    /// 深色主题变体的底色 / 描边（阴影默认更重一点，深底上才看得出层次）。
+    dark_fill: (u8, u8, u8),
+    dark_border: Option<(u8, u8, u8)>,
     shadow: bool,
     /// 阴影参数：外扩(px) / 模糊半径(px) / 不透明度 / 下移(px)
     bleed: f32,
@@ -25,6 +28,8 @@ fn specs() -> Vec<Spec> {
             radius: 8.0,
             fill: (0xFF, 0xFF, 0xFF),
             border: Some((0xE5, 0xE6, 0xE8)),
+            dark_fill: (0x15, 0x18, 0x23),
+            dark_border: Some((0x23, 0x27, 0x38)),
             shadow: true,
             bleed: 8.0,
             blur: 2.5,
@@ -36,6 +41,8 @@ fn specs() -> Vec<Spec> {
             radius: 8.0,
             fill: (0xFF, 0xFF, 0xFF),
             border: Some((0xB9, 0xD7, 0xF0)),
+            dark_fill: (0x15, 0x18, 0x23),
+            dark_border: Some((0x15, 0x5E, 0x6E)),
             shadow: true,
             bleed: 8.0,
             blur: 2.5,
@@ -47,6 +54,8 @@ fn specs() -> Vec<Spec> {
             radius: 7.0,
             fill: (0xFF, 0xFF, 0xFF),
             border: Some((0xE5, 0xE6, 0xE8)),
+            dark_fill: (0x15, 0x18, 0x23),
+            dark_border: Some((0x23, 0x27, 0x38)),
             shadow: true,
             bleed: 8.0,
             blur: 2.5,
@@ -59,6 +68,8 @@ fn specs() -> Vec<Spec> {
             radius: 12.0,
             fill: (0xFF, 0xFF, 0xFF),
             border: Some((0xDD, 0xE1, 0xE7)),
+            dark_fill: (0x15, 0x18, 0x23),
+            dark_border: Some((0x2E, 0x33, 0x48)),
             shadow: true,
             bleed: 26.0,
             blur: 9.0,
@@ -71,6 +82,8 @@ fn specs() -> Vec<Spec> {
             radius: 8.0,
             fill: (0x10, 0x26, 0x3C),
             border: Some((0x10, 0x26, 0x3C)),
+            dark_fill: (0x10, 0x26, 0x3C),
+            dark_border: Some((0x1B, 0x3A, 0x56)),
             shadow: true,
             bleed: 8.0,
             blur: 2.5,
@@ -134,7 +147,16 @@ fn box_blur(alpha: &mut [u8], w: usize, h: usize, r: usize) {
     }
 }
 
-fn bake(spec: &Spec, scale: f32, dir: &str, tier: usize) {
+fn bake(spec: &Spec, scale: f32, dir: &str, tier: usize, dark: bool) {
+    let fill = if dark { spec.dark_fill } else { spec.fill };
+    let border = if dark { spec.dark_border } else { spec.border };
+    // 深底上黑色阴影本来就不明显，适当加重避免卡片与背景糊成一片。
+    let shadow_alpha = if dark {
+        (spec.alpha * 2.4).min(0.45)
+    } else {
+        spec.alpha
+    };
+
     let bleed = spec.bleed * scale;
     let corner = spec.radius * scale + bleed;
     let base = (2.0 * corner + 2.0).ceil();
@@ -169,7 +191,7 @@ fn bake(spec: &Spec, scale: f32, dir: &str, tier: usize) {
         );
         let data = pm.data_mut();
         for (i, a) in alpha.iter().enumerate() {
-            let a = (*a as f32 * spec.alpha) as u8;
+            let a = (*a as f32 * shadow_alpha) as u8;
             data[i * 4 + 3] = a; // 预乘黑：RGB = 0
         }
     }
@@ -177,12 +199,12 @@ fn bake(spec: &Spec, scale: f32, dir: &str, tier: usize) {
     let path = rounded_path(bleed, bleed, inner, inner, spec.radius * scale);
     pm.fill_path(
         &path,
-        &paint(spec.fill, 255),
+        &paint(fill, 255),
         FillRule::Winding,
         Transform::identity(),
         None,
     );
-    if let Some(b) = spec.border {
+    if let Some(b) = border {
         pm.stroke_path(
             &path,
             &paint(b, 255),
@@ -202,7 +224,12 @@ fn bake(spec: &Spec, scale: f32, dir: &str, tier: usize) {
     for px in pm.data().chunks(4) {
         out.extend_from_slice(&[px[2], px[1], px[0], px[3]]); // RGBA → BGRA
     }
-    std::fs::write(format!("{dir}/{}_{}.bin", spec.name, tier), out).unwrap();
+    let name = if dark {
+        format!("{dir}/{}_{}_dark.bin", spec.name, tier)
+    } else {
+        format!("{dir}/{}_{}.bin", spec.name, tier)
+    };
+    std::fs::write(name, out).unwrap();
 }
 
 fn main() {
@@ -211,7 +238,8 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     for (tier, scale) in [1.0f32, 1.25, 1.5, 2.0].iter().enumerate() {
         for spec in specs() {
-            bake(&spec, *scale, &dir, tier);
+            bake(&spec, *scale, &dir, tier, false);
+            bake(&spec, *scale, &dir, tier, true);
         }
     }
     println!("cargo:rerun-if-changed=build.rs");

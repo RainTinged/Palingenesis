@@ -263,6 +263,13 @@ impl AppState {
                         "settings",
                         &format!("更新通道 → {}", dd_options(DD_SET_UPDATE)[i.min(1)]),
                     );
+                } else if k == DD_SET_THEME {
+                    self.theme_window_dirty = true;
+                    self.save_dl();
+                    palingenesis_core::log::info(
+                        "settings",
+                        &format!("主题模式 → {}", dd_options(DD_SET_THEME)[i.min(2)]),
+                    );
                 }
             }
             ElemKind::MoveBtn => self.move_menu = !self.move_menu,

@@ -1282,6 +1282,21 @@ fn helper_point_in(rect: RECT, x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
 }
 
+/// 更新助手是独立进程，读取主程序落盘的「主题模式」偏好（0 跟随系统 / 1 浅色 / 2 深色）。
+fn helper_theme_mode() -> u64 {
+    let path = format!("{}downloads.json", palingenesis_core::data_dir());
+    let Ok(s) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else {
+        return 0;
+    };
+    v.get("theme_mode")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0)
+        .min(2)
+}
+
 unsafe fn paint_update_helper(hwnd: HWND) {
     let Some(ui) = update_helper_ui_of(hwnd) else {
         return;
@@ -1293,8 +1308,15 @@ unsafe fn paint_update_helper(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let hdc = BeginPaint(hwnd, &mut ps);
     let (w, h) = client_size(hwnd);
-    let t = theme::LIGHT.scaled(ui.dpi);
+    let sys = os_theme::system_theme();
+    let dark = match helper_theme_mode() {
+        1 => false,
+        2 => true,
+        _ => sys.dark,
+    };
+    let t = Theme::resolve(dark, sys.accent).scaled(ui.dpi);
     let c = Canvas::begin(hdc, w, h, ui.dpi);
+    c.set_dark_theme(t.is_dark);
     c.fill(
         &RECT {
             left: 0,
@@ -1567,6 +1589,11 @@ unsafe extern "system" fn update_helper_wndproc(
             paint_update_helper(hwnd);
             LRESULT(0)
         }
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            // 每次绘制都会重新解析系统主题，这里只需请求重绘。
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
         WM_TIMER => {
             if let Some(ui) = update_helper_ui_of(hwnd) {
                 let stage = ui.progress.lock().ok().map(|g| g.stage);
@@ -1719,6 +1746,13 @@ unsafe fn run_update_helper_window(
             let pref: u32 = 2;
             let _ = f(hwnd, 33, &pref as *const u32 as *const std::ffi::c_void, 4);
         }
+        let sys = os_theme::system_theme();
+        let dark = match helper_theme_mode() {
+            1 => false,
+            2 => true,
+            _ => sys.dark,
+        };
+        os_theme::apply_window_theme(hwnd, dark);
     }
     let _ = SetTimer(hwnd, 1, 50, None);
     let _ = ShowWindow(hwnd, SW_SHOW);

@@ -719,7 +719,7 @@ unsafe fn pe_direct_step(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mut 
                 circle_x + (rd - sz.cx) / 2,
                 circle_y + (rd - sz.cy) / 2,
                 &s,
-                if is_run { 0x00FF_FFFF } else { t.ink2 },
+                if is_run { t.accent_ink } else { t.ink2 },
                 t.font_mini,
                 W_STRONG,
             );

@@ -666,7 +666,6 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     let py = ((view_h - ph) / 2 - t.content_top).max(0);
     let panel = rc(px, py, pw, ph);
     c.round_rect(&panel, t.surface, t.line, sc(11));
-    c.round_stroke(&rc(px, py + 1, pw, ph - 2), 0x00F0_F0F0, sc(11), 1);
 
     let narrow = pw < sc(640);
     let padx = if narrow { sc(22) } else { sc(34) };
@@ -1586,7 +1585,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 let (done, run) = rows[i];
                 let cy = y + i as i32 * sc(44);
                 if i > 0 {
-                    c.line(lx, cy, lx + lw, cy, 0x00F0_F1F3, 1);
+                    c.line(lx, cy, lx + lw, cy, t.line, 1);
                 }
                 // 编号圆点按两行整块的中线居中，标题/描述都从同一列开始
                 let name_h = c.measure(name, t.font_body, W_STRONG).cy;
@@ -1625,7 +1624,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                         lx + (circle - sz.cx) / 2,
                         block_cy - sz.cy / 2,
                         &s,
-                        if run { 0x00FF_FFFF } else { t.ink2 },
+                        if run { t.accent_ink } else { t.ink2 },
                         t.font_caption,
                         W_STRONG,
                     );
@@ -1747,7 +1746,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             ];
             for (i, (k, val)) in rows.iter().enumerate() {
                 if i > 0 {
-                    c.line(lx, y, lx + lw, y, 0x00F0_F1F3, 1);
+                    c.line(lx, y, lx + lw, y, t.line, 1);
                 }
                 c.text(lx, y + sc(8), k, t.ink3, t.font_mini, W_BODY);
                 c.text_ellipsis(
@@ -1858,7 +1857,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             c.text_ellipsis(
                 &rc(lx + sc(14), y + sc(30), lw - sc(28), sc(18)),
                 &err,
-                0x0055_2A2A,
+                t.danger,
                 t.font_mini,
                 W_BODY,
                 false,
@@ -1867,7 +1866,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 lx + sc(14),
                 y + sc(48),
                 &format!("停在 {}% · 设备写入失败", pct.round() as i32),
-                0x0068_70B0,
+                t.ink3,
                 t.font_mini,
                 W_BODY,
             );
@@ -1938,7 +1937,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
                 lx + sc(14),
                 y + sc(30),
                 &kept,
-                0x0055_2A2A,
+                t.danger,
                 t.font_mini,
                 W_BODY,
             );
@@ -2345,7 +2344,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             ];
             for (i, (k, val)) in rows.iter().enumerate() {
                 if i > 0 {
-                    c.line(lx, y, lx + lw, y, 0xFFF0_F1F3, 1);
+                    c.line(lx, y, lx + lw, y, t.line, 1);
                 }
                 c.text(lx, y + sc(8), k, t.ink3, t.font_mini, W_BODY);
                 c.text_ellipsis(
@@ -2402,7 +2401,7 @@ pub unsafe fn start(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
             c.text_ellipsis(
                 &rc(lx + sc(14), y + sc(30), lw - sc(28), sc(18)),
                 &err,
-                0x0055_2A2A,
+                t.danger,
                 t.font_mini,
                 W_BODY,
                 false,

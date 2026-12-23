@@ -40,14 +40,12 @@ const MEM_FG: u32 = rgb(0x51, 0x64, 0xD9);
 const STORAGE_BG: u32 = rgb(0xEA, 0xF2, 0xF7);
 const STORAGE_FG: u32 = rgb(0x3B, 0x67, 0x87);
 
-const OK_LINE: u32 = rgb(0xBF, 0xE8, 0xD8);
 const NEUTRAL_BG: u32 = rgb(0xF2, 0xF5, 0xF6);
 const RING_TRACK: u32 = rgb(0xE8, 0xEE, 0xF3);
 const RING_A: u32 = rgb(0x64, 0x79, 0xED);
 const RING_B: u32 = rgb(0x2D, 0x91, 0xD9);
 
 const TABLE_BG: u32 = rgb(0xFA, 0xFC, 0xFC);
-const TABLE_LINE: u32 = rgb(0xE8, 0xEE, 0xEE);
 const TABLE_SEP: u32 = rgb(0xED, 0xF2, 0xF2);
 const TABLE_HEAD: u32 = rgb(0x5D, 0x71, 0x82);
 const TABLE_CELL: u32 = rgb(0x43, 0x5B, 0x70);
@@ -87,6 +85,90 @@ fn rc(x: i32, y: i32, w: i32, h: i32) -> RECT {
 #[inline]
 fn z(t: &Theme, v: i32) -> i32 {
     t.px(v)
+}
+
+/// 硬件页专用的分类色/面板色：浅色主题保持原稿色值，深色主题换成同色相的深底变体。
+/// 通用的语义/中性色（正文、描边、提示条等）仍直接取自 `Theme` 令牌。
+#[inline]
+fn pick(t: &Theme, light: u32, dark: u32) -> u32 {
+    if t.is_dark {
+        dark
+    } else {
+        light
+    }
+}
+
+fn cpu_bg(t: &Theme) -> u32 {
+    pick(t, CPU_BG, rgb(0x16, 0x2A, 0x42))
+}
+fn cpu_fg(t: &Theme) -> u32 {
+    pick(t, CPU_FG, rgb(0x7C, 0xB6, 0xFF))
+}
+fn fw_bg(t: &Theme) -> u32 {
+    pick(t, FW_BG, rgb(0x12, 0x2E, 0x28))
+}
+fn fw_fg(t: &Theme) -> u32 {
+    pick(t, FW_FG, rgb(0x5C, 0xD6, 0xB4))
+}
+fn mem_bg(t: &Theme) -> u32 {
+    pick(t, MEM_BG, rgb(0x1D, 0x22, 0x40))
+}
+fn mem_fg(t: &Theme) -> u32 {
+    pick(t, MEM_FG, rgb(0x9C, 0xA8, 0xFF))
+}
+fn storage_bg(t: &Theme) -> u32 {
+    pick(t, STORAGE_BG, rgb(0x18, 0x2A, 0x36))
+}
+fn storage_fg(t: &Theme) -> u32 {
+    pick(t, STORAGE_FG, rgb(0x7C, 0xB0, 0xD0))
+}
+fn neutral_bg(t: &Theme) -> u32 {
+    pick(t, NEUTRAL_BG, rgb(0x1C, 0x21, 0x2E))
+}
+fn table_bg(t: &Theme) -> u32 {
+    pick(t, TABLE_BG, rgb(0x10, 0x13, 0x1D))
+}
+fn table_head(t: &Theme) -> u32 {
+    pick(t, TABLE_HEAD, rgb(0x8D, 0x96, 0xAB))
+}
+fn table_cell(t: &Theme) -> u32 {
+    pick(t, TABLE_CELL, rgb(0xB6, 0xBF, 0xCE))
+}
+fn fs_bg(t: &Theme) -> u32 {
+    pick(t, FS_BG, rgb(0x20, 0x26, 0x36))
+}
+fn fs_line(t: &Theme) -> u32 {
+    pick(t, FS_LINE, rgb(0x2E, 0x36, 0x4A))
+}
+fn fs_txt(t: &Theme) -> u32 {
+    pick(t, FS_TXT, rgb(0xB6, 0xC3, 0xD4))
+}
+fn system_border(t: &Theme) -> u32 {
+    pick(t, SYSTEM_BORDER, rgb(0x5A, 0x46, 0x24))
+}
+fn warm_tint(t: &Theme) -> u32 {
+    pick(t, WARM_TINT, rgb(0x3A, 0x2C, 0x16))
+}
+fn warm_icon_bg(t: &Theme) -> u32 {
+    pick(t, WARM_ICON_BG, rgb(0x33, 0x28, 0x12))
+}
+fn warm_icon_line(t: &Theme) -> u32 {
+    pick(t, WARM_ICON_LINE, rgb(0x55, 0x42, 0x20))
+}
+fn warm_icon_fg(t: &Theme) -> u32 {
+    pick(t, WARM_ICON_FG, rgb(0xE0, 0xA9, 0x3A))
+}
+fn drive_blue(t: &Theme) -> (u32, u32) {
+    (
+        pick(t, DRIVE_BLUE_A, rgb(0x5A, 0x7A, 0x99)),
+        pick(t, DRIVE_BLUE_B, rgb(0x44, 0x62, 0x80)),
+    )
+}
+fn drive_grey(t: &Theme) -> (u32, u32) {
+    (
+        pick(t, DRIVE_GREY_A, rgb(0x7A, 0x83, 0x8E)),
+        pick(t, DRIVE_GREY_B, rgb(0x60, 0x69, 0x74)),
+    )
 }
 
 #[inline]
@@ -1118,8 +1200,8 @@ unsafe fn draw_cpu(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p:
         "处理器",
         &cpu_manufacturer_short(&s.cpu),
         rgb(0x4E, 0x89, 0xF4),
-        CPU_BG,
-        CPU_FG,
+        cpu_bg(t),
+        cpu_fg(t),
         Icon::Chip,
     );
     let pad = z(t, 12);
@@ -1175,8 +1257,8 @@ unsafe fn draw_fw(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: 
         "固件与安全",
         &kick,
         rgb(0x22, 0xA1, 0x84),
-        FW_BG,
-        FW_FG,
+        fw_bg(t),
+        fw_fg(t),
         Icon::Shield,
     );
 
@@ -1196,11 +1278,11 @@ unsafe fn draw_fw(c: &Canvas, t: &Theme, s: &Snapshot, r: &RECT, anim: bool, p: 
             "安全启动 已开启",
             t.ok,
             t.ok_soft,
-            OK_LINE,
+            t.ok_line,
             Some(Icon::Check),
         ),
-        Some(false) => ("安全启动 未开启", t.warn, t.warn_soft, t.warn, None),
-        None => ("安全启动 —", t.ink3, NEUTRAL_BG, t.line, None),
+        Some(false) => ("安全启动 未开启", t.warn, t.warn_soft, t.warn_line, None),
+        None => ("安全启动 —", t.ink3, neutral_bg(t), t.line, None),
     };
     let sfs = z(t, 11);
     let sw_text = c.measure(sb_text, sfs, W_STRONG).cx;
@@ -1307,8 +1389,8 @@ unsafe fn draw_memory(
         "内存",
         &kicker,
         rgb(0x64, 0x75, 0xE8),
-        MEM_BG,
-        MEM_FG,
+        mem_bg(t),
+        mem_fg(t),
         Icon::Memory,
     );
     let pad = z(t, 12);
@@ -1357,7 +1439,8 @@ unsafe fn draw_memory(
             None
         }
     });
-    c.arc(cx, cy, ring_r, ring_w as f32, 0.0, 360.0, RING_TRACK, 255);
+    let ring_track = pick(t, RING_TRACK, rgb(0x25, 0x31, 0x42));
+    c.arc(cx, cy, ring_r, ring_w as f32, 0.0, 360.0, ring_track, 255);
     let vals = if let Some(target) = usage {
         let q = if anim { ease((p - 0.12) / 0.68) } else { 1.0 };
         let sweep = target.clamp(0.0, 100.0) * 3.6 * q;
@@ -1382,7 +1465,7 @@ unsafe fn draw_memory(
         cx - rw / 2,
         rbase,
         &vals,
-        rgb(0x28, 0x3F, 0x58),
+        pick(t, rgb(0x28, 0x3F, 0x58), t.ink),
         rfs,
         W_STRONG,
         false,
@@ -1461,8 +1544,8 @@ unsafe fn draw_storage(
         "磁盘",
         &kicker,
         rgb(0x4E, 0x87, 0xAC),
-        STORAGE_BG,
-        STORAGE_FG,
+        storage_bg(t),
+        storage_fg(t),
         Icon::Stack,
     );
     let pad = z(t, 12);
@@ -1507,14 +1590,14 @@ unsafe fn draw_storage(
         for i in 0..bars {
             let (a, b) = if left_ssd > 0 {
                 left_ssd -= 1;
-                (DRIVE_BLUE_A, DRIVE_BLUE_B)
+                drive_blue(t)
             } else if left_hdd > 0 {
                 left_hdd -= 1;
-                (DRIVE_GREY_A, DRIVE_GREY_B)
+                drive_grey(t)
             } else if i == 0 {
-                (DRIVE_BLUE_A, DRIVE_BLUE_B)
+                drive_blue(t)
             } else {
-                (DRIVE_GREY_A, DRIVE_GREY_B)
+                drive_grey(t)
             };
             c.round_rect(&rc(bx, by, bw, bh), a, a, bh / 2);
             c.round_rect(
@@ -1525,8 +1608,8 @@ unsafe fn draw_storage(
             );
             c.round_rect(
                 &rc(bx + bw - z(t, 6), by + bh / 2 - z(t, 1), z(t, 2), z(t, 2)),
-                rgb(0xDF, 0xF3, 0xF6),
-                rgb(0xDF, 0xF3, 0xF6),
+                pick(t, rgb(0xDF, 0xF3, 0xF6), t.ink3),
+                pick(t, rgb(0xDF, 0xF3, 0xF6), t.ink3),
                 1,
             );
             by += bh + bgap;
@@ -1969,26 +2052,17 @@ fn role_badge(
     let x = right_x - w;
     let y = center_y - h / 2;
     let (bg, border, fg) = if current {
-        (t.warn_soft, OK_LINE, t.warn)
+        (t.warn_soft, t.warn_line, t.warn)
     } else {
         (t.bg, t.line, t.ink2)
     };
-    c.round_rect(
-        &rc(x, y, w, h),
-        bg,
-        if current {
-            rgb(0xF0, 0xD8, 0xA7)
-        } else {
-            border
-        },
-        z(t, 6),
-    );
+    c.round_rect(&rc(x, y, w, h), bg, border, z(t, 6));
     let mut tx = x + z(t, 9);
     if current {
         c.round_rect(
             &rc(tx, y + h / 2 - z(t, 2), z(t, 6), z(t, 6)),
-            rgb(0xD6, 0x93, 0x2C),
-            rgb(0xD6, 0x93, 0x2C),
+            t.warn,
+            t.warn,
             z(t, 3),
         );
         tx += z(t, 11);
@@ -2042,9 +2116,9 @@ fn draw_lock_chip(
         return (0, false);
     }
     let (fg, bg, line, ic) = if kind == 2 {
-        (t.warn, t.warn_soft, rgb(0xF0, 0xD8, 0xA7), Icon::LockClosed)
+        (t.warn, t.warn_soft, t.warn_line, Icon::LockClosed)
     } else {
-        (t.ok, t.ok_soft, OK_LINE, Icon::LockOpen)
+        (t.ok, t.ok_soft, t.ok_line, Icon::LockOpen)
     };
     let text_w = c.measure(label, fs, W_STRONG).cx;
     let ic_w = z(t, 13);
@@ -2080,12 +2154,8 @@ unsafe fn draw_bar(
 ) {
     let h = z(t, 13);
     let gap = fit_gap(d.segs.len(), w, z(t, 2));
-    c.round_rect(
-        &rc(x, y, w, h),
-        rgb(0xED, 0xF1, 0xF3),
-        rgb(0xED, 0xF1, 0xF3),
-        h / 2,
-    );
+    let track = pick(t, rgb(0xED, 0xF1, 0xF3), t.line);
+    c.round_rect(&rc(x, y, w, h), track, track, h / 2);
     if d.segs.is_empty() {
         return;
     }
@@ -2163,9 +2233,9 @@ fn draw_disk_head(
 ) -> i32 {
     let iconbox = z(t, 34);
     let (bg, border, fg) = if d.is_current {
-        (WARM_ICON_BG, WARM_ICON_LINE, WARM_ICON_FG)
+        (warm_icon_bg(t), warm_icon_line(t), warm_icon_fg(t))
     } else {
-        (STORAGE_BG, STORAGE_BG, STORAGE_FG)
+        (storage_bg(t), storage_bg(t), storage_fg(t))
     };
     c.round_rect(&rc(x, top, iconbox, iconbox), bg, border, z(t, 9));
     icon(c, Icon::Drive, x + z(t, 8), top + z(t, 7), z(t, 18), fg);
@@ -2198,7 +2268,7 @@ fn draw_disk_head(
         &rc(tx, spec_y, model_w, model_line_h),
         spec_base,
         &d.model,
-        TABLE_CELL,
+        table_cell(t),
         sfs,
         W_BODY,
         true,
@@ -2298,7 +2368,7 @@ unsafe fn draw_table(
     let hdr_h = z(t, 30);
     let row_h = z(t, 38);
     let table_h = hdr_h + d.rows.len() as i32 * row_h;
-    c.round_rect(&rc(x, y, w, table_h), TABLE_BG, TABLE_LINE, t.radius_lg);
+    c.round_rect(&rc(x, y, w, table_h), table_bg(t), t.line, t.radius_lg);
     let inner_x = x + z(t, 12);
     let inner_w = w - z(t, 24);
     let col_gap = z(t, 16);
@@ -2306,13 +2376,13 @@ unsafe fn draw_table(
         col_layout(t, inner_x, inner_w);
     let hfs = z(t, 12);
     let hb = box_base(c, y, hdr_h, hfs, W_STRONG, false);
-    c.text_baseline(p_x, hb, "分区", TABLE_HEAD, hfs, W_STRONG, false);
+    c.text_baseline(p_x, hb, "分区", table_head(t), hfs, W_STRONG, false);
     let s = c.measure("容量", hfs, W_STRONG).cx;
     c.text_baseline(
         x_size + size_col - s,
         hb,
         "容量",
-        TABLE_HEAD,
+        table_head(t),
         hfs,
         W_STRONG,
         false,
@@ -2322,29 +2392,32 @@ unsafe fn draw_table(
         x_free + free_col - s,
         hb,
         "可用",
-        TABLE_HEAD,
+        table_head(t),
         hfs,
         W_STRONG,
         false,
     );
-    c.text_baseline(x_fs, hb, "文件系统", TABLE_HEAD, hfs, W_STRONG, false);
-    c.text_baseline(x_bl, hb, "BitLocker", TABLE_HEAD, hfs, W_STRONG, false);
+    c.text_baseline(x_fs, hb, "文件系统", table_head(t), hfs, W_STRONG, false);
+    c.text_baseline(x_bl, hb, "BitLocker", table_head(t), hfs, W_STRONG, false);
     let s = c.measure("状态", hfs, W_STRONG).cx;
     c.text_baseline(
         x_st + st_col - s,
         hb,
         "状态",
-        TABLE_HEAD,
+        table_head(t),
         hfs,
         W_STRONG,
         false,
     );
-    c.fill(&rc(x + 8, y + hdr_h - 1, w - 16, 1), TABLE_LINE);
+    c.fill(&rc(x + 8, y + hdr_h - 1, w - 16, 1), t.line);
 
     for (i, row) in d.rows.iter().enumerate() {
         let ry = y + hdr_h + i as i32 * row_h;
         if i > 0 {
-            c.fill(&rc(x + z(t, 8), ry, w - z(t, 16), 1), TABLE_SEP);
+            c.fill(
+                &rc(x + z(t, 8), ry, w - z(t, 16), 1),
+                pick(t, TABLE_SEP, rgb(0x1D, 0x22, 0x32)),
+            );
         }
         let hovered = hover == Some(row.id);
         let selected = pinned == Some(row.id);
@@ -2413,7 +2486,7 @@ unsafe fn draw_table(
                 let sep_x = tx + z(t, 6);
                 c.fill(
                     &rc(sep_x, ry + row_h / 2 - z(t, 5), 1, z(t, 11)),
-                    rgb(0xDC, 0xE5, 0xE8),
+                    pick(t, rgb(0xDC, 0xE5, 0xE8), t.line_strong),
                 );
                 c.text_baseline(sep_x + z(t, 8), nb, &row.tag, t.ink3, tag_fs, W_BODY, false);
             }
@@ -2445,7 +2518,7 @@ unsafe fn draw_table(
                 let sep_x = tx + name_room + z(t, 6);
                 c.fill(
                     &rc(sep_x, ry + row_h / 2 - z(t, 5), 1, z(t, 11)),
-                    rgb(0xDC, 0xE5, 0xE8),
+                    pick(t, rgb(0xDC, 0xE5, 0xE8), t.line_strong),
                 );
                 let tag_h = c.measure("汉", tag_fs, W_BODY).cy;
                 let tag_room = (avail_w - name_room - sep_total).max(0);
@@ -2484,7 +2557,7 @@ unsafe fn draw_table(
             x_size + size_col - sw,
             mini_b,
             &row.size,
-            table_size_color(row),
+            table_size_color(t, row),
             nfs2,
             W_STRONG,
             true,
@@ -2505,7 +2578,7 @@ unsafe fn draw_table(
         let chip_h = z(t, 23);
         let chip_y = ry + (row_h - chip_h) / 2;
         if row.fs == "—" {
-            c.text_baseline(x_fs, mini_b, "—", TABLE_HEAD, nfs2, W_BODY, false);
+            c.text_baseline(x_fs, mini_b, "—", table_head(t), nfs2, W_BODY, false);
         } else {
             fill_chip(
                 c,
@@ -2515,15 +2588,15 @@ unsafe fn draw_table(
                 chip_h,
                 &row.fs,
                 z(t, 12),
-                FS_TXT,
-                FS_BG,
-                FS_LINE,
+                fs_txt(t),
+                fs_bg(t),
+                fs_line(t),
                 true,
             );
         }
         // BitLocker chip
         if row.bl_kind == 0 {
-            c.text_baseline(x_bl, mini_b, "—", TABLE_HEAD, nfs2, W_BODY, false);
+            c.text_baseline(x_bl, mini_b, "—", table_head(t), nfs2, W_BODY, false);
         } else {
             draw_lock_chip(c, t, x_bl, chip_y, chip_h, &row.bl, row.bl_kind);
         }
@@ -2561,11 +2634,11 @@ unsafe fn draw_table(
     table_h
 }
 
-fn table_size_color(row: &PartView) -> u32 {
+fn table_size_color(t: &Theme, row: &PartView) -> u32 {
     if row.low {
-        rgb(0x99, 0x61, 0x0C)
+        t.warn
     } else {
-        rgb(0x1F, 0x35, 0x49)
+        pick(t, rgb(0x1F, 0x35, 0x49), t.ink)
     }
 }
 
@@ -2597,7 +2670,7 @@ unsafe fn draw_disk_card(
         let r = rc(0, y0, w, card_h);
         c.sprite(SpriteId::Card, &r);
         if d.is_current {
-            c.round_stroke(&r, SYSTEM_BORDER, t.radius_lg, 1);
+            c.round_stroke(&r, system_border(t), t.radius_lg, 1);
         }
         draw_disk_head(c, t, d, pad_x, y0 + pad_top, w - pad_x, head_h);
         let note = d.note.clone().unwrap_or_else(|| "—".to_string());
@@ -2605,8 +2678,8 @@ unsafe fn draw_disk_card(
         let ny = y0 + pad_top + head_h + z(t, 12);
         c.round_rect(
             &rc(nx, ny, w - pad_x * 2, note_h),
-            TABLE_BG,
-            TABLE_LINE,
+            table_bg(t),
+            t.line,
             t.radius_lg,
         );
         let base = box_base(c, ny, note_h, z(t, 12), W_BODY, false);
@@ -2644,8 +2717,8 @@ unsafe fn draw_disk_card(
             r.right - r.left - 2,
             r.bottom - r.top - 2,
         );
-        c.round_rect_alpha(&inner, WARM_TINT, t.radius_lg - 1, 34);
-        c.round_stroke(&r, SYSTEM_BORDER, t.radius_lg, 1);
+        c.round_rect_alpha(&inner, warm_tint(t), t.radius_lg - 1, 34);
+        c.round_stroke(&r, system_border(t), t.radius_lg, 1);
     }
     draw_disk_head(c, t, d, pad_x, y0 + pad_top, w - pad_x, head_h);
     draw_bar(
@@ -2686,8 +2759,8 @@ unsafe fn draw_removable(
         let iconbox = z(t, 32);
         c.round_rect(
             &rc(pad, y + (h - iconbox) / 2, iconbox, iconbox),
-            STORAGE_BG,
-            STORAGE_BG,
+            storage_bg(t),
+            storage_bg(t),
             z(t, 7),
         );
         icon(
@@ -2696,7 +2769,7 @@ unsafe fn draw_removable(
             pad + z(t, 7),
             y + (h - iconbox) / 2 + z(t, 6),
             z(t, 17),
-            STORAGE_FG,
+            storage_fg(t),
         );
         let tx = pad + iconbox + z(t, 10);
         let name = match d.parts.iter().find_map(|q| q.letter) {
@@ -2788,7 +2861,12 @@ fn draw_section_head(c: &Canvas, t: &Theme, w: i32, y: i32, disks: usize, parts:
     let ch = z(t, 24);
     let cx = hw + z(t, 10);
     let cy = y + (h - ch) / 2;
-    c.round_rect(&rc(cx, cy, cw, ch), rgb(0xF2, 0xF5, 0xF4), t.line, z(t, 6));
+    c.round_rect(
+        &rc(cx, cy, cw, ch),
+        pick(t, rgb(0xF2, 0xF5, 0xF4), t.bg),
+        t.line,
+        z(t, 6),
+    );
     let cb = box_base(c, cy, ch, cfs, W_STRONG, false);
     c.text_baseline(cx + z(t, 8), cb, &count, t.ink2, cfs, W_STRONG, false);
     // 右侧四色图例
@@ -2879,10 +2957,10 @@ unsafe fn draw_skeleton(c: &Canvas, t: &Theme, w: i32, y0: i32) -> i32 {
         z(t, 4),
     );
     for (r, col) in [
-        (cpu, CPU_BG),
-        (fw, FW_BG),
-        (mem, MEM_BG),
-        (disk, STORAGE_BG),
+        (cpu, cpu_bg(t)),
+        (fw, fw_bg(t)),
+        (mem, mem_bg(t)),
+        (disk, storage_bg(t)),
     ] {
         c.sprite(SpriteId::Card, &r);
         ph(
@@ -2918,7 +2996,7 @@ unsafe fn draw_skeleton(c: &Canvas, t: &Theme, w: i32, y0: i32) -> i32 {
             r.top + z(t, 70),
             z(t, 72),
             z(t, 10),
-            rgb(0xF0, 0xF2, 0xF3),
+            pick(t, rgb(0xF0, 0xF2, 0xF3), t.line),
             z(t, 3),
         );
     }
@@ -2954,7 +3032,7 @@ unsafe fn draw_skeleton(c: &Canvas, t: &Theme, w: i32, y0: i32) -> i32 {
             y + z(t, 58),
             w - z(t, 28),
             z(t, 11),
-            rgb(0xF0, 0xF2, 0xF3),
+            pick(t, rgb(0xF0, 0xF2, 0xF3), t.line),
             z(t, 5),
         );
         ph(

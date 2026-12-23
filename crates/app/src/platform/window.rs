@@ -510,6 +510,17 @@ pub(crate) unsafe extern "system" fn wndproc(
             paint(hwnd);
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            // 只在系统主题/强调色变化时刷新；lparam 为 ImmersiveColorSet 或空。
+            if lparam_is_immersive(lparam) {
+                refresh_system_theme(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            refresh_system_theme(hwnd);
+            LRESULT(0)
+        }
         WM_SIZE => {
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
@@ -1193,18 +1204,57 @@ pub(crate) unsafe extern "system" fn wndproc(
     }
 }
 
+/// `WM_SETTINGCHANGE` 的 lparam 是否指向 `ImmersiveColorSet`（主题/强调色变化）。
+/// lparam 为空（广播 / 旧系统）时也视为需要刷新。指针只在窗口过程消息期内有效。
+unsafe fn lparam_is_immersive(lparam: LPARAM) -> bool {
+    if lparam.0 == 0 {
+        return true;
+    }
+    let p = lparam.0 as *const u16;
+    if p.is_null() {
+        return true;
+    }
+    let target: Vec<u16> = "ImmersiveColorSet".encode_utf16().collect();
+    let mut i = 0usize;
+    while i < 64 {
+        let c = *p.add(i);
+        if c == 0 {
+            return i == target.len();
+        }
+        if target.get(i) != Some(&c) {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 重新读取系统应用模式 / 强调色并请求重绘（`WM_SETTINGCHANGE` 等触发）。
+pub(super) unsafe fn refresh_system_theme(hwnd: HWND) {
+    let next = os_theme::system_theme();
+    if let Some(app) = app_of(hwnd) {
+        app.sys_theme = next;
+        app.theme_window_dirty = true;
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
 pub(crate) unsafe fn paint(hwnd: HWND) {
     let t0 = std::time::Instant::now();
     let mut ps = PAINTSTRUCT::default();
     let hdc = BeginPaint(hwnd, &mut ps);
     let (w, h) = client_size(hwnd);
     let dpi = ui_dpi(hwnd);
-    let t = theme::LIGHT.scaled(dpi);
 
     let Some(app) = app_of(hwnd) else {
         let _ = EndPaint(hwnd, &ps);
         return;
     };
+    let t = app.resolved_theme().scaled(dpi);
+    if app.theme_window_dirty {
+        os_theme::apply_window_theme(hwnd, t.is_dark);
+        app.theme_window_dirty = false;
+    }
     app.elems.clear();
     // 硬件页的悬停命中区每帧重建（与内容滚动位置同坐标系）。
     app.hw_hits.clear();
@@ -1218,6 +1268,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     app.dl_chip = None;
 
     let c = Canvas::begin(hdc, w, h, dpi);
+    c.set_dark_theme(t.is_dark);
     c.fill(
         &RECT {
             left: 0,

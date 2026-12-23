@@ -735,6 +735,9 @@ fn main() {
         }
 
         let mut app = AppState::new(ctx);
+        // 系统主题探测放在窗口创建之后：AppState::new 保持确定性默认值（单元测试不碰注册表）。
+        app.sys_theme = platform::os_theme::system_theme();
+        app.theme_window_dirty = true;
         // QA 视觉模拟（debug 的 --pe / PAL_PETASK_DEMO）或 PAL_* 钩子：禁止真实写盘 / 重启。
         app.qa_sim = app.qa_sim || qa_sim;
         // 调试：--page N 直接打开指定功能页（0 硬件 / 1 安装 / 2 备份 / 3 下载 / 4 PE / 5 设置 / 6 关于）。

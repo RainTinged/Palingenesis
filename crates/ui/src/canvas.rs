@@ -192,6 +192,7 @@ pub struct Canvas {
     oy: Cell<i32>,
     tier: usize,
     dpi: u32,
+    dark: Cell<bool>,
     text: Rc<TextEngine>,
 }
 
@@ -216,8 +217,14 @@ impl Canvas {
             oy: Cell::new(0),
             tier: crate::sprites::tier_for(dpi),
             dpi,
+            dark: Cell::new(false),
             text: text::engine(),
         }
+    }
+
+    /// 切换九宫格精灵的浅色 / 深色变体（由主题的 `is_dark` 决定）。
+    pub fn set_dark_theme(&self, dark: bool) {
+        self.dark.set(dark);
     }
 
     #[inline]
@@ -824,7 +831,14 @@ impl Canvas {
             right: (x + w) as i32,
             bottom: (y + h) as i32,
         };
-        crate::sprites::draw(&mut self.pm.borrow_mut(), id, self.tier, self.dpi, &rc2);
+        crate::sprites::draw(
+            &mut self.pm.borrow_mut(),
+            id,
+            self.tier,
+            self.dpi,
+            &rc2,
+            self.dark.get(),
+        );
     }
 
     pub fn set_origin(&self, x: i32, y: i32) -> POINT {

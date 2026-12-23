@@ -3,12 +3,8 @@
 
 use super::*;
 use crate::platform::update::{CheckOutcome, UpdateChannel, UpdateConfirm};
-use palingenesis_ui::theme::{brighten, rgb};
+use palingenesis_ui::theme::brighten;
 
-/// InfoBar 语义色：成功横幅描边（设计稿 13）。
-const OK_LINE: u32 = rgb(0xCD, 0xE7, 0xCD);
-/// InfoBar 语义色：警告横幅描边。
-const WARN_LINE: u32 = rgb(0xF0, 0xD8, 0xA7);
 const FULL_NOTES_LABEL: &str = "查看完整更新说明";
 
 enum NoticeIcon {
@@ -144,7 +140,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
                 "打开 Releases 页面",
                 NoticeIcon::Check,
                 t.ok_soft,
-                OK_LINE,
+                t.ok_line,
                 t.ok,
             )
         }
@@ -161,7 +157,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
                 "打开 Releases 页面",
                 NoticeIcon::Warn,
                 t.warn_soft,
-                WARN_LINE,
+                t.warn_line,
                 t.warn,
             )
         }
@@ -206,7 +202,7 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
                 "立即更新",
                 NoticeIcon::Check,
                 t.ok_soft,
-                OK_LINE,
+                t.ok_line,
                 t.ok,
             )
         }
@@ -562,7 +558,7 @@ pub(crate) unsafe fn update_confirm_modal(app: &mut AppState, c: &Canvas, t: &Th
     c.sprite(SpriteId::Bar, &card);
 
     let ib = rc(card.left + pad_x, card.top + pad_top, inner_w, ib_h);
-    c.round_rect(&ib, t.warn_soft, WARN_LINE, t.radius_lg);
+    c.round_rect(&ib, t.warn_soft, t.warn_line, t.radius_lg);
     let ix = ib.left + border + ib_pad_x;
     let iy = ib.top + border + ib_pad_y + px(1);
     notice_icon(c, NoticeIcon::Warn, ix, iy, icon_sz, t.warn);

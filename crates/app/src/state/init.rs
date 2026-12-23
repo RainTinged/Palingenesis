@@ -118,7 +118,9 @@ impl AppState {
             sep_y: 0,
             footer_h: 0,
             dd_open: None,
-            dd_sel: [0; 9],
+            dd_sel: [0; 10],
+            sys_theme: crate::platform::os_theme::SystemTheme::default(),
+            theme_window_dirty: false,
             move_menu: false,
             move_pick: None,
             img_move: None,
@@ -328,6 +330,7 @@ impl AppState {
             "reg_backup_dir": self.reg_backup_dir,
             "log_level": self.dd_sel[DD_SET_LOG as usize],
             "update_channel": self.dd_sel[DD_SET_UPDATE as usize].min(1),
+            "theme_mode": self.dd_sel[DD_SET_THEME as usize].min(2),
             "bk_dir": self.bk_dir,
             "bk_last": self.bk_last.as_ref().map(|l| json!({
                 "size_gb": l.size_gb,
@@ -417,6 +420,9 @@ impl AppState {
         }
         if let Some(c) = v.get("update_channel").and_then(|x| x.as_u64()) {
             self.dd_sel[DD_SET_UPDATE as usize] = c.min(1) as usize;
+        }
+        if let Some(m) = v.get("theme_mode").and_then(|x| x.as_u64()) {
+            self.dd_sel[DD_SET_THEME as usize] = m.min(2) as usize;
         }
         if let Some(d) = v.get("bk_dir").and_then(|x| x.as_str()) {
             if !d.trim().is_empty() {
@@ -542,6 +548,20 @@ impl AppState {
         } else {
             OsVer::Win7
         }
+    }
+
+    /// 当前生效的深浅模式：手动选择优先，否则跟随系统应用模式。
+    pub fn dark_theme(&self) -> bool {
+        match self.dd_sel[DD_SET_THEME as usize] {
+            1 => false,
+            2 => true,
+            _ => self.sys_theme.dark,
+        }
+    }
+
+    /// 当前生效主题：深浅模式 + 系统强调色（Win7 无强调色，保持默认浅色）。
+    pub fn resolved_theme(&self) -> palingenesis_ui::theme::Theme {
+        palingenesis_ui::theme::Theme::resolve(self.dark_theme(), self.sys_theme.accent)
     }
 
     /// 当前选中的安装目标。
