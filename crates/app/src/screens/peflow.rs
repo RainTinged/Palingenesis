@@ -149,115 +149,132 @@ unsafe fn draw_stage_cards(
     cells: &[StageCell; 5],
 ) -> i32 {
     let sc = |v: i32| t.px(v);
-    let gap = sc(6);
+    // 与权威预览 .stage-strip 对齐：5 等分、8px 间距、50px 高，单行「圆标 + 名称 + 右侧状态」。
+    let gap = sc(8);
     let cw = (w - 4 * gap) / 5;
     let ch = sc(50);
     let rd = sc(18);
+    let lh = c.measure("汉", t.font_mini, W_STRONG).cy;
     for (i, cell) in cells.iter().enumerate() {
         let r = rc(i as i32 * (cw + gap), y, cw, ch);
-        let is_done = cell.state == "done";
-        let is_run = cell.state == "active";
-        let is_fail = cell.state == "failed";
-        let is_skip = cell.state == "skipped" || cell.state == "cancelled";
-        c.round_rect(
-            &r,
-            if is_run {
-                t.accent_soft
-            } else if is_fail {
-                t.danger_soft
-            } else {
-                t.card
-            },
-            if is_run {
-                t.accent_line
-            } else if is_fail {
-                t.danger_line
-            } else {
-                t.line
-            },
-            sc(6),
-        );
-        let circle_x = r.left + sc(10);
+        // 卡片底/描边按状态：done=极浅绿+绿边，active=蓝软底+蓝边，failed=红软底+红边，
+        // cancelled=黄软底+黄边，skipped=surface+强边，waiting=普通卡面。
+        let (fill, border) = match cell.state {
+            "done" => (
+                if t.is_dark { t.ok_soft } else { 0xF8FCF8 },
+                t.ok_line,
+            ),
+            "active" => (t.accent_soft, t.accent_line),
+            "failed" => (t.danger_soft, t.danger_line),
+            "cancelled" => (t.warn_soft, t.warn_line),
+            "skipped" => (t.surface, t.line_strong),
+            _ => (t.card, t.line),
+        };
+        c.round_rect(&r, fill, border, sc(6));
+
+        // 预览：.stage-card padding 0 6px 0 7px，gap 5px；skipped 用小间距 3px/4px/5px。
+        let pad_l = if cell.state == "skipped" { sc(5) } else { sc(7) };
+        let pad_r = if cell.state == "skipped" { sc(4) } else { sc(6) };
+        let inner_gap = if cell.state == "skipped" { sc(3) } else { sc(5) };
+        let circle_x = r.left + pad_l;
         let circle_y = r.top + (ch - rd) / 2;
-        if is_done {
-            c.round_rect(&rc(circle_x, circle_y, rd, rd), t.ok_soft, t.ok, rd / 2);
-            c.polyline(
-                &[
-                    (circle_x + sc(4), circle_y + sc(10)),
-                    (circle_x + sc(7), circle_y + sc(13)),
-                    (circle_x + sc(14), circle_y + sc(5)),
-                ],
-                t.ok,
-                sc(2),
-            );
-        } else if is_fail {
-            c.round_rect(&rc(circle_x, circle_y, rd, rd), t.danger_soft, t.danger, rd / 2);
-            let s = "×";
-            let sz = c.measure(s, t.font_mini, W_STRONG);
-            c.text(
-                circle_x + (rd - sz.cx) / 2,
-                circle_y + (rd - sz.cy) / 2,
-                s,
-                t.danger,
-                t.font_mini,
-                W_STRONG,
-            );
-        } else if is_skip {
-            c.round_rect(&rc(circle_x, circle_y, rd, rd), t.card, t.line_strong, rd / 2);
-            let s = "–";
-            let sz = c.measure(s, t.font_mini, W_STRONG);
-            c.text(
-                circle_x + (rd - sz.cx) / 2,
-                circle_y + (rd - sz.cy) / 2,
-                s,
-                t.ink3,
-                t.font_mini,
-                W_STRONG,
-            );
-        } else {
-            c.round_rect(
-                &rc(circle_x, circle_y, rd, rd),
-                if is_run { t.accent } else { t.card },
-                if is_run { t.accent } else { t.line_strong },
-                rd / 2,
-            );
-            let s = (i + 1).to_string();
-            let sz = c.measure(&s, t.font_mini, W_STRONG);
-            c.text(
-                circle_x + (rd - sz.cx) / 2,
-                circle_y + (rd - sz.cy) / 2,
-                &s,
-                if is_run { t.accent_ink } else { t.ink2 },
-                t.font_mini,
-                W_STRONG,
-            );
+        let (c_fill, c_border, c_ink) = match cell.state {
+            "done" => (t.ok_soft, t.ok, t.ok),
+            "active" => (t.accent, t.accent, t.accent_ink),
+            "failed" => (t.danger, t.danger, 0xFFFFFF),
+            "cancelled" => (t.warn_soft, t.warn, t.warn),
+            "skipped" => (t.surface, t.line_strong, t.ink3),
+            _ => (t.card, t.line_strong, t.ink2),
+        };
+        let circle = rc(circle_x, circle_y, rd, rd);
+        c.round_rect(&circle, c_fill, c_border, rd / 2);
+        match cell.state {
+            "done" => {
+                c.polyline(
+                    &[
+                        (circle_x + sc(4), circle_y + sc(10)),
+                        (circle_x + sc(7), circle_y + sc(13)),
+                        (circle_x + sc(14), circle_y + sc(5)),
+                    ],
+                    c_ink,
+                    sc(2),
+                );
+            }
+            "failed" => {
+                let s = "×";
+                let sz = c.measure(s, t.font_mini, W_STRONG);
+                c.text(
+                    circle_x + (rd - sz.cx) / 2,
+                    circle_y + (rd - sz.cy) / 2,
+                    s,
+                    c_ink,
+                    t.font_mini,
+                    W_STRONG,
+                );
+            }
+            "cancelled" | "skipped" => {
+                let s = "–";
+                let sz = c.measure(s, t.font_mini, W_STRONG);
+                c.text(
+                    circle_x + (rd - sz.cx) / 2,
+                    circle_y + (rd - sz.cy) / 2,
+                    s,
+                    c_ink,
+                    t.font_mini,
+                    W_STRONG,
+                );
+            }
+            _ => {
+                let s = (i + 1).to_string();
+                let sz = c.measure(&s, t.font_mini, W_STRONG);
+                c.text(
+                    circle_x + (rd - sz.cx) / 2,
+                    circle_y + (rd - sz.cy) / 2,
+                    &s,
+                    c_ink,
+                    t.font_mini,
+                    W_STRONG,
+                );
+            }
         }
-        let name_x = circle_x + rd + sc(6);
-        let name_w = (r.right - sc(8) - name_x).max(0);
-        let name_h = c.measure("汉", t.font_mini, W_STRONG).cy;
+
+        // 单行布局：名称占中间可变宽（省略号截断），状态固定在最右并垂直居中。
+        let name_x = circle_x + rd + inner_gap;
+        let right_edge = r.right - pad_r;
+        let state_weight = match cell.state {
+            "done" | "waiting" => W_BODY,
+            _ => W_STRONG,
+        };
+        let state_w = c.measure(&cell.right, t.font_mini, state_weight).cx;
+        let state_x = (right_edge - state_w).max(name_x);
+        let name_w = (state_x - sc(4) - name_x).max(0);
+        let (name_color, name_weight) = match cell.state {
+            "done" | "active" | "failed" | "cancelled" => (t.ink, W_STRONG),
+            "skipped" => (t.ink2, W_STRONG),
+            _ => (t.ink3, W_BODY),
+        };
+        let text_y = r.top + (ch - lh) / 2;
         c.text_ellipsis(
-            &rc(name_x, r.top + sc(5), name_w, name_h),
+            &rc(name_x, text_y, name_w, lh),
             STAGE_NAMES[i],
-            if is_run || is_done { t.ink } else { t.ink3 },
+            name_color,
             t.font_mini,
-            if is_run || is_done { W_STRONG } else { W_BODY },
-            true,
+            name_weight,
+            false,
         );
-        let rh = c.measure("汉", t.font_mini, W_BODY).cy;
+        let state_color = match cell.state {
+            "done" => t.ok,
+            "active" => t.accent,
+            "failed" => t.danger,
+            "cancelled" => t.warn,
+            _ => t.ink3,
+        };
         c.text_ellipsis(
-            &rc(name_x, r.top + ch - rh - sc(5), name_w, rh),
+            &rc(state_x, text_y, state_w.max(1), lh),
             &cell.right,
-            if is_fail {
-                t.danger
-            } else if is_done {
-                t.ok
-            } else if is_run {
-                t.accent
-            } else {
-                t.ink3
-            },
+            state_color,
             t.font_mini,
-            W_BODY,
+            state_weight,
             true,
         );
     }
