@@ -473,7 +473,7 @@ impl BlDiskUiState {
         match self {
             BlDiskUiState::Unlocked => 1,
             BlDiskUiState::Locked | BlDiskUiState::PartialLocked | BlDiskUiState::TpmOnly => 2,
-            BlDiskUiState::NotEncrypted => 0,
+            BlDiskUiState::NotEncrypted => 1,
             BlDiskUiState::Decrypting | BlDiskUiState::Encrypting => 4,
             BlDiskUiState::Unknown | BlDiskUiState::ComponentUnavailable => 3,
         }
@@ -558,7 +558,8 @@ impl BlPartUiState {
             BlPartUiState::Decrypting => 4,
             BlPartUiState::Unlocked => 1,
             BlPartUiState::Unknown => 3,
-            BlPartUiState::NotEncrypted | BlPartUiState::NoLetter => 0,
+            BlPartUiState::NotEncrypted => 1,
+            BlPartUiState::NoLetter => 0,
         }
     }
 }
@@ -1328,8 +1329,8 @@ pub fn detail_info(
         }
         BlDiskUiState::NotEncrypted => BlDetailInfo {
             pill: "未加密",
-            pill_kind: 0,
-            note_kind: 0,
+            pill_kind: 1,
+            note_kind: 1,
             note_title: "磁盘未加密，不需要解锁".to_string(),
             note_body: format!(
                 "磁盘 {} 没有启用 BitLocker，{} 都可以直接访问和使用，不需要输入凭证，也没有解锁进度。",

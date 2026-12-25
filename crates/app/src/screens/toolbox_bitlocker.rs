@@ -787,7 +787,8 @@ unsafe fn bl_cap_strip(
             | BlPartUiState::Decrypting => t.accent,
             BlPartUiState::Unlocked => t.ok,
             BlPartUiState::Unknown => t.danger,
-            BlPartUiState::NotEncrypted | BlPartUiState::NoLetter => t.line_strong,
+            BlPartUiState::NotEncrypted => t.ok,
+            BlPartUiState::NoLetter => t.line_strong,
         };
         let seg = rc(x, bar.top, w, bar.bottom - bar.top);
         c.round_rect(&seg, color, color, t.px(2));
@@ -1196,7 +1197,7 @@ unsafe fn bl_detail_card(
         BlDiskUiState::Locked | BlDiskUiState::PartialLocked | BlDiskUiState::TpmOnly => {
             (IC_LOCK, t.warn, t.warn_soft, t.warn_line)
         }
-        BlDiskUiState::NotEncrypted => (IC_DRIVE, t.ink3, t.surface, t.line),
+        BlDiskUiState::NotEncrypted => (IC_DRIVE, t.ok, t.ok_soft, t.ok_line),
         BlDiskUiState::Unknown | BlDiskUiState::ComponentUnavailable => {
             (IC_WARN, t.danger, t.danger_soft, t.danger_line)
         }
