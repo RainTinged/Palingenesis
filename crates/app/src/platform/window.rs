@@ -50,7 +50,12 @@ pub(crate) unsafe extern "system" fn wndproc(
             let w = wr.right - wr.left;
             // 工具箱模态 / 写盘锁定期间：整窗（含标题栏）回到客户区，禁止拖拽与系统菜单。
             if let Some(app) = app_of(hwnd) {
-                if app.page == state::PAGE_TOOLBOX && (app.pt_modal.is_some() || app.pt_busy) {
+                if app.page == state::PAGE_TOOLBOX
+                    && (app.pt_modal.is_some()
+                        || app.pt_busy
+                        || app.bl_modal_active()
+                        || app.bl_busy())
+                {
                     return LRESULT(HTCLIENT as isize);
                 }
             }
@@ -437,6 +442,14 @@ pub(crate) unsafe extern "system" fn wndproc(
             }
             LRESULT(0)
         }
+        WM_APP_BL_BEK => {
+            if let Some(app) = app_of(hwnd) {
+                let path = take_picked_dir(lparam);
+                let _ = app.bl_accept_bek(path);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
         WM_APP_BK_DIR => {
             // 备份文件夹选择器回传（null = 用户取消）
             if let Some(app) = app_of(hwnd) {
@@ -505,6 +518,8 @@ pub(crate) unsafe extern "system" fn wndproc(
                         && !app.pt_busy
                     {
                         let _ = app.pt_auto_refresh_now();
+                    } else if app.page == state::PAGE_TOOLBOX && app.bl.open {
+                        let _ = app.bl_auto_refresh_now();
                     }
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -533,6 +548,8 @@ pub(crate) unsafe extern "system" fn wndproc(
                     && !app.pt_busy
                 {
                     let _ = app.pt_auto_refresh_now();
+                } else if app.page == state::PAGE_TOOLBOX && app.bl.open {
+                    let _ = app.bl_auto_refresh_now();
                 }
             }
             LRESULT(0)
@@ -653,6 +670,42 @@ pub(crate) unsafe extern "system" fn wndproc(
                     app.tracking_mouse = true;
                 }
                 let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+                if app.bl_modal_active() {
+                    let mut dirty = false;
+                    if app.pt_hover.take().is_some() {
+                        dirty = true;
+                    }
+                    if app.hover.is_some() && app.hit(x, y) != app.hover {
+                        dirty = true;
+                    }
+                    let hit = app.hit(x, y).filter(|id| {
+                        !matches!(
+                            app.elems.get(*id).map(|e| e.kind),
+                            Some(ElemKind::Blank)
+                        )
+                    });
+                    if app.hover != hit {
+                        app.hover = hit;
+                        dirty = true;
+                    }
+                    if dirty {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
+                if app.bl_busy() {
+                    let mut dirty = false;
+                    if app.hover.take().is_some() {
+                        dirty = true;
+                    }
+                    if app.pt_hover.take().is_some() {
+                        dirty = true;
+                    }
+                    if dirty {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
                 if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
                     // 模态：只允许弹窗自己的控件悬停；底片 Blank 不显示 hover。
                     let mut dirty = app.pt_hover.take().is_some();
@@ -740,6 +793,22 @@ pub(crate) unsafe extern "system" fn wndproc(
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
+                if app.bl_modal_active() {
+                    let hand = app.hit(pt.x, pt.y).is_some_and(|id| {
+                        !matches!(
+                            app.elems.get(id).map(|e| e.kind),
+                            Some(ElemKind::Blank)
+                        )
+                    });
+                    if hand {
+                        SetCursor(LoadCursorW(None, IDC_HAND).unwrap());
+                        return LRESULT(1);
+                    }
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                if app.bl_busy() {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
                 if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
                     let hand = app.hit(pt.x, pt.y).is_some_and(|id| {
                         !matches!(
@@ -776,7 +845,10 @@ pub(crate) unsafe extern "system" fn wndproc(
                 let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
                 // 标题栏按钮（模态打开或写盘锁定期间标题栏被遮罩覆盖，不再响应）。
                 let titlebar_locked = app.page == state::PAGE_TOOLBOX
-                    && (app.pt_modal.is_some() || app.pt_busy);
+                    && (app.pt_modal.is_some()
+                        || app.pt_busy
+                        || app.bl_modal_active()
+                        || app.bl_busy());
                 if !titlebar_locked {
                     let t = theme::LIGHT.scaled(ui_dpi(hwnd));
                     let (w, _) = client_size(hwnd);
@@ -795,6 +867,28 @@ pub(crate) unsafe extern "system" fn wndproc(
                             return LRESULT(0);
                         }
                     }
+                }
+                // 工具箱 · BitLocker 解锁：凭证弹窗 / 进度页锁定。
+                if app.bl_modal_active() {
+                    if app.bl_busy() {
+                        return LRESULT(0);
+                    }
+                    if let Some(id) = app.hit(x, y) {
+                        if !matches!(
+                            app.elems.get(id).map(|e| e.kind),
+                            Some(ElemKind::Blank)
+                        ) {
+                            app.pressed = Some(id);
+                            app.focus = Some(id);
+                            app.kbd = false;
+                            SetCapture(hwnd);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                if app.bl_busy() {
+                    return LRESULT(0);
                 }
                 // 工具箱 · 磁盘分区：模态优先，只允许命中弹窗自身控件（底片 Blank 吞掉其余点击）。
                 if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
@@ -973,6 +1067,34 @@ pub(crate) unsafe extern "system" fn wndproc(
                 }
                 let delta = (wparam.0 >> 16) as i16 as i32;
                 let t = theme::LIGHT.scaled(ui_dpi(hwnd));
+                if app.bl_modal_active() {
+                    return LRESULT(0);
+                }
+                if app.bl_busy() {
+                    return LRESULT(0);
+                }
+                if app.page == state::PAGE_TOOLBOX && app.bl.open {
+                    let mut pt = POINT {
+                        x: lparam.0 as i16 as i32,
+                        y: (lparam.0 >> 16) as i16 as i32,
+                    };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    let (lx, ly) = (pt.x - app.origin_x, pt.y - app.origin_y);
+                    if let Some(r) = app.bl.tabs_rect {
+                        if app.bl.tabs_max > 0
+                            && lx >= r.left
+                            && lx < r.right
+                            && ly >= r.top
+                            && ly < r.bottom
+                        {
+                            let step = t.px(56);
+                            app.bl.tab_scroll = (app.bl.tab_scroll - delta.signum() * step)
+                                .clamp(0, app.bl.tabs_max);
+                            let _ = InvalidateRect(hwnd, None, false);
+                            return LRESULT(0);
+                        }
+                    }
+                }
                 if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
                     if app.pt_modal_dd.is_some() {
                         if app.pt_busy {
@@ -1192,6 +1314,68 @@ pub(crate) unsafe extern "system" fn wndproc(
                         }
                         let _ = InvalidateRect(hwnd, None, false);
                     }
+                    return LRESULT(0);
+                }
+                // 工具箱 · BitLocker 解锁：凭证弹窗 / 进度页 / 子页键盘。
+                if app.bl_modal_active() {
+                    let busy = app.bl_busy();
+                    match key {
+                        VK_TAB if !busy => {
+                            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                            app.kbd = true;
+                            if let Some(start) = app.bl.modal_elem_start {
+                                app.cycle_focus_range(start, app.elems.len(), !shift);
+                            }
+                        }
+                        VK_ESCAPE if !busy => {
+                            let _ = app.do_action(Action::BlCloseModal);
+                        }
+                        VK_RETURN if !busy => {
+                            let _ = app.do_action(Action::BlSubmitCred);
+                        }
+                        _ => {}
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+                if app.bl_busy() {
+                    return LRESULT(0);
+                }
+                if app.page == state::PAGE_TOOLBOX && app.bl.open {
+                    match key {
+                        VK_TAB => {
+                            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                            app.kbd = true;
+                            if let Some((start, end)) = app.bl.sub_elem_range {
+                                app.cycle_focus_range(start, end, !shift);
+                            } else {
+                                app.cycle_focus(!shift);
+                            }
+                        }
+                        VK_ESCAPE => {
+                            let _ = app.do_action(Action::BlBack);
+                        }
+                        VK_LEFT | VK_RIGHT => {
+                            if !app.bl.disks.is_empty() {
+                                let cur = app
+                                    .bl
+                                    .selected
+                                    .and_then(|sel| {
+                                        app.bl.disks.iter().position(|d| d.index == sel)
+                                    })
+                                    .unwrap_or(0);
+                                let next = if key == VK_RIGHT {
+                                    (cur + 1).min(app.bl.disks.len() - 1)
+                                } else {
+                                    cur.saturating_sub(1)
+                                };
+                                let idx = app.bl.disks[next].index;
+                                let _ = app.do_action(Action::BlSelectDisk(idx));
+                            }
+                        }
+                        _ => {}
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
                 // 工具箱 · 磁盘分区：模态优先（Tab 焦点锁在模态内 / Esc 关闭 / Enter 主按钮）。
@@ -1418,6 +1602,17 @@ pub(crate) unsafe extern "system" fn wndproc(
         }
         WM_CHAR => {
             if let Some(app) = app_of(hwnd) {
+                // 工具箱 · BitLocker 凭证弹窗：输入框（含退格）进入恢复密码 / BitLocker 密码。
+                if app.bl_modal_active() {
+                    if !app.bl_busy() {
+                        if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                            if app.bl_handle_char(ch) {
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 // 工具箱 · 磁盘分区模态：输入框（含退格）经 pt_handle_char 进入草稿。
                 if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
                     if !app.pt_busy {
@@ -1508,6 +1703,16 @@ pub(crate) unsafe extern "system" fn wndproc(
                     );
                     return LRESULT(0);
                 }
+                // BitLocker 解锁 / 解密正在执行：不允许关机或注销打断。
+                if app.bl_busy() {
+                    let _ = MessageBoxW(
+                        hwnd,
+                        w!("BitLocker 解锁正在执行并写入磁盘，不能关机或重启。\n\n请等待解锁完成后再试。"),
+                        w!("Palingenesis"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    return LRESULT(0);
+                }
                 // 桌面端已就绪并正在调用自己的重启时（pe_restarting）放行；
                 // 其它关机/重启请求一律要求先撤销 PE 引导或等部署停止。
                 let desktop_pending = app.pe_setup_locks_close() && !app.pe_restarting;
@@ -1555,8 +1760,18 @@ pub(crate) unsafe extern "system" fn wndproc(
                     );
                     return LRESULT(0);
                 }
-                // 磁盘分区模态打开时窗口同样锁定（由模态内取消/返回退出）。
-                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                // BitLocker 解锁进行中 / 进度页：窗口锁定，必须等解锁完成。
+                if app.bl_busy() {
+                    let _ = MessageBoxW(
+                        hwnd,
+                        w!("BitLocker 解锁正在进行，窗口已锁定，不能关闭。\n\n请等待解锁完成后再关闭窗口。"),
+                        w!("Palingenesis"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    return LRESULT(0);
+                }
+                // BitLocker 凭证弹窗 / 磁盘分区模态打开时窗口同样锁定。
+                if app.bl_modal_active() || (app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some()) {
                     return LRESULT(0);
                 }
                 if app.qa_sim {
@@ -1739,6 +1954,13 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     app.pt_modal_elem_start = None;
     app.pt_sub_elem_range = None;
     app.pt_modal_dd_rect = None;
+    // 工具箱 · BitLocker 解锁：命中区 / 屏幕矩形每帧重建。
+    app.bl.tabs_rect = None;
+    app.bl.tabs_max = 0;
+    app.bl.sub_elem_range = None;
+    app.bl.modal_rect = None;
+    app.bl.modal_elem_start = None;
+    app.bl.modal_scroll_rect = None;
 
     let c = Canvas::begin(hdc, w, h, dpi);
     c.set_dark_theme(t.is_dark);
@@ -2302,7 +2524,10 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let _ = ScreenToClient(hwnd, &mut pt);
     // 模态 / 写盘锁定期间标题栏被整窗遮罩覆盖，不绘制 hover。
     let titlebar_locked = app.page == state::PAGE_TOOLBOX
-        && (app.pt_modal.is_some() || app.pt_busy);
+        && (app.pt_modal.is_some()
+            || app.pt_busy
+            || app.bl_modal_active()
+            || app.bl_busy());
     for (i, b) in btns.iter().enumerate() {
         let hovered = !titlebar_locked
             && pt.x >= b.left
@@ -2338,14 +2563,20 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         bottom: h,
     };
     screens::pt_modal(app, &c, &t, &full_area);
+    screens::bl_modal(app, &c, &t, &full_area);
 
     // ---- 焦点环（仅键盘导航时显示，半径随控件）----
     if app.kbd {
-        let modal_locked =
-            app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some();
+        let modal_locked = app.page == state::PAGE_TOOLBOX
+            && (app.pt_modal.is_some() || app.bl.modal.is_some());
+        let modal_start = if app.pt_modal.is_some() {
+            app.pt_modal_elem_start
+        } else {
+            app.bl.modal_elem_start
+        };
         if let Some(id) = app.focus {
             let focus_in_modal = !modal_locked
-                || app.pt_modal_elem_start.is_some_and(|s| id >= s);
+                || modal_start.is_some_and(|s| id >= s);
             if focus_in_modal {
                 if let Some(e) = app.elems.get(id) {
                 // 步进器借整块控件外框画环，避免焦点环横切中间的分隔线

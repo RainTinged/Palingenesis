@@ -508,9 +508,11 @@ impl AppState {
         self.hw_auto_cancel();
         if self.page == PAGE_TOOLBOX && p != PAGE_TOOLBOX {
             self.pt_reset_leave();
+            self.bl_reset_leave();
         }
         if p == PAGE_TOOLBOX && self.page != PAGE_TOOLBOX {
             self.pt_reset_leave();
+            self.bl_reset_leave();
         }
         if p == PAGE_HARDWARE {
             // 每次回硬件页都重读，避免显示离开期间已经变化的磁盘布局。
@@ -578,8 +580,11 @@ impl AppState {
     /// 统一的页面切换入口：侧栏 / 页面内按钮（GoPage）都走这里。
     /// 返回 true = 页面确实变了。离开守卫由 UI 层先确认（[leave_guard]）。
     pub fn navigate_page(&mut self, p: usize) -> bool {
-        // busy 期间（磁盘分区真实写盘）不可切页；返回 false 让调用方/UI 保持锁定提示。
-        if self.pt_busy {
+        // busy 期间（磁盘分区真实写盘 / BitLocker 解锁）不可切页；返回 false 让调用方/UI 保持锁定提示。
+        if self.pt_busy || self.bl_busy() {
+            return false;
+        }
+        if self.page == PAGE_TOOLBOX && self.bl.modal.is_some() {
             return false;
         }
         if p >= PAGES.len() || p == self.page {
@@ -856,6 +861,7 @@ impl AppState {
             pe_write,
             restore,
             pt_op: self.pt_busy(),
+            bl_op: self.bl_busy(),
         }
     }
 
@@ -1576,6 +1582,7 @@ impl AppState {
                 }
                 changed
             }
+            22 => self.bl_tick(),
             _ => false,
         }
     }

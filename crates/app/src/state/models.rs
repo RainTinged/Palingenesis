@@ -325,6 +325,21 @@ pub enum Action {
     PtToggle(PtCheck),
     PtBannerClose,
     PtBannerLog,
+    // ---- 工具箱 · BitLocker 解锁 ----
+    BlEnter,
+    BlBack,
+    BlSelectDisk(u32),
+    BlRefresh,
+    BlDirectUnlock(u32),
+    BlRetryUnlock(u32),
+    BlDismissError,
+    BlOpenCred(u32),
+    BlCloseModal,
+    BlCredTab(u8),
+    BlTogglePwdShow,
+    BlPickBek,
+    BlSubmitCred,
+    BlRetryDetect(u32),
 }
 
 impl Action {
@@ -357,6 +372,7 @@ impl Action {
                 | Action::AdvPickReg
                 | Action::AdvPickHook(_)
                 | Action::PeGetPickLocal
+                | Action::BlPickBek
         )
     }
 }
@@ -1033,6 +1049,8 @@ pub struct AppState {
     pub pt_auto_last: Option<std::time::Instant>,
     pub pt_busy: bool,
     pub pt_ok_at: Option<std::time::Instant>,
+    /// 工具箱 · BitLocker 解锁状态（磁盘列表 / 凭证弹窗 / 解密进度）。
+    pub bl: BitLockerUi,
     /// PE 下当前查看的已安装系统下标（对应 Snapshot::installed）。
     pub hw_sys_sel: usize,
     /// PE 多系统切换弹层是否打开。
@@ -1566,6 +1584,7 @@ pub struct ActiveTasks {
     pub pe_write: bool,
     pub restore: bool,
     pub pt_op: bool,
+    pub bl_op: bool,
 }
 
 impl ActiveTasks {
@@ -1579,6 +1598,7 @@ impl ActiveTasks {
             || self.pe_write
             || self.restore
             || self.pt_op
+            || self.bl_op
     }
 
     pub fn summary(&self) -> String {
@@ -1603,6 +1623,9 @@ impl ActiveTasks {
         }
         if self.pt_op {
             v.push("磁盘分区");
+        }
+        if self.bl_op {
+            v.push("BitLocker 解锁");
         }
         v.join("、")
     }

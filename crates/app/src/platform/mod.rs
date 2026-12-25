@@ -180,6 +180,8 @@ pub(super) unsafe fn sync_timers(hwnd: HWND, app: &AppState) {
             app.pt_needs_tick() || (app.page == state::PAGE_TOOLBOX && app.pt_sub),
             120,
         ),
+        // 工具箱 · BitLocker 解锁：枚举 / 凭证校验 / 解密进度轮询。
+        (22, app.page == state::PAGE_TOOLBOX && app.bl.open, 100),
     ];
     // 只对状态真正变化的定时器调用 SetTimer / KillTimer。每次 sync 都重新
     // SetTimer 会把已运行定时器的倒计时清零——高频重绘定时器（如 80ms 的 13）
@@ -467,6 +469,35 @@ pub(super) fn pick_peget_local_async(hwnd: HWND) {
             let _ = PostMessageW(
                 HWND(owner as *mut std::ffi::c_void),
                 WM_APP_PEGET_PICK,
+                WPARAM(0),
+                LPARAM(ptr as isize),
+            );
+        }
+    });
+}
+
+/// 工具箱 · BitLocker 凭证弹窗：选择 .bek 外部密钥文件，选完经 `WM_APP_BL_BEK` 回传。
+pub(super) fn pick_bek_async(hwnd: HWND) {
+    let owner = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let list = unsafe {
+            pick_files_on_sta(
+                HWND(owner as *mut std::ffi::c_void),
+                "选择 BitLocker 外部密钥文件（.bek）",
+                "BitLocker 外部密钥 (*.bek)",
+                "*.bek",
+                false,
+            )
+        };
+        let path = list.into_iter().next();
+        let ptr = match path {
+            Some(p) => Box::into_raw(Box::new(p)),
+            None => std::ptr::null_mut(),
+        };
+        unsafe {
+            let _ = PostMessageW(
+                HWND(owner as *mut std::ffi::c_void),
+                WM_APP_BL_BEK,
                 WPARAM(0),
                 LPARAM(ptr as isize),
             );

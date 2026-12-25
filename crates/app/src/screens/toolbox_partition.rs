@@ -392,6 +392,89 @@ unsafe fn toolbox_home(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
     app.push(ElemKind::Act(Action::PtEnter), card, true, true);
     y += card_h + t.px(10);
 
+    // BitLocker 解锁卡（整块磁盘关闭保护并完整解密）。
+    let bl_card = rc(0, y, w, card_h);
+    let bl_id = app.elems.len();
+    let bl_hover = app.hover == Some(bl_id);
+    c.sprite(SpriteId::Card, &bl_card);
+    if bl_hover {
+        c.round_rect_alpha(&bl_card, t.accent_soft, t.px(8), 155);
+        c.round_stroke(&bl_card, t.accent_line, t.px(8), 1);
+    }
+    let bl_tile_rc = rc(
+        bl_card.left + t.px(14),
+        bl_card.top + (card_h - tile) / 2,
+        tile,
+        tile,
+    );
+    c.round_rect(&bl_tile_rc, t.accent_soft, t.accent_line, t.px(10));
+    {
+        // 锁图标（24 网格）
+        let bx = bl_tile_rc.left + (tile - isz) / 2;
+        let by = bl_tile_rc.top + (tile - isz) / 2;
+        let k = isz as f32 / 24.0;
+        let gx = |v: f32| bx as f32 + v * k;
+        let gy = |v: f32| by as f32 + v * k;
+        let lw = (1.8 * k).max(1.0);
+        c.round_stroke_f(gx(5.0), gy(10.5), 14.0 * k, 9.5 * k, 2.0 * k, t.accent, lw);
+        c.polyline_f(
+            &[
+                (gx(8.2), gy(10.5)),
+                (gx(8.2), gy(8.0)),
+                (gx(9.1), gy(5.5)),
+                (gx(12.0), gy(4.2)),
+                (gx(14.9), gy(5.5)),
+                (gx(15.8), gy(8.0)),
+                (gx(15.8), gy(10.5)),
+            ],
+            t.accent,
+            lw,
+        );
+        c.dot_f(gx(12.0), gy(15.2), 2.4 * k, t.accent);
+    }
+    c.text(
+        text_x,
+        bl_card.top + t.px(11),
+        "BitLocker 解锁",
+        t.ink,
+        title_size2,
+        W_STRONG,
+    );
+    let bl_name_w = c.measure("BitLocker 解锁", title_size2, W_STRONG).cx;
+    pt_chip(
+        c,
+        t,
+        text_x + bl_name_w + t.px(8),
+        bl_card.top + t.px(12),
+        "安全",
+        4,
+    );
+    c.text_ellipsis(
+        &rc(
+            text_x,
+            bl_card.top + t.px(35),
+            bl_card.right - t.px(34) - text_x,
+            t.px(18),
+        ),
+        "解锁整块磁盘：关闭 BitLocker 保护并完整解密，永久保持未加密，桌面无需凭证，WinPE 需输入凭证",
+        t.ink3,
+        t.px(13),
+        W_BODY,
+        false,
+    );
+    let bl_chev_y = c.vcenter_y(bl_card.top, card_h, chev_size, W_BODY, false);
+    c.text_right(
+        bl_card.right - t.px(14),
+        bl_chev_y,
+        "›",
+        t.ink3,
+        chev_size,
+        W_BODY,
+        false,
+    );
+    app.push(ElemKind::Act(Action::BlEnter), bl_card, true, true);
+    y += card_h + t.px(10);
+
     // 更多工具（soon 占位，不注册动作）。
     let soon_h = t.px(66);
     let soon = rc(0, y, w, soon_h);
@@ -421,10 +504,24 @@ unsafe fn toolbox_home(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
     // 页脚说明
     let foot_size = t.px(12);
     let foot_h = pt_line_h(c, foot_size, W_BODY).max(t.px(16));
-    let (fw, _) = pt_chip(c, t, 0, y + (foot_h - pt_chip_size(c, t, "桌面环境").1) / 2, "桌面环境", 0);
+    let pe = matches!(app.ctx, Ctx::PeFresh | Ctx::PeTask);
+    let env_label = if pe { "WinPE 环境" } else { "桌面环境" };
+    let (fw, _) = pt_chip(
+        c,
+        t,
+        0,
+        y + (foot_h - pt_chip_size(c, t, env_label).1) / 2,
+        env_label,
+        0,
+    );
+    let foot_text = if pe {
+        "WinPE 从 X: 内存盘运行，解锁需输入凭证，关闭保护并完整解密后永久生效，盘符可能变化，按磁盘编号识别。"
+    } else {
+        "桌面直接解锁整块磁盘：关闭 BitLocker 保护并完整解密，永久保持未加密，不修改安装任务。"
+    };
     c.text_ellipsis(
         &rc(fw + t.px(8), y, w - fw - t.px(8), foot_h),
-        "工具箱中的分区操作与安装流程相互独立，不会修改安装任务与引导配置。",
+        foot_text,
         t.ink3,
         foot_size,
         W_BODY,
@@ -3899,7 +3996,9 @@ pub(crate) unsafe fn pt_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &
 // ---------------------------------------------------------------- 入口
 
 pub(crate) unsafe fn toolbox(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
-    if app.pt_sub {
+    if app.bl.open {
+        bitlocker_page(app, c, t, w)
+    } else if app.pt_sub {
         toolbox_partition_page(app, c, t, w)
     } else {
         toolbox_home(app, c, t, w)

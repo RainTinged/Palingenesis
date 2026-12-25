@@ -25,6 +25,9 @@ mod driver;
 mod partition;
 pub(crate) use partition::*;
 
+mod bitlocker;
+pub(crate) use bitlocker::*;
+
 mod init;
 
 mod image;

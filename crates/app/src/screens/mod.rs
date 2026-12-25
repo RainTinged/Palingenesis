@@ -21,7 +21,9 @@ mod settings;
 
 #[allow(dead_code)]
 mod toolbox;
+mod toolbox_bitlocker;
 mod toolbox_partition;
+pub(crate) use toolbox_bitlocker::{bl_modal, toolbox_bitlocker as bitlocker_page};
 pub(crate) use toolbox_partition::pt_modal;
 
 mod backup;

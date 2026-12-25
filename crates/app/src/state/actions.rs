@@ -21,7 +21,7 @@ impl AppState {
     }
 
     fn do_action_inner(&mut self, a: Action) -> bool {
-        if self.pt_busy {
+        if self.pt_busy || self.bl_busy() {
             return false;
         }
         if !matches!(a, Action::AdvField(_)) {
@@ -1280,6 +1280,20 @@ impl AppState {
             Action::PtToggle(c) => return self.pt_toggle(c),
             Action::PtBannerClose => return self.pt_banner_close(),
             Action::PtBannerLog => return self.pt_banner_log(),
+            Action::BlEnter => return self.bl_enter(),
+            Action::BlBack => return self.bl_back(),
+            Action::BlSelectDisk(d) => return self.bl_select_disk(d),
+            Action::BlRefresh => return self.bl_refresh(),
+            Action::BlDirectUnlock(d) => return self.bl_direct_unlock(d),
+            Action::BlRetryUnlock(d) => return self.bl_direct_unlock(d),
+            Action::BlDismissError => return self.bl_dismiss_error(),
+            Action::BlOpenCred(d) => return self.bl_open_cred(d),
+            Action::BlCloseModal => return self.bl_close_modal(),
+            Action::BlCredTab(t) => return self.bl_cred_tab(t),
+            Action::BlTogglePwdShow => return self.bl_toggle_pwd(),
+            Action::BlSubmitCred => return self.bl_submit_cred(),
+            Action::BlRetryDetect(d) => return self.bl_retry_detect(d),
+            Action::BlPickBek => return false,
             _ if a.is_platform() => {
                 return false; // 平台层：MessageBox / ShellExecute / 文件夹选择器
             }
