@@ -529,7 +529,7 @@ unsafe fn bl_permission_card(
     c.round_rect(&ico_rc, t.card, t.warn_line, t.px(8));
     bl_icon(
         c,
-        IC_SHIELD,
+        IC_WARN,
         ico_rc.left + t.px(9),
         ico_rc.top + t.px(9),
         t.px(18),
@@ -699,7 +699,8 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
                 "点击「解锁磁盘」会关闭这块磁盘的 BitLocker 保护并完整解密全部分区，文件不会删除，完成后重启电脑或进入 WinPE，磁盘都保持未加密，不会自动重新加密。",
             )
         };
-        y += bl_note_with_icon(c, t, 0, y, w, 4, IC_SHIELD, nt, nb);
+        let note_icon = if pe { IC_KEY } else { IC_UNLOCK };
+        y += bl_note_with_icon(c, t, 0, y, w, 4, note_icon, nt, nb);
         y += t.px(8);
     }
 
@@ -1471,7 +1472,7 @@ unsafe fn bl_detail_card(
             let cell_pad = t.px(10);
             let letter = p
                 .letter()
-                .map(|ch| format!("{ch}:"))
+                .map(|ch| ch.to_string())
                 .unwrap_or_else(|| "—".to_string());
             let name = part_display_name(p);
             let pst = part_ui_state(p, ui, env, unlocked_vols);
