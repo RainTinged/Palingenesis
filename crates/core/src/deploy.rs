@@ -14,10 +14,16 @@ use crate::run_tool as run;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// PE 部署协作式取消：阶段边界检查；只影响本次进程。
+/// （新规则：部署一旦开始窗口锁定，不提供取消部署；保留接口仅用于兼容/中止保护。）
 static PE_CANCEL: AtomicBool = AtomicBool::new(false);
+/// 第 2 步后 60 秒「高级选项最后确认」的两个选择：立即执行 / 取消高级选项。
+static PE_ADV_CONFIRM: AtomicBool = AtomicBool::new(false);
+static PE_ADV_CANCEL: AtomicBool = AtomicBool::new(false);
 
 pub fn reset_pe_cancel() {
     PE_CANCEL.store(false, Ordering::SeqCst);
+    PE_ADV_CONFIRM.store(false, Ordering::SeqCst);
+    PE_ADV_CANCEL.store(false, Ordering::SeqCst);
 }
 
 pub fn request_pe_cancel() {
@@ -26,6 +32,24 @@ pub fn request_pe_cancel() {
 
 pub fn pe_cancel_requested() -> bool {
     PE_CANCEL.load(Ordering::SeqCst)
+}
+
+/// 立即执行高级选项（跳过剩余确认倒计时）。
+pub fn request_pe_adv_confirm() {
+    PE_ADV_CONFIRM.store(true, Ordering::SeqCst);
+}
+
+/// 取消高级选项：只跳过第 3 张卡与系统端登记任务，第 4 张重建引导仍继续。
+pub fn request_pe_adv_cancel() {
+    PE_ADV_CANCEL.store(true, Ordering::SeqCst);
+}
+
+pub fn pe_adv_confirm_requested() -> bool {
+    PE_ADV_CONFIRM.load(Ordering::SeqCst)
+}
+
+pub fn pe_adv_cancel_requested() -> bool {
+    PE_ADV_CANCEL.load(Ordering::SeqCst)
 }
 
 fn check_pe_cancel() -> Result<(), String> {
@@ -99,6 +123,15 @@ pub struct Task {
     pub custom_drivers_staged: bool,
     /// 高级安装选项（无人值守 / 注册表 / 钩子 / 清盘等）
     pub install: crate::options::InstallOptions,
+    /// 第几次部署尝试（报告/日志按 attempt 编号保留，不覆盖历史）
+    pub attempt: u32,
+    /// 用户在第 2 步后 60 秒最后确认窗口选择了「取消高级选项」
+    pub advanced_cancelled: bool,
+    /// 本机是否启用 PE 修复箱（第 3 张卡 PE 内附加操作）
+    pub pe_rescue_enabled: bool,
+    /// F2/F3 是否已在 PE 内成功挂接/登记（失败时进入系统后不再登记/执行该任务）
+    pub hook_f2_registered: bool,
+    pub hook_f3_registered: bool,
 }
 
 impl Default for Task {
@@ -133,6 +166,11 @@ impl Default for Task {
             custom_driver_dir: String::new(),
             custom_drivers_staged: false,
             install: crate::options::InstallOptions::default(),
+            attempt: 1,
+            advanced_cancelled: false,
+            pe_rescue_enabled: false,
+            hook_f2_registered: true,
+            hook_f3_registered: true,
             // 破坏性字段默认值必须保守；真正执行由各调用方显式决定。
             format_partition: false,
             add_boot: false,
@@ -684,10 +722,29 @@ pub fn pe_main() -> i32 {
     pe_run(None)
 }
 
+/// 第 3 张卡「高级选项进度」的流程状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum AdvFlowState {
+    /// 尚未到达第 3 张卡
+    #[default]
+    None,
+    /// 第 2 步后等待 60 秒最后确认
+    Confirm,
+    /// 零高级选项：第 3 张卡「无需执行」，隐藏空进度面板
+    NoOptions,
+    /// 正在执行 PE 内高级选项
+    Running,
+    /// 已执行完毕（含失败项，不影响重装结果）
+    Done,
+    /// 用户取消高级选项：整卡标「已取消」
+    Cancelled,
+}
+
 /// PE 侧部署进度（GUI 版：后台线程写，界面读）。
 #[derive(Clone, Default)]
 pub struct PeProgress {
-    /// 0 检查/格式化 · 1 应用映像 · 2 重建引导 · 3 完成
+    /// 0 检查/格式化 · 1 应用映像 · 2 高级选项进度 · 3 重建引导 · 4 重启/完成
+    /// （done=true 时兼容旧值 phase=3，界面按 done 判定全部完成）
     pub phase: u8,
     /// 当前阶段百分比（应用映像时是 wimlib 的真实进度）
     pub pct: f32,
@@ -704,6 +761,15 @@ pub struct PeProgress {
     pub store: String,
     /// 本次部署日志的完整路径（界面「查看完整日志」用）
     pub log_path: String,
+    /// 第 3 张卡动态高级选项计划与逐项结果（PE 内 + 进入系统后等待项）
+    pub adv_items: Vec<crate::options::AdvItem>,
+    pub adv_state: AdvFlowState,
+    /// 60 秒最后确认截止时刻（adv_state == Confirm 时有效）
+    pub adv_confirm_at: Option<std::time::Instant>,
+    /// 第 4 步重建引导后 PE 修复箱是否仍然生效
+    pub rescue_effective: bool,
+    /// 进入系统后等待任务摘要（不占 PE 进度、不阻塞重启）
+    pub postboot_wait: Vec<String>,
 }
 
 /// 给部署失败原因补上真实日志路径；已含「详细日志见」时不重复拼接。
@@ -730,6 +796,25 @@ impl PeProgress {
             let d = t.saturating_duration_since(std::time::Instant::now());
             d.as_secs() as u32 + u32::from(d.subsec_millis() > 0)
         })
+    }
+
+    /// 高级选项最后确认剩余秒数（Confirm 状态）。
+    pub fn adv_confirm_secs_left(&self) -> Option<u32> {
+        if self.adv_state != AdvFlowState::Confirm {
+            return None;
+        }
+        self.adv_confirm_at.map(|t| {
+            let d = t.saturating_duration_since(std::time::Instant::now());
+            d.as_secs() as u32 + u32::from(d.subsec_millis() > 0)
+        })
+    }
+
+    /// PE 内高级选项是否已全部进入终态（含零勾选无需执行/已取消）。
+    pub fn adv_pe_terminal(&self) -> bool {
+        matches!(
+            self.adv_state,
+            AdvFlowState::NoOptions | AdvFlowState::Done | AdvFlowState::Cancelled
+        )
     }
 }
 
@@ -1687,14 +1772,15 @@ fn deploy_inner(
 
     check_pe_cancel()?;
     // 0. 先把用户选中的 .reg / 钩子 / F5 用户驱动暂存到存储分区（必须在格式化目标盘前完成）。
+    // 高级选项暂存失败只记录本项，不中止核心重装（后续执行时该项会按独立结果失败）。
     if let Err(e) = crate::options::stage_assets(store, &mut task, log) {
-        return Err(format!("暂存高级选项文件失败：{e}"));
+        log(&format!("[!] 暂存高级选项文件失败（不中止重装，本项将记为失败）：{e}"));
     }
     if task.custom_drivers_staged {
         log("使用桌面阶段已暂存的用户驱动，PE 内不再删除重拷");
     } else {
         if let Err(e) = stage_custom_drivers(store, &task, log) {
-            return Err(format!("暂存 F5 用户驱动失败：{e}"));
+            log(&format!("[!] 暂存 F5 用户驱动失败（不中止重装，本项将记为失败）：{e}"));
         }
         task.custom_drivers_staged = true;
     }
@@ -1784,16 +1870,170 @@ fn deploy_inner(
     log("映像已应用");
     set(1, 100.0, "映像已应用");
 
-    // 4.5 随包驱动 / F5 默认用户驱动离线注入（在引导重建前完成）
-    set(1, 98.0, "注入驱动…");
-    if let Err(e) = apply_offline_drivers(store, tletter, &task, log) {
-        return Err(format!("驱动注入失败：{e}"));
+    // 4.5 随包驱动 / F5 默认用户驱动离线注入（非核心：失败只记录本项，不中止重装）。
+    // 若动态计划里有独立 driver_f5 项，则留到第 3 张卡由逐项事务执行；否则这里按随包驱动处理。
+    let planned = crate::options::build_advanced_plan(&task);
+    let has_driver_item = planned.iter().any(|i| i.id == "driver_f5");
+    let mut driver_error: Option<String> = None;
+    if !has_driver_item {
+        set(1, 98.0, "注入驱动…");
+        if let Err(e) = apply_offline_drivers(store, tletter, &task, log) {
+            log(&format!("[!] 驱动注入失败（仅记录本项，不影响重装与重启）：{e}"));
+            driver_error = Some(e);
+        }
     }
 
     check_pe_cancel()?;
-    // 5. 引导重建（核心步骤先完成，再由 bcdboot 建好新 Windows 默认启动项）
+
+    // 5. 第 3 张卡：高级选项进度（仅 PE 内项 + PE 修复箱主体；G9 等进入系统后任务只登记等待）
+    //    规则：第 2 步完成后，有勾选项先弹 60 秒最后确认；零勾选不弹窗、不生成计划。
+    let mut adv_items = planned;
+    let has_any = crate::options::has_any_advanced_items(&adv_items);
+    let has_pe = crate::options::has_pe_advanced_items(&adv_items);
+    let mut adv_state = if !has_any {
+        AdvFlowState::NoOptions
+    } else {
+        AdvFlowState::Confirm
+    };
+    let publish_items = |prog: Option<&std::sync::Arc<std::sync::Mutex<PeProgress>>>,
+                         items: &[crate::options::AdvItem],
+                         state: AdvFlowState| {
+        if let Some(p) = prog {
+            if let Ok(mut g) = p.lock() {
+                g.adv_items = items.to_vec();
+                g.adv_state = state;
+            }
+        }
+    };
+    if !has_any {
+        log("零高级选项：不生成高级选项计划，不弹出 60 秒最后确认；第 3 张卡标「无需执行」");
+        set(2, 100.0, "无需执行（未选择高级选项）");
+        publish_items(prog, &adv_items, AdvFlowState::NoOptions);
+    } else if task.advanced_cancelled {
+        for it in &mut adv_items {
+            it.status = crate::options::AdvStatus::Skipped;
+            it.detail = "跳过 · 用户取消高级选项".into();
+        }
+        log("高级选项已取消：跳过第 3 张卡与系统端登记任务，继续第 4 步重建引导");
+        set(2, 100.0, "已取消高级选项");
+        publish_items(prog, &adv_items, AdvFlowState::Cancelled);
+        adv_state = AdvFlowState::Cancelled;
+    } else if !has_pe {
+        // 仅勾选了进入系统后任务（如 G9）：PE 内无需执行，不占 PE 进度。
+        log("仅勾选进入系统后任务：PE 内无需执行，第 3 张卡标「无需执行」");
+        for it in &mut adv_items {
+            if it.phase == crate::options::AdvPhase::Postboot {
+                it.status = crate::options::AdvStatus::Waiting;
+            }
+        }
+        set(2, 100.0, "无需执行（进入系统后执行）");
+        publish_items(prog, &adv_items, AdvFlowState::NoOptions);
+        adv_state = AdvFlowState::NoOptions;
+    } else {
+        // 第 2 步后 60 秒最后确认（仅 GUI；无界面后台直接执行）。
+        publish_items(prog, &adv_items, AdvFlowState::Confirm);
+        if prog.is_some() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            if let Some(p) = prog {
+                if let Ok(mut g) = p.lock() {
+                    g.adv_confirm_at = Some(deadline);
+                    g.phase = 2;
+                    g.pct = 0.0;
+                    g.msg = "高级选项待确认：60 秒后自动执行，可取消高级选项".into();
+                }
+            }
+            log("等待高级选项最后确认（60 秒倒计时；可取消高级选项，取消后仍会重建引导）");
+            loop {
+                if pe_adv_cancel_requested() {
+                    break;
+                }
+                if pe_adv_confirm_requested() || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if let Some(p) = prog {
+                if let Ok(mut g) = p.lock() {
+                    g.adv_confirm_at = None;
+                }
+            }
+        }
+        if pe_adv_cancel_requested() {
+            task.advanced_cancelled = true;
+            for it in &mut adv_items {
+                it.status = crate::options::AdvStatus::Skipped;
+                it.detail = "跳过 · 用户取消高级选项".into();
+            }
+            log("用户取消高级选项：第 3 张卡标「已取消」，继续第 4 步重建引导");
+            set(2, 100.0, "已取消高级选项");
+            publish_items(prog, &adv_items, AdvFlowState::Cancelled);
+            adv_state = AdvFlowState::Cancelled;
+        } else {
+            publish_items(prog, &adv_items, AdvFlowState::Running);
+            set(2, 5.0, "执行 PE 内高级选项…");
+            let mut on_fallback = || {
+                set(2, 50.0, crate::options::REG_FALLBACK_RUNTIME_MSG);
+            };
+            let item_count = adv_items.iter().filter(|i| i.is_pe_item()).count().max(1);
+            let mut done_n = 0usize;
+            let sink = prog.cloned();
+            let result_items = crate::options::apply_advanced_options(
+                store,
+                tletter,
+                &task,
+                log,
+                &mut on_fallback,
+                |it| {
+                    if it.is_pe_item() && it.status != crate::options::AdvStatus::Running
+                        && it.status != crate::options::AdvStatus::Pending
+                    {
+                        done_n = done_n.saturating_add(1);
+                    }
+                    let pct = (done_n as f32 / item_count as f32 * 100.0).min(100.0);
+                    set(2, pct, &format!("{}：{}", it.name, it.detail));
+                    if let Some(p) = &sink {
+                        if let Ok(mut g) = p.lock() {
+                            if let Some(slot) = g.adv_items.iter_mut().find(|x| x.id == it.id) {
+                                *slot = it.clone();
+                            } else {
+                                g.adv_items.push(it.clone());
+                            }
+                            g.adv_state = AdvFlowState::Running;
+                        }
+                    }
+                },
+            );
+            // 若驱动在应用映像阶段已处理但失败，把对应项标记为失败（仅记录本项）。
+            let mut result_items = result_items;
+            if let Some(err) = driver_error {
+                if let Some(it) = result_items.iter_mut().find(|i| i.id == "driver_f5") {
+                    it.status = crate::options::AdvStatus::Failed;
+                    it.detail = "失败 · 已回退本项".into();
+                    it.error = Some(err);
+                }
+            }
+            adv_items = result_items;
+            publish_items(prog, &adv_items, AdvFlowState::Done);
+            if let Some(p) = prog {
+                if let Ok(mut g) = p.lock() {
+                    g.postboot_wait = adv_items
+                        .iter()
+                        .filter(|i| !i.is_pe_item())
+                        .map(|i| format!("{} · {}", i.name, i.detail))
+                        .collect();
+                }
+            }
+            set(2, 100.0, "PE 内高级选项已进入终态");
+        }
+    }
+    let _ = adv_state;
+
+    check_pe_cancel()?;
+    // 6. 第 4 张卡：bcdboot 重建新 Windows 引导（核心步骤）。
+    //    必须在 PE 内高级选项（含 PE 修复箱主体）之后执行；PE 修复箱引导项可能被覆盖，
+    //    以重建后的最终校验为准。
     if task.add_boot {
-        set(2, 10.0, "准备 ESP…");
+        set(3, 10.0, "准备 ESP…");
         let esp = if task.uefi {
             let p = task
                 .esp_part
@@ -1805,46 +2045,280 @@ fn deploy_inner(
         } else {
             None
         };
-        set(2, 50.0, "bcdboot 重建引导…");
+        set(3, 50.0, "bcdboot 重建引导…");
         if let Err(e) = rebuild_boot(&task, tletter, esp, log) {
-            // 重建失败也要把本次自建的 PE 引导项清掉，否则重启还会回到 PE 死循环
-            log("引导重建失败，清理本次自建的 PE 引导项…");
+            // 重建失败也要把本次自建的 PE 引导项清掉，否则重启还会回到 PE 死循环。
+            // 第 3 张卡 PE 内高级选项结果保持完成，不改写为跳过。
+            log("引导重建失败，清理本次自建的 PE 引导项与 PE 修复箱残留…");
+            cleanup_pe_rescue(tletter, log);
             cleanup_boot(&task.bcd_guid, &task.ramdisk_guid, task.uefi, log);
-            set(2, 100.0, "重建引导失败");
+            set(3, 100.0, "重建引导失败");
             return Err(e);
         }
         log("引导已重建");
-        set(2, 90.0, "引导已重建");
+        set(3, 90.0, "引导已重建");
     } else {
         log("按选项跳过引导重建（保留现有引导）");
-        set(2, 90.0, "已跳过引导重建");
+        set(3, 90.0, "已跳过引导重建");
     }
 
-    // 6. 高级安装选项：unattend / 离线注册表 / .reg / 钩子（在 bcdboot 重建引导之后写入，
-    //    确保 PE 修复箱等后续引导项不会被覆盖；失败仍按原有语义回报）
-    set(2, 95.0, "应用高级安装选项…");
-    let mut on_fallback = || {
-        set(2, 95.0, crate::options::REG_FALLBACK_RUNTIME_MSG);
-    };
-    if let Err(e) =
-        crate::options::apply_offline_with_fallback(store, tletter, &task, log, &mut on_fallback)
-    {
-        return Err(format!("应用高级安装选项失败：{e}"));
-    }
-    set(2, 100.0, "高级安装选项已应用");
-
-    // 7. G9：安装后清空其他非目标硬盘（谨慎：核心侧已排除目标/存储/可移动/系统盘）
-    if task.install.clear_other_disks {
-        set(2, 100.0, "清空其他硬盘…");
-        if let Err(e) = crate::options::clear_other_disks(store, task.target_disk, log) {
-            return Err(format!("清空其他硬盘失败：{e}"));
+    // 6.5 最终校验 PE 修复箱是否被第 4 步重建引导覆盖。
+    let mut rescue_effective = false;
+    if task.install.pe_rescue || task.pe_rescue_enabled {
+        if let Some(it) = adv_items.iter_mut().find(|i| i.id == "pe_rescue") {
+            if it.status == crate::options::AdvStatus::Done {
+                if verify_pe_rescue(tletter, log) {
+                    rescue_effective = true;
+                    log("PE 修复箱最终校验通过：救援入口仍有效");
+                } else {
+                    it.status = crate::options::AdvStatus::Failed;
+                    it.detail = "未生效 · 引导已重建".into();
+                    it.error = Some("PE 修复箱引导项被第 4 步重建引导覆盖".into());
+                    log("PE 修复箱未生效（引导已重建），清理本次 PE 文件与残留并记录");
+                    cleanup_pe_rescue(tletter, log);
+                }
+            }
+        }
+        if let Some(p) = prog {
+            if let Ok(mut g) = p.lock() {
+                g.adv_items = adv_items.clone();
+                g.rescue_effective = rescue_effective;
+            }
         }
     }
 
-    // 8. 清理
+    // 7. 清理 PE 临时引导项（失败只记录残留，不影响新 Windows 默认启动项）。
     set(3, 95.0, "清理 PE 引导项…");
     cleanup_boot(&task.bcd_guid, &task.ramdisk_guid, task.uefi, log);
+
+    // 8. 预置进入系统后的 SYSTEM 收尾引导（与用户 F2 独立；零高级选项也写入）。
+    // F2/F3 挂接失败时进入系统后不再登记对应任务（失败只记录本项）。
+    task.hook_f2_registered = !adv_items
+        .iter()
+        .any(|i| i.id == "hook_f2" && i.is_failed());
+    task.hook_f3_registered = !adv_items
+        .iter()
+        .any(|i| i.id == "hook_f3" && i.is_failed());
+    let mut plan = crate::postboot::PostbootPlan::from_task(&task);
+    plan.rescue_effective = rescue_effective;
+    plan.has_advanced = has_any && !task.advanced_cancelled;
+    let root = PathBuf::from(format!("{tletter}:\\"));
+    let exe_bytes = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .or_else(|| {
+            std::fs::read(format!(
+                "{store}:\\Palingenesis\\palingenesis.exe"
+            ))
+            .ok()
+        })
+        .unwrap_or_default();
+    match crate::postboot::stage_postboot_files(&root, &plan, &exe_bytes) {
+        Ok(st) => {
+            log(&format!(
+                "SYSTEM 收尾引导已写入：postboot.exe / bootstrap.cmd / postboot-task.xml / state\\postboot.json（SetupComplete 标记块{}）",
+                if st.marker_appended { "已追加" } else { "已存在" }
+            ));
+            if let Err(e) = crate::postboot::apply_program_data_acl(&root) {
+                log(&format!("[!] 设置 ProgramData ACL 失败（将走管理员兜底重试）：{e}"));
+                let _ = std::fs::write(
+                    root.join("ProgramData")
+                        .join("Palingenesis")
+                        .join("bootstrap-failed.txt"),
+                    crate::postboot::bootstrap_failed_content(&e),
+                );
+            }
+        }
+        Err(e) => {
+            log(&format!("[!] 写入 SYSTEM 收尾引导失败（不改变重装结果，进入系统后走 UAC 兜底）：{e}"));
+            let _ = std::fs::write(
+                root.join("ProgramData")
+                    .join("Palingenesis")
+                    .join("bootstrap-failed.txt"),
+                crate::postboot::bootstrap_failed_content(&e),
+            );
+        }
+    }
+
+    // 9. 写部署报告（失败降级为仅日志，不影响重装结果与重启）。
+    let report = build_deploy_report(&task, &adv_items, &plan, &task.bcd_guid);
+    let report_target = root.join("Palingenesis").join("advanced-report.txt");
+    let report_store = PathBuf::from(format!(
+        "{store}:\\Palingenesis\\logs\\advanced-report-attempt-{}.txt",
+        task.attempt
+    ));
+    for p in [report_target, report_store] {
+        match (|| -> std::io::Result<()> {
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::write(&p, report.as_bytes())
+        })() {
+            Ok(()) => log(&format!("部署报告已写入：{}", p.display())),
+            Err(e) => log(&format!("[!] 报告写入失败（降级记录，不影响重启）：{}：{e}", p.display())),
+        }
+    }
+
+    set(4, 100.0, "部署完成，准备重启");
     Ok(())
+}
+
+fn build_deploy_report(
+    task: &Task,
+    items: &[crate::options::AdvItem],
+    plan: &crate::postboot::PostbootPlan,
+    bcd_guid: &str,
+) -> String {
+    let (y, mo, d, h, mi) = crate::now_local();
+    let mut out = String::new();
+    out.push_str(&format!(
+        "[{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}] attempt {} · 重装结果: 成功\n",
+        task.attempt
+    ));
+    out.push_str("核心步骤: 检查与格式化=完成; 应用映像=完成; 重建 Windows 引导=完成\n");
+    out.push_str("高级选项（PE 内执行/写入）:\n");
+    let pe: Vec<&crate::options::AdvItem> = items.iter().filter(|i| i.is_pe_item()).collect();
+    if pe.is_empty() {
+        out.push_str("(无需执行)\n");
+    }
+    for it in pe {
+        out.push_str(&format!("{} {} {}\n", it.id, adv_status_label(it), adv_detail(it)));
+    }
+    out.push_str("进入系统后执行（不占 PE 进度、不阻塞重启）:\n");
+    let post: Vec<&crate::options::AdvItem> =
+        items.iter().filter(|i| !i.is_pe_item()).collect();
+    if post.is_empty() {
+        out.push_str("(无动态任务；基准收尾：日志整合回写 → 清理任务残留 → 更新最终报告 → 60 秒重启 → 自销毁)\n");
+    }
+    for it in post {
+        out.push_str(&format!("{} {} {}\n", it.id, adv_status_label(it), adv_detail(it)));
+    }
+    let failed = items.iter().filter(|i| i.is_failed()).count();
+    out.push_str(&format!("未生效合计: {failed} 项（仅高级选项/附加操作，不影响重装结果）\n"));
+    out.push_str("结论: 重装成功，新系统可正常使用；未生效项不影响引导与重启\n");
+    if !plan.is_zero_options() {
+        out.push_str(&format!(
+            "收尾计划: F2={} F3={} 自动登录清理={} PE自清理={} G9={} 融回D={} 护航={}\n",
+            plan.hook_f2, plan.hook_f3, plan.unattended, plan.pe_rescue, plan.g9, plan.merge_d, plan.escort
+        ));
+    } else {
+        out.push_str(&format!("{}\n", plan.zero_options_note()));
+    }
+    if !bcd_guid.is_empty() {
+        out.push_str(&format!("PE 引导项: {bcd_guid}（已清理）\n"));
+    }
+    out
+}
+
+fn adv_status_label(it: &crate::options::AdvItem) -> &'static str {
+    use crate::options::AdvStatus::*;
+    match it.status {
+        Pending | Running | Waiting => "等待",
+        Done => "完成",
+        Skipped => "跳过",
+        Failed => "失败",
+    }
+}
+
+fn adv_detail(it: &crate::options::AdvItem) -> String {
+    if let Some(e) = &it.error {
+        if it.is_failed() {
+            return format!("{}（{e}）", it.detail);
+        }
+    }
+    it.detail.clone()
+}
+
+/// 安装 PE 修复箱（第 3 张卡 PE 内附加操作）：复制 PE 负载到目标盘并写入独立引导菜单项。
+/// 该项可能被第 4 步 bcdboot 重建引导覆盖，最终以 [`verify_pe_rescue`] 为准。
+pub(crate) fn install_pe_rescue(
+    store: char,
+    target: char,
+    _task: &Task,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let src_dir = format!("{store}:\\Palingenesis\\boot");
+    let wim = format!("{src_dir}\\pe.wim");
+    let sdi = format!("{src_dir}\\boot.sdi");
+    if !Path::new(&wim).is_file() || !Path::new(&sdi).is_file() {
+        return Err(format!("未找到 PE 修复箱负载（{wim} / {sdi}）"));
+    }
+    let dst_dir = format!("{target}:\\Palingenesis\\rescue");
+    std::fs::create_dir_all(&dst_dir).map_err(|e| format!("创建 PE 修复箱目录失败：{e}"))?;
+    std::fs::copy(&wim, format!("{dst_dir}\\pe.wim")).map_err(|e| format!("复制 pe.wim 失败：{e}"))?;
+    std::fs::copy(&sdi, format!("{dst_dir}\\boot.sdi")).map_err(|e| format!("复制 boot.sdi 失败：{e}"))?;
+    // 复制当前默认启动项为独立救援入口；失败则清理本次复制的文件。
+    let r = (|| -> Result<(), String> {
+        let out = run("bcdedit.exe", &["/copy", "{current}", "/d", "Palingenesis PE Rescue"])?;
+        let guid = out
+            .split_whitespace()
+            .find(|t| t.starts_with('{') && t.ends_with('}'))
+            .ok_or_else(|| format!("无法解析 bcdedit /copy 输出：{out}"))?
+            .to_string();
+        let path = "\\Palingenesis\\rescue\\pe.wim".to_string();
+        run("bcdedit.exe", &["/set", &guid, "path", &path])?;
+        run("bcdedit.exe", &["/set", &guid, "winpe", "yes"])?;
+        log(&format!("PE 修复箱引导项已写入：{guid} → {path}"));
+        Ok(())
+    })();
+    if let Err(e) = r {
+        let _ = std::fs::remove_dir_all(&dst_dir);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 最终校验 PE 修复箱引导项是否仍在（被 bcdboot 重建覆盖则返回 false）。
+pub(crate) fn verify_pe_rescue(target: char, log: &mut dyn FnMut(&str)) -> bool {
+    let dst = format!("{target}:\\Palingenesis\\rescue\\pe.wim");
+    if !Path::new(&dst).is_file() {
+        log("PE 修复箱文件不存在（校验失败）");
+        return false;
+    }
+    match run("bcdedit.exe", &["/enum", "all"]) {
+        Ok(out) => {
+            let ok = out.contains("Palingenesis PE Rescue") && out.contains("pe.wim");
+            if !ok {
+                log("BCD 中找不到 PE 修复箱入口（可能已被重建引导覆盖）");
+            }
+            ok
+        }
+        Err(e) => {
+            log(&format!("校验 PE 修复箱引导项失败：{e}"));
+            false
+        }
+    }
+}
+
+/// 清理本次 PE 修复箱复制的文件与引导菜单项（失败只记录残留，不影响新 Windows 默认项）。
+pub(crate) fn cleanup_pe_rescue(target: char, log: &mut dyn FnMut(&str)) {
+    let dir = format!("{target}:\\Palingenesis\\rescue");
+    if let Ok(out) = run("bcdedit.exe", &["/enum", "all"]) {
+        let mut current_id: Option<String> = None;
+        for line in out.lines() {
+            let t = line.trim();
+            if t.starts_with("identifier") || t.starts_with("标识符") {
+                if let Some(id) = t.split_whitespace().find(|x| x.starts_with('{') && x.ends_with('}')) {
+                    current_id = Some(id.to_string());
+                }
+            }
+            if t.contains("Palingenesis PE Rescue") {
+                if let Some(id) = current_id.clone() {
+                    if let Err(e) = run("bcdedit.exe", &["/delete", &id]) {
+                        log(&format!("[!] 删除 PE 修复箱引导项 {id} 失败：{e}"));
+                    } else {
+                        log(&format!("已删除 PE 修复箱引导项 {id}"));
+                    }
+                }
+            }
+        }
+    }
+    if Path::new(&dir).exists() {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => log("已清理 PE 修复箱文件"),
+            Err(e) => log(&format!("[!] 清理 PE 修复箱文件失败（残留已记录）：{e}")),
+        }
+    }
 }
 
 fn diag(store: char, task: &Task, log: &mut dyn FnMut(&str)) {
@@ -2004,7 +2478,7 @@ where
 }
 
 /// 映像应用完成后：Win7 NVMe/USB3 离线注入、目标系统存储控制器驱动、F5 用户自备驱动。
-fn apply_offline_drivers(
+pub(crate) fn apply_offline_drivers(
     store: char,
     target: char,
     task: &Task,

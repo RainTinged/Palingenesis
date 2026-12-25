@@ -289,6 +289,48 @@ impl AppState {
         self.driver_snapshot = Some(snap);
     }
 
+    /// G9/护航永远排除的保护盘稳定标识：目标盘、可移动盘、含 ESP/恢复/当前系统分区的盘、
+    /// 以及程序/PE 启动盘（exe 所在盘）与 C 盘系统盘。
+    fn protected_disk_ids_for_g9(&self) -> Vec<String> {
+        let Some(snap) = self.hw.as_ref() else {
+            return Vec::new();
+        };
+        let target_disk = self.target().map(|p| p.disk_index);
+        let exe_drive = palingenesis_core::exe_drive().chars().next();
+        let sys_drive = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|s| s.chars().next());
+        let mut ids = Vec::new();
+        for d in &snap.disks {
+            let protected = target_disk == Some(d.index)
+                || d.removable
+                || d.parts.iter().any(|p| {
+                    p.current
+                        || matches!(
+                            p.kind,
+                            palingenesis_core::hw::PartKind::Esp
+                                | palingenesis_core::hw::PartKind::Recovery
+                        )
+                        || p.letter
+                            .map(|c| {
+                                c.eq_ignore_ascii_case(&'C')
+                                    || exe_drive
+                                        .map(|e| c.eq_ignore_ascii_case(&e))
+                                        .unwrap_or(false)
+                                    || sys_drive
+                                        .map(|s| c.eq_ignore_ascii_case(&s))
+                                        .unwrap_or(false)
+                            })
+                            .unwrap_or(false)
+                });
+            if protected {
+                let sig = palingenesis_core::hw::disk_signature(d.index);
+                ids.push(palingenesis_core::escort::disk_stable_id(d, sig));
+            }
+        }
+        ids
+    }
+
     /// 组装写入 task.json 的高级安装选项。
     pub fn build_install_options(&self) -> palingenesis_core::options::InstallOptions {
         use palingenesis_core::options::InstallOptions;
@@ -300,6 +342,44 @@ impl AppState {
             }
         };
         let unattended = self.adv_unattended;
+        // G9：桌面阶段持久化用户确认过的磁盘稳定标识（序列号/签名+型号+容量+分区布局，
+        // 不是盘符）；系统端重新枚举后校验保护盘再执行。
+        let (g9_disk_ids, g9_disk_names) = if self.adv_g9 && self.adv_g9_ok && self.g9_available() {
+            let mut ids = Vec::new();
+            let mut names = Vec::new();
+            if let Some(snap) = self.hw.as_ref() {
+                let target_disk = self
+                    .target()
+                    .map(|p| p.disk_index)
+                    .unwrap_or(u32::MAX);
+                let exe_drive = palingenesis_core::exe_drive().chars().next();
+                let sys_drive = std::env::var("SystemDrive")
+                    .ok()
+                    .and_then(|s| s.chars().next());
+                let candidates = palingenesis_core::options::clearable_other_disks(
+                    snap,
+                    None,
+                    target_disk,
+                    exe_drive,
+                    sys_drive,
+                );
+                for d in &snap.disks {
+                    if !candidates.contains(&d.index) {
+                        continue;
+                    }
+                    let sig = palingenesis_core::hw::disk_signature(d.index);
+                    ids.push(palingenesis_core::escort::disk_stable_id(d, sig));
+                    names.push(format!(
+                        "磁盘 {} · {}",
+                        d.index,
+                        d.model.clone().unwrap_or_else(|| "未知型号".into())
+                    ));
+                }
+            }
+            (ids, names)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         InstallOptions {
             // 关掉无人值守时，计算机名/账户/密码/自动登录即使还留在输入框里也不生效，
             // 更不会进入 Task 或暂存密码文件。
@@ -327,11 +407,21 @@ impl AppState {
             disable_uac: self.adv_e5,
             block_bitlocker_auto: self.adv_e9,
             bypass_nro: self.adv_e10 && self.is_win11_target() && !unattended,
+            bypass_nro_conflict: self.adv_e10_conflict && self.is_win11_target() && unattended,
             bypass_win11_hw: self.adv_e11 && self.is_win11_target(),
             hook_after_apply: hook(&self.adv_f1),
             hook_setup: hook(&self.adv_f2),
             hook_first_logon: hook(&self.adv_f3),
             clear_other_disks: self.adv_g9 && self.adv_g9_ok && self.g9_available(),
+            g9_disk_ids,
+            g9_disk_names,
+            pe_rescue: false,
+            single_c_plan2: false,
+            d_partition: String::new(),
+            full_disk_wipe: false,
+            escort_source_dir: String::new(),
+            escort_disk_ids: Vec::new(),
+            protected_disk_ids: self.protected_disk_ids_for_g9(),
             force_nvme: {
                 let (major, arch) = self.driver_target_info();
                 self.adv_force_nvme && major == 6 && arch.eq_ignore_ascii_case("amd64")
@@ -356,6 +446,7 @@ impl AppState {
             adv_e5: self.adv_e5,
             adv_e9: self.adv_e9,
             adv_e10: self.adv_e10,
+            adv_e10_conflict: self.adv_e10_conflict,
             adv_e11: self.adv_e11,
             adv_f1: self.adv_f1.clone(),
             adv_f2: self.adv_f2.clone(),
@@ -382,6 +473,7 @@ impl AppState {
         self.adv_e5 = s.adv_e5;
         self.adv_e9 = s.adv_e9;
         self.adv_e10 = s.adv_e10;
+        self.adv_e10_conflict = s.adv_e10_conflict;
         self.adv_e11 = s.adv_e11;
         self.adv_f1 = s.adv_f1;
         self.adv_f2 = s.adv_f2;
@@ -406,6 +498,7 @@ impl AppState {
         self.adv_e5 = false;
         self.adv_e9 = false;
         self.adv_e10 = false;
+        self.adv_e10_conflict = false;
         self.adv_e11 = false;
         self.adv_f1 = palingenesis_core::options::HookCmd::new();
         self.adv_f2 = palingenesis_core::options::HookCmd::new();
@@ -606,7 +699,7 @@ impl AppState {
             _ => "",
         }
         .to_string();
-        let task = palingenesis_core::deploy::Task {
+        let mut task = palingenesis_core::deploy::Task {
             mode: "deploy".into(),
             target_disk: p.disk_index,
             target_part,
@@ -638,6 +731,23 @@ impl AppState {
             log_level: self.dd_sel[DD_SET_LOG as usize] as u8,
             ..Default::default()
         };
+        // 存储/镜像盘永远在 G9/护航保护清单内。
+        if let Some(sd) = self.hw.as_ref().and_then(|hw| {
+            hw.disks.iter().find(|d| {
+                d.parts
+                    .iter()
+                    .any(|x| x.letter.map(|c| c.eq_ignore_ascii_case(&store)).unwrap_or(false))
+            })
+        }) {
+            let id = palingenesis_core::escort::disk_stable_id(
+                sd,
+                palingenesis_core::hw::disk_signature(sd.index),
+            );
+            if !task.install.protected_disk_ids.contains(&id) {
+                task.install.protected_disk_ids.push(id.clone());
+            }
+            task.install.g9_disk_ids.retain(|x| x != &id);
+        }
         Ok((store, task))
     }
 

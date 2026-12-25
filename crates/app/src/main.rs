@@ -40,6 +40,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+mod postboot_ui;
+
 mod platform;
 use platform::*;
 
@@ -98,6 +100,14 @@ fn main() {
     // 新版更新助手：独立窗口显示解压 / 备份 / 替换进度，再启动新版。
     if args.get(1).map(String::as_str) == Some("--apply-update-ui") {
         std::process::exit(platform::update::run_update_helper_ui());
+    }
+    // 进入新系统后的 SYSTEM 收尾 worker（由一次性 SYSTEM 计划任务触发）。
+    if args.get(1).map(String::as_str) == Some("--worker") {
+        std::process::exit(palingenesis_core::postboot_runtime::worker_main());
+    }
+    // 非特权通知条 UI（由 SYSTEM worker 注入当前交互用户会话启动）。
+    if args.get(1).map(String::as_str) == Some("--postboot-ui") {
+        std::process::exit(postboot_ui::run_postboot_ui());
     }
     // 真实环境由 MiniNT 检测决定；--pe / --pe-task 不再是绕过门禁的演示开关。
     let winpe = palingenesis_core::env::is_winpe();
@@ -166,6 +176,11 @@ fn main() {
             palingenesis_core::env::is_winpe()
         ),
     );
+    // 进入新系统后的兜底：若 PE 预置的 SYSTEM 引导失败（bootstrap-failed.txt），
+    // 首次管理员登录时重试注册一次（非管理员走 runas 请求 UAC，绝不绕过）。
+    if ctx == Ctx::Desktop {
+        let _ = palingenesis_core::postboot_runtime::retry_bootstrap_if_needed();
+    }
     // F5：启动即确保默认用户驱动目录存在（空目录不会自动启用）。
     let _ = palingenesis_core::drivers::ensure_user_driver_dirs();
     // 部署工具只做只读检查：缺失时 check_tools() 自己记 WARN（见 UI-DESIGN-HANDOFF §17.35）。

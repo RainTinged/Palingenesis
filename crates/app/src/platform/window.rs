@@ -2243,6 +2243,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         bottom: h,
     };
     screens::restart_modal(app, &c, &t, &modal_area);
+    screens::pe_adv_confirm_modal(app, &c, &t, &modal_area);
     // 更新检查结果弹窗：同样覆盖内容+底栏，标题栏保留可点。
     screens::update_notice_modal(app, &c, &t, &modal_area);
     // 更新安装二次确认：继续覆盖在结果弹窗之上，保持模态。

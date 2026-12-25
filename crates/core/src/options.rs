@@ -171,11 +171,30 @@ pub struct InstallOptions {
     pub disable_uac: bool,
     pub block_bitlocker_auto: bool,
     pub bypass_nro: bool,
+    /// 用户曾勾选 BypassNRO 后又被「无人值守优先」规则互斥覆盖（计划里显示“跳过 · 二选一”，不计失败）。
+    pub bypass_nro_conflict: bool,
     pub bypass_win11_hw: bool,
     pub hook_after_apply: Option<HookCmd>,
     pub hook_setup: Option<HookCmd>,
     pub hook_first_logon: Option<HookCmd>,
     pub clear_other_disks: bool,
+    /// G9 桌面阶段确认过的目标磁盘稳定标识（不是盘符；系统端重新枚举后校验）。
+    pub g9_disk_ids: Vec<String>,
+    pub g9_disk_names: Vec<String>,
+    /// PE 修复箱（第 3 张卡 PE 内附加操作 + 进入系统后首次启动自清理）。
+    pub pe_rescue: bool,
+    /// 单 C 盘方案②：部署成功后由系统端收尾把 D 融回 C。
+    pub single_c_plan2: bool,
+    /// 方案②临时存储分区盘符（如 "D:"）。
+    pub d_partition: String,
+    /// 全盘格式化软件护航（仅用户显式选择含软件所在盘的全盘清理时）。
+    pub full_disk_wipe: bool,
+    /// 软件主体目录（exe / Tools / Licenses / 配置）。
+    pub escort_source_dir: String,
+    /// 护航清盘目标磁盘稳定标识（只清用户确认过的磁盘）。
+    pub escort_disk_ids: Vec<String>,
+    /// 永远排除的保护盘稳定标识（目标盘、存储盘、程序/PE 启动盘、C 盘系统盘）。
+    pub protected_disk_ids: Vec<String>,
     pub force_nvme: bool,
     pub force_usb3_all: bool,
     pub force_storage_controller: bool,
@@ -268,6 +287,9 @@ impl InstallOptions {
                 .map(|h| h.is_empty())
                 .unwrap_or(true)
             && !self.clear_other_disks
+            && !self.pe_rescue
+            && !self.single_c_plan2
+            && !self.full_disk_wipe
             && !self.force_nvme
             && !self.force_usb3_all
             && !self.force_storage_controller
@@ -1017,109 +1039,6 @@ fn redact_password_text(text: &str, password: &str) -> String {
     }
 }
 
-/// P2-02：PE 应用前把 task.json 的普通字段与暂存密码合并到内存副本，并保证日志/错误不出现密码。
-fn apply_offline_inner(
-    store: char,
-    target: char,
-    task: &crate::deploy::Task,
-    log: &mut dyn FnMut(&str),
-    on_fallback: &mut dyn FnMut(),
-) -> Result<(), String> {
-    if task.install.is_empty() {
-        // 老任务/空安装选项：没有需要应用的密码，顺手清掉可能残留的凭据文件。
-        cleanup_password_secret(store);
-        return Ok(());
-    }
-    // 密码可能来自 task.install.password（PE fresh 直接部署：仅在内存中），
-    // 也可能来自桌面侧暂存文件（task.json 里已清空）。优先用内存中的值，避免读旧暂存文件。
-    let mut owned = task.clone();
-    if owned.install.unattended && owned.install.bypass_nro {
-        crate::log::warn(
-            "unattended",
-            "无人值守与「跳过 Win11 联网账户要求」同时传入；按无人值守优先，忽略后者",
-        );
-    }
-    if owned.install.unattended && owned.install.username.trim().is_empty() {
-        crate::log::info(
-            "unattended",
-            "用户名为空，按 Windows 内置管理员账户 Administrator 处理",
-        );
-    }
-    owned.install.normalize_unattended();
-    if owned.install.password.is_empty() {
-        if let Some(pw) = take_staged_password(store)? {
-            owned.install.password = pw;
-        }
-    } else {
-        // 直接部署/旧任务把密码放在内存里：顺手清掉可能残留的旧暂存文件。
-        cleanup_password_secret(store);
-    }
-    let secret = owned.install.password.clone();
-    let mut redacting = |s: &str| {
-        let clean = redact_password_text(s, &secret);
-        log(&clean);
-    };
-    let r = apply_offline_loaded(store, target, &owned, &mut redacting, on_fallback);
-    r.map_err(|e| redact_password_text(&e, &secret))
-}
-
-fn apply_offline_loaded(
-    store: char,
-    target: char,
-    task: &crate::deploy::Task,
-    log: &mut dyn FnMut(&str),
-    on_fallback: &mut dyn FnMut(),
-) -> Result<(), String> {
-    if task.install.is_empty() {
-        return Ok(());
-    }
-    let fallback = format!("{store}:{REG_BACKUP_SUBDIR}");
-    let (primary, resolution_fell_back) = reg_backup_primary_ex(store, target, &task.install, log);
-    if resolution_fell_back {
-        on_fallback();
-    }
-    let backup = RegBackupPlan::new(primary.clone(), fallback, Box::new(on_fallback));
-    log(&format!("注册表备份位置：{primary}"));
-    log("开始应用高级安装选项…");
-    // unattend 事务：只有整个高级选项应用成功才 disarm；后续任何一步失败都删除/恢复 unattend。
-    let mut unattend_guard = apply_unattend_and_basic(target, task, &backup, log)?;
-    let r = (|| -> Result<(), String> {
-        apply_switches(target, task, &backup, log)?;
-        #[cfg(windows)]
-        for f in &task.install.reg_files {
-            // 缺失的 .reg 文件不能被静默跳过（否则安装成功但注册表项并未写入）。
-            if let Some(p) = reg_file_for_apply(store, f)? {
-                apply_reg_file(target, &p, &backup, log)?;
-            }
-        }
-        setup_hooks(store, target, &task.install, &backup, log)?;
-        if let Some(h) = task.install.hook_after_apply.as_ref() {
-            run_after_apply_hook(store, target, h, log)?;
-        }
-        Ok(())
-    })();
-    match r {
-        Ok(()) => {
-            log("高级安装选项已应用");
-            unattend_guard.disarm();
-            if task.install.unattended {
-                crate::log::info(
-                    "unattended",
-                    "无人值守配置应用成功；重启后由 OOBE 跳过设置，并在首次登录后清理、写完成记录",
-                );
-            }
-            Ok(())
-        }
-        Err(e) => {
-            // 若已把自动登录明文密码写入离线 SOFTWARE hive，失败路径先尝试回滚（不掩盖原错误）。
-            if task.install.unattended && !task.install.effective_username().is_empty() {
-                clear_autologon_registry(target, &backup, log);
-            }
-            Err(e)
-        }
-    }
-}
-
 /// 失败回滚：清除本次写入离线 SOFTWARE hive 的自动登录密码/开关。
 /// 重新加载同一 hive 不会覆盖已有备份（backup_hive_once 不覆盖已存在的合法备份）。
 fn clear_autologon_registry(target: char, backup: &RegBackupPlan<'_>, log: &mut dyn FnMut(&str)) {
@@ -1316,7 +1235,19 @@ fn build_unattend_winntsetup(target_arch: &str, opt: &InstallOptions) -> Option<
         "      </OOBE>\n"
     ));
     let winlogon = r#"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"#;
-    let cmds: Vec<(String, String)> = vec![
+    let mut cmds: Vec<(String, String)> = Vec::new();
+    // 固定顺序：SetupComplete 执行 F2 → 自动登录 → FirstLogonCommands/RunOnce 执行 F3
+    // → 首次登录最后执行自动登录清理（F3 必须排在清理命令之前）。
+    if let Some(h) = opt.hook_first_logon.as_ref().filter(|h| !h.is_empty()) {
+        let wrapper = f3_wrapper_name(h);
+        cmds.push((
+            "执行 F3 首次登录命令".into(),
+            format!(
+                r#"cmd.exe /c if exist "%SystemDrive%\Windows\Setup\Scripts\Palingenesis\{wrapper}" call "%SystemDrive%\Windows\Setup\Scripts\Palingenesis\{wrapper}""#
+            ),
+        ));
+    }
+    cmds.extend([
         ("关闭密码过期".into(), "net accounts /maxpwage:unlimited".into()),
         (
             "清除自动登录".into(),
@@ -1338,7 +1269,7 @@ fn build_unattend_winntsetup(target_arch: &str, opt: &InstallOptions) -> Option<
             "记录无人值守完成".into(),
             r#"cmd.exe /c if not exist "%SystemDrive%\Palingenesis" mkdir "%SystemDrive%\Palingenesis" & echo ok %DATE% %TIME% > "%SystemDrive%\Palingenesis\unattended-ok.txt""#.into(),
         ),
-    ];
+    ]);
     oobe.push_str(&first_logon_commands(&cmds));
     let arch = arch_name(target_arch);
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n");
@@ -1361,6 +1292,16 @@ fn arch_name(target_arch: &str) -> &'static str {
         "arm64" => "arm64",
         _ => "amd64",
     }
+}
+
+/// F3 统一包装脚本文件名（setup_hook_f3 与 unattend FirstLogonCommands 共用同一命名）。
+fn f3_wrapper_name(h: &HookCmd) -> String {
+    let resolved = h.cmd.trim();
+    let name = Path::new(resolved)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("first-logon.cmd");
+    format!("f3_{name}.run.cmd")
 }
 
 fn first_logon_commands(cmds: &[(String, String)]) -> String {
@@ -1522,18 +1463,8 @@ fn apply_unattend_and_basic(
         );
             std::fs::write(&cleanup, body.as_bytes())
                 .map_err(|e| format!("写自动登录清理脚本失败：{e}"))?;
-            let def = Hive::load(
-                target,
-                "Users\\Default\\NTUSER.DAT",
-                "PalOptDefault",
-                backup,
-                log,
-            )?;
-            def.set_string(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
-            "PalingenesisClearAutoLogon",
-            "cmd.exe /c %SystemDrive%\\Windows\\Setup\\Scripts\\Palingenesis\\clear-autologon.cmd",
-        )?;
+            // 自动登录清理排在 F3 之后（FirstLogonCommands 里 F3 已排在最前；收尾器
+            // AutoLogonClean 任务也在 F3 之后执行），不再单独登记会乱序的 RunOnce 项。
             Ok(())
         })();
         if let Err(e) = r {
@@ -1544,105 +1475,6 @@ fn apply_unattend_and_basic(
     // 交给外层 apply_offline_loaded：只有整个高级选项应用成功才 disarm；
     // 后续 .reg / 钩子失败时由 Drop 删除/恢复 unattend。
     Ok(unattend_guard)
-}
-
-fn apply_switches(
-    target: char,
-    task: &crate::deploy::Task,
-    backup: &RegBackupPlan<'_>,
-    log: &mut dyn FnMut(&str),
-) -> Result<(), String> {
-    let opt = &task.install;
-    if opt.desktop_this_pc {
-        let h = Hive::load(
-            target,
-            "Users\\Default\\NTUSER.DAT",
-            "PalOptDefault",
-            backup,
-            log,
-        )?;
-        for k in [
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\ClassicStartMenu",
-        ] {
-            h.set_dword(k, "{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 0)?;
-        }
-        log("已设置：桌面显示「此电脑」图标");
-    }
-    if opt.disable_uac {
-        let h = Hive::load(
-            target,
-            "Windows\\System32\\config\\SOFTWARE",
-            "PalOptSoftware",
-            backup,
-            log,
-        )?;
-        let k = "Microsoft\\Windows\\CurrentVersion\\Policies\\System";
-        h.set_dword(k, "EnableLUA", 0)?;
-        h.set_dword(k, "ConsentPromptBehaviorAdmin", 0)?;
-        h.set_dword(k, "PromptOnSecureDesktop", 0)?;
-        log("已设置：禁用 UAC");
-    }
-    if opt.block_bitlocker_auto {
-        let h = Hive::load(
-            target,
-            "Windows\\System32\\config\\SYSTEM",
-            "PalOptSystem",
-            backup,
-            log,
-        )?;
-        let cs = control_set_name(h.get_dword("Select", "Current"));
-        h.set_dword(
-            &format!("{cs}\\Control\\BitLocker"),
-            "PreventDeviceEncryption",
-            1,
-        )?;
-        log(&format!("已设置：关闭 BitLocker 自动加密（{cs}）"));
-    }
-    let win11 = crate::drivers::TargetOs::from_version(task.target_os_major, task.target_os_build)
-        == crate::drivers::TargetOs::Win11;
-    if opt.bypass_nro && !opt.unattended {
-        if win11 {
-            let h = Hive::load(
-                target,
-                "Windows\\System32\\config\\SOFTWARE",
-                "PalOptSoftware",
-                backup,
-                log,
-            )?;
-            h.set_dword("Microsoft\\Windows\\CurrentVersion\\OOBE", "BypassNRO", 1)?;
-            log("已设置：绕过 Win11 联网账户要求（BypassNRO）");
-        } else {
-            log("跳过：绕过联网账户要求仅适用于 Windows 11");
-        }
-    } else if opt.bypass_nro {
-        log("跳过：无人值守已开启，不再写 BypassNRO（二选一）");
-    }
-    if opt.bypass_win11_hw {
-        if win11 {
-            let h = Hive::load(
-                target,
-                "Windows\\System32\\config\\SYSTEM",
-                "PalOptSystem",
-                backup,
-                log,
-            )?;
-            let k = "Setup\\LabConfig";
-            for name in [
-                "BypassTPMCheck",
-                "BypassSecureBootCheck",
-                "BypassRAMCheck",
-                "BypassStorageCheck",
-                "BypassCPUCheck",
-            ] {
-                h.set_dword(k, name, 1)?;
-            }
-            log("已设置：绕过 Win11 硬件限制（LabConfig）");
-        } else {
-            log("跳过：绕过硬件检查仅适用于 Windows 11");
-        }
-    }
-    Ok(())
 }
 
 /// 读取离线 SYSTEM hive 的 `Select\Current` 后换算活动 ControlSet 名称。
@@ -2318,93 +2150,99 @@ fn hook_invocation(rel_under_scripts: &str, args: &str) -> String {
     }
 }
 
-fn setup_hooks(
+fn setup_hook_f2(
     store: char,
     target: char,
-    install: &InstallOptions,
+    h: &HookCmd,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let scripts = format!("{target}:\\Windows\\Setup\\Scripts");
+    let pal = format!("{scripts}\\Palingenesis");
+    std::fs::create_dir_all(&pal).map_err(|e| e.to_string())?;
+    let resolved = resolve_store_path(store, &h.cmd);
+    let src = Path::new(resolved.as_str());
+    let name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("setup-hook.cmd");
+    let rel = format!("Palingenesis\\f2_{name}");
+    let dst = format!("{scripts}\\{rel}");
+    if let Some(d) = Path::new(&dst).parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    std::fs::copy(src, &dst).map_err(|e| format!("复制 F2 钩子失败：{e}"))?;
+    let setup_cmd = format!("{scripts}\\SetupComplete.cmd");
+    // F2 使用独立标记块按字节追加，绝不覆盖已有内容，也不碰内部 SYSTEM 引导块。
+    let body = crate::postboot::f2_marker_body(&hook_invocation(&rel, &h.args));
+    crate::postboot::append_marker_block(
+        Path::new(&setup_cmd),
+        crate::postboot::F2_BEGIN,
+        crate::postboot::F2_END,
+        &body,
+    )
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&dst);
+        format!("写入 F2 标记块失败：{e}")
+    })?;
+    log(&format!("F2：已写入 {setup_cmd}（{rel}，独立标记块）"));
+    Ok(())
+}
+
+fn setup_hook_f3(
+    store: char,
+    target: char,
+    h: &HookCmd,
+    unattended: bool,
     backup: &RegBackupPlan<'_>,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let scripts = format!("{target}:\\Windows\\Setup\\Scripts");
     let pal = format!("{scripts}\\Palingenesis");
-    // F2
-    if let Some(h) = install.hook_setup.as_ref().filter(|h| !h.is_empty()) {
-        std::fs::create_dir_all(&pal).map_err(|e| e.to_string())?;
-        let resolved = resolve_store_path(store, &h.cmd);
-        let src = Path::new(resolved.as_str());
-        let name = src
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("setup-hook.cmd");
-        let rel = format!("Palingenesis\\f2_{name}");
-        let dst = format!("{scripts}\\{rel}");
-        if let Some(d) = Path::new(&dst).parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        std::fs::copy(src, &dst).map_err(|e| format!("复制 F2 钩子失败：{e}"))?;
-        let setup_cmd = format!("{scripts}\\SetupComplete.cmd");
-        // 按字节追加，避免原文件非 UTF-8 时被 read_to_string 静默当成空文件覆盖。
-        let mut bytes = match std::fs::read(&setup_cmd) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"@echo off\r\n".to_vec(),
-            Err(e) => return Err(format!("读取 {setup_cmd} 失败：{e}")),
-        };
-        if !bytes.ends_with(b"\n") {
-            bytes.extend_from_slice(b"\r\n");
-        }
-        bytes.extend_from_slice(
-            format!(
-                "{} >> \"%SystemDrive%\\Palingenesis-hook.log\" 2>&1\r\n",
-                hook_invocation(&rel, &h.args)
-            )
-            .as_bytes(),
-        );
-        std::fs::write(&setup_cmd, &bytes).map_err(|e| e.to_string())?;
-        log(&format!("F2：已写入 {setup_cmd}（{rel}）"));
+    std::fs::create_dir_all(&pal).map_err(|e| e.to_string())?;
+    let resolved = resolve_store_path(store, &h.cmd);
+    let src = Path::new(resolved.as_str());
+    let name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("first-logon.cmd");
+    let rel = format!("Palingenesis\\f3_{name}");
+    let dst = format!("{scripts}\\{rel}");
+    if let Some(d) = Path::new(&dst).parent() {
+        let _ = std::fs::create_dir_all(d);
     }
-    // F3
-    if let Some(h) = install.hook_first_logon.as_ref().filter(|h| !h.is_empty()) {
-        std::fs::create_dir_all(&pal).map_err(|e| e.to_string())?;
-        let resolved = resolve_store_path(store, &h.cmd);
-        let src = Path::new(resolved.as_str());
-        let name = src
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("first-logon.cmd");
-        let rel = format!("Palingenesis\\f3_{name}");
-        let dst = format!("{scripts}\\{rel}");
-        if let Some(d) = Path::new(&dst).parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        std::fs::copy(src, &dst).map_err(|e| format!("复制 F3 钩子失败：{e}"))?;
-        // 用同目录的包装脚本把输出重定向到用户可写目录，避免 RunOnce 命令里嵌套引号。
-        let wrapper_name = format!("f3_{name}.run.cmd");
-        let wrapper = format!("{pal}\\{wrapper_name}");
-        let inner = hook_invocation(&format!("f3_{name}"), &h.args);
-        let body = format!(
-            "@echo off\r\n{} >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\" 2>&1\r\n",
-            inner
-        );
-        std::fs::write(&wrapper, body.as_bytes())
-            .map_err(|e| format!("写 F3 包装脚本失败：{e}"))?;
-        let run = format!(
-            "cmd.exe /c \"%SystemDrive%\\Windows\\Setup\\Scripts\\Palingenesis\\{wrapper_name}\""
-        );
-        let hive = Hive::load(
-            target,
-            "Users\\Default\\NTUSER.DAT",
-            "PalOptDefault",
-            backup,
-            log,
-        )?;
-        hive.set_string(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
-            "PalingenesisFirstLogon",
-            &run,
-        )?;
-        log(&format!("F3：RunOnce 已设置（{rel}）"));
+    std::fs::copy(src, &dst).map_err(|e| format!("复制 F3 钩子失败：{e}"))?;
+    // 用同目录的包装脚本把输出重定向到用户可写目录，避免 RunOnce 命令里嵌套引号。
+    let wrapper_name = f3_wrapper_name(h);
+    let wrapper = format!("{pal}\\{wrapper_name}");
+    let inner = hook_invocation(&format!("f3_{name}"), &h.args);
+    let body = format!(
+        "@echo off\r\n{} >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\" 2>&1\r\n",
+        inner
+    );
+    std::fs::write(&wrapper, body.as_bytes())
+        .map_err(|e| format!("写 F3 包装脚本失败：{e}"))?;
+    if unattended {
+        // 无人值守：F3 已登记在 unattend FirstLogonCommands（排在自动登录清理之前），
+        // 不再重复登记 RunOnce，避免首次登录执行两次。
+        log(&format!("F3：已由 FirstLogonCommands 登记（{rel}）"));
+        return Ok(());
     }
-    let _ = store;
+    let run = format!(
+        "cmd.exe /c \"%SystemDrive%\\Windows\\Setup\\Scripts\\Palingenesis\\{wrapper_name}\""
+    );
+    let hive = Hive::load(
+        target,
+        "Users\\Default\\NTUSER.DAT",
+        "PalOptDefault",
+        backup,
+        log,
+    )?;
+    hive.set_string(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+        "PalingenesisFirstLogon",
+        &run,
+    )?;
+    log(&format!("F3：RunOnce 已设置（{rel}）"));
     Ok(())
 }
 
@@ -2445,10 +2283,686 @@ fn reg_backup_primary_ex(
     }
 }
 
-/// 应用高级安装选项（unattend / 离线注册表 / .reg / 钩子）。
-///
-/// `on_fallback` 在注册表备份目录自动回退到存储分区默认目录时立即调用（供界面把
-/// 当前动作行改为 `REG_FALLBACK_RUNTIME_MSG`）；详细原因仍由 `log` 落盘。
+// ---------------------------------------------------------------- 高级选项动态计划与独立事务
+
+/// 高级选项执行阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvPhase {
+    /// PE 内执行/写入（计入第 3 张卡 PE 进度）
+    Pe,
+    /// PE 内附加操作（PE 修复箱主体；计入第 3 张卡）
+    PeAux,
+    /// 进入系统后执行（PE 只登记，不占 PE 进度、不阻塞重启）
+    Postboot,
+}
+
+/// 单项高级选项状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvStatus {
+    Pending,
+    Running,
+    Done,
+    Skipped,
+    Failed,
+    Waiting,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdvItem {
+    pub id: String,
+    pub name: String,
+    pub phase: AdvPhase,
+    pub status: AdvStatus,
+    pub detail: String,
+    pub error: Option<String>,
+    pub irreversible: bool,
+}
+
+impl AdvItem {
+    fn new(id: &str, name: &str, phase: AdvPhase, detail: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            phase,
+            status: AdvStatus::Pending,
+            detail: detail.to_string(),
+            error: None,
+            irreversible: false,
+        }
+    }
+    pub fn is_pe_item(&self) -> bool {
+        self.phase != AdvPhase::Postboot
+    }
+    /// 需要 PE 内执行/写入的工作：PE 内高级选项、附加操作，以及 F2/F3 的挂接/登记。
+    pub fn needs_pe_work(&self) -> bool {
+        self.is_pe_item() || matches!(self.id.as_str(), "hook_f2" | "hook_f3")
+    }
+    pub fn is_failed(&self) -> bool {
+        self.status == AdvStatus::Failed
+    }
+    pub fn is_skipped(&self) -> bool {
+        self.status == AdvStatus::Skipped
+    }
+    pub fn is_done(&self) -> bool {
+        self.status == AdvStatus::Done
+    }
+}
+
+/// 按已勾选高级选项 + 运行方案生成动态计划（未勾选项不出现）。
+/// 全开冲突：无人值守优先，BypassNRO 标“跳过 · 与无人值守二选一”，不计失败。
+pub fn build_advanced_plan(task: &crate::deploy::Task) -> Vec<AdvItem> {
+    let opt = &task.install;
+    let win11 = crate::drivers::TargetOs::from_version(task.target_os_major, task.target_os_build)
+        == crate::drivers::TargetOs::Win11;
+    let mut v: Vec<AdvItem> = Vec::new();
+    let mut push = |item: AdvItem| v.push(item);
+
+    let has_driver = !task.custom_driver_dir.trim().is_empty()
+        || task.custom_drivers_staged && task.install.force_nvme
+        || task.install.force_nvme
+        || task.install.force_usb3_all
+        || task.install.force_storage_controller;
+    if has_driver {
+        push(AdvItem::new(
+            "driver_f5",
+            "自定义驱动 F5",
+            AdvPhase::Pe,
+            "等待确认",
+        ));
+    }
+    if opt.unattended {
+        let user = opt.effective_username();
+        let user = if user.is_empty() { "Administrator" } else { user };
+        push(AdvItem::new(
+            "unattended",
+            &format!("无人值守（{user}）"),
+            AdvPhase::Pe,
+            "等待确认",
+        ));
+    }
+    if opt.desktop_this_pc {
+        push(AdvItem::new(
+            "desktop_icon",
+            "桌面显示「此电脑」图标",
+            AdvPhase::Pe,
+            "等待确认",
+        ));
+    }
+    if opt.disable_uac {
+        push(AdvItem::new("uac_off", "禁用 UAC", AdvPhase::Pe, "等待确认"));
+    }
+    if opt.block_bitlocker_auto {
+        push(AdvItem::new(
+            "bitlocker_off",
+            "关闭 BitLocker 自动加密",
+            AdvPhase::Pe,
+            "等待确认",
+        ));
+    }
+    if opt.bypass_win11_hw {
+        push(AdvItem::new(
+            "win11_bypass",
+            "绕过 Win11 硬件限制",
+            AdvPhase::Pe,
+            "等待确认",
+        ));
+    }
+    if opt.bypass_nro || opt.bypass_nro_conflict {
+        let mut it = AdvItem::new(
+            "bypass_nro",
+            "跳过 Win11 联网账户要求",
+            AdvPhase::Pe,
+            "等待确认",
+        );
+        if opt.unattended || opt.bypass_nro_conflict {
+            it.status = AdvStatus::Skipped;
+            it.detail = "跳过 · 与无人值守二选一".into();
+        }
+        push(it);
+    }
+    if !opt.reg_files.is_empty() {
+        push(AdvItem::new(
+            "reg_import",
+            &format!("导入注册表（{} 个文件）", opt.reg_files.len()),
+            AdvPhase::Pe,
+            "等待确认",
+        ));
+    }
+    // 顺序：F2/F3 脚本复制与任务登记 → F1 安装后命令 → PE 修复箱主体。
+    if opt.hook_setup.as_ref().is_some_and(|h| !h.is_empty()) {
+        let mut it = AdvItem::new(
+            "hook_f2",
+            "F2 系统部署中运行命令",
+            AdvPhase::Postboot,
+            "待首次启动 · SetupComplete.cmd 已挂接",
+        );
+        it.status = AdvStatus::Waiting;
+        push(it);
+    }
+    if opt
+        .hook_first_logon
+        .as_ref()
+        .is_some_and(|h| !h.is_empty())
+    {
+        let mut it = AdvItem::new(
+            "hook_f3",
+            "F3 首次进桌面运行命令",
+            AdvPhase::Postboot,
+            "待首次登录 · RunOnce 已登记",
+        );
+        it.status = AdvStatus::Waiting;
+        push(it);
+    }
+    if opt
+        .hook_after_apply
+        .as_ref()
+        .is_some_and(|h| !h.is_empty())
+    {
+        push(AdvItem::new(
+            "hook_f1",
+            "F1 安装后运行命令",
+            AdvPhase::Pe,
+            "等待确认",
+        ));
+    }
+    if opt.pe_rescue || task.pe_rescue_enabled {
+        push(AdvItem::new(
+            "pe_rescue",
+            "注入 PE 修复箱",
+            AdvPhase::PeAux,
+            "等待确认",
+        ));
+    }
+    if opt.unattended {
+        let mut it = AdvItem::new(
+            "auto_logon_clean",
+            "自动登录清理",
+            AdvPhase::Postboot,
+            "待首次登录 · 最后执行",
+        );
+        it.status = AdvStatus::Waiting;
+        push(it);
+    }
+    if opt.pe_rescue || task.pe_rescue_enabled {
+        let mut it = AdvItem::new(
+            "pe_rescue_clean",
+            "PE 修复箱首次启动自清理",
+            AdvPhase::Postboot,
+            "待新系统首次启动",
+        );
+        it.status = AdvStatus::Waiting;
+        push(it);
+    }
+    if opt.clear_other_disks {
+        let mut it = AdvItem::new(
+            "clear_disks",
+            "清空其他硬盘",
+            AdvPhase::Postboot,
+            "待进入新系统后执行 · 系统端重新校验保护盘",
+        );
+        it.status = AdvStatus::Waiting;
+        it.irreversible = true;
+        push(it);
+    }
+    if opt.single_c_plan2 {
+        let mut it = AdvItem::new(
+            "merge_d",
+            "D 分区融回 C（方案②）",
+            AdvPhase::Postboot,
+            "待进入系统后执行 · 日志回写校验后删除 D 并扩展 C",
+        );
+        it.status = AdvStatus::Waiting;
+        push(it);
+    }
+    if opt.full_disk_wipe {
+        let mut it = AdvItem::new(
+            "escort",
+            "全盘清理软件护航",
+            AdvPhase::Postboot,
+            "待进入系统后执行 · 先保日志与 escort 再清盘",
+        );
+        it.status = AdvStatus::Waiting;
+        it.irreversible = true;
+        push(it);
+    }
+    let _ = win11;
+    if task.advanced_cancelled {
+        for it in &mut v {
+            it.status = AdvStatus::Skipped;
+            it.detail = "跳过 · 用户取消高级选项".into();
+        }
+    }
+    v
+}
+
+/// 是否有任何需要 PE 内执行/写入的项（含 F2/F3 挂接登记；用于第 3 张卡流程判断）。
+pub fn has_pe_advanced_items(items: &[AdvItem]) -> bool {
+    items.iter().any(|i| {
+        i.needs_pe_work() && matches!(i.status, AdvStatus::Pending | AdvStatus::Waiting)
+    })
+}
+
+/// 是否有任何已勾选高级选项或附加操作（含进入系统后任务）。
+pub fn has_any_advanced_items(items: &[AdvItem]) -> bool {
+    !items.is_empty()
+}
+
+/// 单项事务快照：执行前复制可能被修改的 hive，失败时只恢复本项涉及的文件，
+/// 保留此前已成功项对共享 hive 的修改（不覆盖其他项）。
+struct HiveTx {
+    dir: PathBuf,
+    saved: Vec<(PathBuf, PathBuf)>,
+}
+
+impl HiveTx {
+    fn begin(target: char, rels: &[&str]) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "pal-hivetx-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建 hive 事务快照目录失败：{e}"))?;
+        let mut saved = Vec::new();
+        for (i, rel) in rels.iter().enumerate() {
+            let src = PathBuf::from(format!("{target}:\\{rel}"));
+            if !src.is_file() {
+                continue;
+            }
+            let dst = dir.join(format!("{i}.hive"));
+            std::fs::copy(&src, &dst)
+                .map_err(|e| format!("快照 {src:?} 失败：{e}"))?;
+            saved.push((src, dst));
+        }
+        Ok(Self { dir, saved })
+    }
+
+    fn rollback(&self, log: &mut dyn FnMut(&str)) {
+        for (src, bak) in &self.saved {
+            match std::fs::copy(bak, src) {
+                Ok(_) => log(&format!("已回滚本项 hive 修改：{}", src.display())),
+                Err(e) => log(&format!("[!] 回滚 hive {} 失败：{e}", src.display())),
+            }
+        }
+    }
+}
+
+impl Drop for HiveTx {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const HIVE_SOFTWARE: &str = "Windows\\System32\\config\\SOFTWARE";
+const HIVE_SYSTEM: &str = "Windows\\System32\\config\\SYSTEM";
+const HIVE_DEFAULT_USER: &str = "Users\\Default\\NTUSER.DAT";
+const HIVE_DEFAULT_CFG: &str = "Windows\\System32\\config\\DEFAULT";
+
+fn run_tx_item<F>(
+    target: char,
+    rels: &[&str],
+    log: &mut dyn FnMut(&str),
+    f: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&mut dyn FnMut(&str)) -> Result<(), String>,
+{
+    let tx = HiveTx::begin(target, rels)?;
+    let r = f(log);
+    if r.is_err() {
+        tx.rollback(log);
+    }
+    r
+}
+
+fn apply_desktop_this_pc(
+    target: char,
+    backup: &RegBackupPlan<'_>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let h = Hive::load(target, HIVE_DEFAULT_USER, "PalOptDefault", backup, log)?;
+    for k in [
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\ClassicStartMenu",
+    ] {
+        h.set_dword(k, "{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 0)?;
+    }
+    log("已设置：桌面显示「此电脑」图标");
+    Ok(())
+}
+
+fn apply_disable_uac(
+    target: char,
+    backup: &RegBackupPlan<'_>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let h = Hive::load(target, HIVE_SOFTWARE, "PalOptSoftware", backup, log)?;
+    let k = "Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+    h.set_dword(k, "EnableLUA", 0)?;
+    h.set_dword(k, "ConsentPromptBehaviorAdmin", 0)?;
+    h.set_dword(k, "PromptOnSecureDesktop", 0)?;
+    log("已设置：禁用 UAC");
+    Ok(())
+}
+
+fn apply_block_bitlocker_auto(
+    target: char,
+    backup: &RegBackupPlan<'_>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let h = Hive::load(target, HIVE_SYSTEM, "PalOptSystem", backup, log)?;
+    let cs = control_set_name(h.get_dword("Select", "Current"));
+    h.set_dword(
+        &format!("{cs}\\Control\\BitLocker"),
+        "PreventDeviceEncryption",
+        1,
+    )?;
+    log(&format!("已设置：关闭 BitLocker 自动加密（{cs}）"));
+    Ok(())
+}
+
+fn apply_bypass_nro(
+    target: char,
+    backup: &RegBackupPlan<'_>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let h = Hive::load(target, HIVE_SOFTWARE, "PalOptSoftware", backup, log)?;
+    h.set_dword("Microsoft\\Windows\\CurrentVersion\\OOBE", "BypassNRO", 1)?;
+    log("已设置：绕过 Win11 联网账户要求（BypassNRO）");
+    Ok(())
+}
+
+fn apply_bypass_win11_hw(
+    target: char,
+    backup: &RegBackupPlan<'_>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let h = Hive::load(target, HIVE_SYSTEM, "PalOptSystem", backup, log)?;
+    let k = "Setup\\LabConfig";
+    for name in [
+        "BypassTPMCheck",
+        "BypassSecureBootCheck",
+        "BypassRAMCheck",
+        "BypassStorageCheck",
+        "BypassCPUCheck",
+    ] {
+        h.set_dword(k, name, 1)?;
+    }
+    log("已设置：绕过 Win11 硬件限制（LabConfig）");
+    Ok(())
+}
+
+/// 执行全部 PE 内高级选项，逐项独立事务/回退，任何单项失败只记录本项，绝不返回 Err。
+/// 进入系统后任务只登记为 Waiting（不占 PE 进度）。
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+pub fn apply_advanced_options(
+    store: char,
+    target: char,
+    task: &crate::deploy::Task,
+    log: &mut dyn FnMut(&str),
+    on_fallback: &mut dyn FnMut(),
+    mut on_item: impl FnMut(&AdvItem),
+) -> Vec<AdvItem> {
+    let mut items = build_advanced_plan(task);
+    if items.is_empty() {
+        return items;
+    }
+    let mut owned = task.clone();
+    owned.install.normalize_unattended();
+    if owned.install.unattended && owned.install.username.trim().is_empty() {
+        owned.install.username = "Administrator".into();
+    }
+    let secret = if owned.install.password.is_empty() {
+        take_staged_password(store).ok().flatten().unwrap_or_default()
+    } else {
+        cleanup_password_secret(store);
+        owned.install.password.clone()
+    };
+    if !secret.is_empty() {
+        owned.install.password = secret.clone();
+    }
+    let mut raw_log = |s: &str| {
+        let clean = redact_password_text(s, &secret);
+        log(&clean);
+    };
+    let log = &mut raw_log;
+    let fallback = format!("{store}:{REG_BACKUP_SUBDIR}");
+    let (primary, resolution_fell_back) =
+        reg_backup_primary_ex(store, target, &owned.install, log);
+    if resolution_fell_back {
+        on_fallback();
+    }
+    let backup = RegBackupPlan::new(primary.clone(), fallback, Box::new(on_fallback));
+    log(&format!("注册表备份位置：{primary}"));
+    log("开始按动态计划执行 PE 内高级选项（逐项独立事务）…");
+
+    let win11 = crate::drivers::TargetOs::from_version(task.target_os_major, task.target_os_build)
+        == crate::drivers::TargetOs::Win11;
+    let mut unattended_ok = true;
+
+    for idx in 0..items.len() {
+        let id = items[idx].id.clone();
+        // 进入系统后任务默认只登记等待；其中 F2/F3 必须在 PE 内完成脚本复制与挂接/登记。
+        if !items[idx].is_pe_item() {
+            let is_hook_reg = matches!(id.as_str(), "hook_f2" | "hook_f3")
+                && items[idx].status == AdvStatus::Waiting;
+            if !is_hook_reg {
+                on_item(&items[idx]);
+                continue;
+            }
+            items[idx].status = AdvStatus::Running;
+            on_item(&items[idx]);
+            let reg: Result<String, String> = match id.as_str() {
+                "hook_f2" => {
+                    if let Some(h) = owned.install.hook_setup.as_ref().filter(|h| !h.is_empty()) {
+                        setup_hook_f2(store, target, h, log)
+                            .map(|_| "待首次启动 · SetupComplete.cmd 已挂接".to_string())
+                    } else {
+                        Ok("待首次启动 · 未配置".into())
+                    }
+                }
+                "hook_f3" => {
+                    if let Some(h) = owned
+                        .install
+                        .hook_first_logon
+                        .as_ref()
+                        .filter(|h| !h.is_empty())
+                    {
+                        run_tx_item(target, &[HIVE_DEFAULT_USER], log, |l| {
+                            setup_hook_f3(store, target, h, owned.install.unattended, &backup, l)
+                        })
+                        .map(|_| {
+                            if owned.install.unattended {
+                                "待首次登录 · FirstLogonCommands 已登记（在自动登录清理之前执行）".to_string()
+                            } else {
+                                "待首次登录 · RunOnce 已登记".to_string()
+                            }
+                        })
+                    } else {
+                        Ok("待首次登录 · 未配置".into())
+                    }
+                }
+                _ => Ok(String::new()),
+            };
+            match reg {
+                Ok(detail) => {
+                    items[idx].status = AdvStatus::Waiting;
+                    items[idx].detail = detail;
+                }
+                Err(e) => {
+                    items[idx].status = AdvStatus::Failed;
+                    items[idx].detail = if id == "hook_f2" {
+                        "失败 · 已移除本项脚本片段".into()
+                    } else {
+                        "失败 · 提交任务列表失败，已移除".into()
+                    };
+                    items[idx].error = Some(e.clone());
+                    log(&format!(
+                        "[高级选项] {} 挂接失败（仅记录本项，继续后续项）：{e}",
+                        items[idx].name
+                    ));
+                }
+            }
+            on_item(&items[idx]);
+            continue;
+        }
+        if items[idx].status != AdvStatus::Pending {
+            on_item(&items[idx]);
+            continue;
+        }
+        items[idx].status = AdvStatus::Running;
+        on_item(&items[idx]);
+        let r: Result<String, String> = match id.as_str() {
+            "unattended" => {
+                let tx = HiveTx::begin(target, &[HIVE_SOFTWARE, HIVE_SYSTEM]).ok();
+                match apply_unattend_and_basic(target, &owned, &backup, log) {
+                    Ok(mut guard) => {
+                        guard.disarm();
+                        Ok("完成 · PE 写 unattend.xml".into())
+                    }
+                    Err(e) => {
+                        unattended_ok = false;
+                        // 独立事务回滚：恢复本项执行前的 hive 快照（不覆盖其他已成功项），
+                        // 快照不可用时至少清掉本次写入的自动登录密码。
+                        if let Some(tx) = tx {
+                            tx.rollback(log);
+                        } else {
+                            clear_autologon_registry(target, &backup, log);
+                        }
+                        Err(format!("失败 · 回退手动 OOBE（{e}）"))
+                    }
+                }
+            }
+            "desktop_icon" => run_tx_item(target, &[HIVE_DEFAULT_USER], log, |l| {
+                apply_desktop_this_pc(target, &backup, l)
+            })
+            .map(|_| "完成 · PE 写默认用户 hive".into()),
+            "uac_off" => run_tx_item(target, &[HIVE_SOFTWARE], log, |l| {
+                apply_disable_uac(target, &backup, l)
+            })
+            .map(|_| "完成 · PE 写 SOFTWARE hive".into()),
+            "bitlocker_off" => run_tx_item(target, &[HIVE_SYSTEM], log, |l| {
+                apply_block_bitlocker_auto(target, &backup, l)
+            })
+            .map(|_| "完成 · PE 写 SYSTEM hive".into()),
+            "win11_bypass" => {
+                if win11 {
+                    run_tx_item(target, &[HIVE_SYSTEM], log, |l| {
+                        apply_bypass_win11_hw(target, &backup, l)
+                    })
+                    .map(|_| "完成 · PE 写 LabConfig".into())
+                } else {
+                    Ok("__SKIP__跳过 · 仅适用于 Win11 镜像".into())
+                }
+            }
+            "bypass_nro" => {
+                if owned.install.unattended {
+                    Ok("__SKIP__跳过 · 与无人值守二选一".into())
+                } else if win11 {
+                    run_tx_item(target, &[HIVE_SOFTWARE], log, |l| {
+                        apply_bypass_nro(target, &backup, l)
+                    })
+                    .map(|_| "完成 · PE 写 BypassNRO".into())
+                } else {
+                    Ok("__SKIP__跳过 · 仅适用于 Win11 镜像".into())
+                }
+            }
+            "reg_import" => run_tx_item(
+                target,
+                &[HIVE_SOFTWARE, HIVE_SYSTEM, HIVE_DEFAULT_USER, HIVE_DEFAULT_CFG],
+                log,
+                |l| {
+                    for f in &owned.install.reg_files {
+                        if f.trim().is_empty() {
+                            continue;
+                        }
+                        let p = reg_file_for_apply(store, f)?
+                            .ok_or_else(|| format!("缺少注册表文件：{f}"))?;
+                        apply_reg_file(target, &p, &backup, l)?;
+                    }
+                    Ok(())
+                },
+            )
+            .map(|_| format!("完成 · PE 离线导入（{} 个文件）", owned.install.reg_files.len())),
+            "hook_f1" => {
+                if let Some(h) = owned.install.hook_after_apply.as_ref() {
+                    run_after_apply_hook(store, target, h, log)
+                        .map(|_| "完成 · PE 立即执行".to_string())
+                } else {
+                    Ok("__SKIP__跳过 · 未配置".into())
+                }
+            }
+            "driver_f5" => {
+                let mut driver_log = |s: &str| log(s);
+                crate::deploy::apply_offline_drivers(store, target, &owned, &mut driver_log)
+                    .map(|_| "完成 · PE 离线注入".to_string())
+            }
+            "pe_rescue" => {
+                let mut rescue_log = |s: &str| log(s);
+                crate::deploy::install_pe_rescue(store, target, &owned, &mut rescue_log)
+                    .map(|_| "完成 · 已写入 PE 修复入口".to_string())
+            }
+            _ => Ok("__SKIP__跳过 · 未识别项".into()),
+        };
+        match r {
+            Ok(msg) if msg.starts_with("__SKIP__") => {
+                items[idx].status = AdvStatus::Skipped;
+                items[idx].detail = msg["__SKIP__".len()..].to_string();
+            }
+            Ok(msg) => {
+                items[idx].status = AdvStatus::Done;
+                items[idx].detail = msg;
+            }
+            Err(e) => {
+                items[idx].status = AdvStatus::Failed;
+                items[idx].detail = "失败 · 已回退本项".to_string();
+                items[idx].error = Some(e.clone());
+                log(&format!("[高级选项] {} 失败（仅记录本项，继续后续项）：{e}", items[idx].name));
+            }
+        }
+        on_item(&items[idx]);
+    }
+
+    // 无人值守失败时：自动登录清理不注册（标记跳过，不计失败）。
+    if !unattended_ok {
+        for it in &mut items {
+            if it.id == "auto_logon_clean" {
+                it.status = AdvStatus::Skipped;
+                it.detail = "跳过 · 无人值守未生效".into();
+                on_item(it);
+            }
+        }
+    }
+    // 登记进入系统后任务的等待文案（PE 只登记，不执行；F2/F3 的文案已在上面按实际挂接结果写入）。
+    for it in &mut items {
+        if it.phase == AdvPhase::Postboot && it.status == AdvStatus::Waiting {
+            let detail = match it.id.as_str() {
+                "hook_f2" | "hook_f3" => continue,
+                "auto_logon_clean" => "待首次登录 · 最后执行",
+                "pe_rescue_clean" => "待新系统首次启动",
+                "clear_disks" => "待进入新系统后执行 · 系统端重新校验保护盘",
+                "merge_d" => "待进入系统后执行 · 日志回写校验后融回",
+                "escort" => "待进入系统后执行 · 先保日志与 escort 再清盘",
+                _ => "",
+            };
+            if !detail.is_empty() {
+                it.detail = detail.to_string();
+                on_item(it);
+            }
+        }
+    }
+    let failed = items.iter().filter(|i| i.is_failed()).count();
+    log(&format!(
+        "PE 内高级选项执行结束：{} 项失败（失败仅记录本项，不影响重装结果与重启）",
+        failed
+    ));
+    items
+}
+
+/// 兼容包装：返回 PE 内高级选项是否全部成功（旧调用方使用；部署核心改用 [`apply_advanced_options`]）。
 pub fn apply_offline_with_fallback(
     store: char,
     target: char,
@@ -2456,7 +2970,17 @@ pub fn apply_offline_with_fallback(
     log: &mut dyn FnMut(&str),
     on_fallback: &mut dyn FnMut(),
 ) -> Result<(), String> {
-    apply_offline_inner(store, target, task, log, on_fallback)
+    let items = apply_advanced_options(store, target, task, log, on_fallback, |_| {});
+    let fails: Vec<String> = items
+        .iter()
+        .filter(|i| i.is_failed())
+        .map(|i| format!("{}：{}", i.name, i.error.clone().unwrap_or_default()))
+        .collect();
+    if fails.is_empty() {
+        Ok(())
+    } else {
+        Err(fails.join("；"))
+    }
 }
 
 /// 兼容入口：不需要实时回退通知的调用方使用。
@@ -3902,5 +4426,118 @@ mod tests {
         );
         assert!(!bak.exists(), "恢复后不应再留一份备份");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_open_plan_resolves_conflicts_without_failures() {
+        let mut opts = InstallOptions {
+            unattended: true,
+            desktop_this_pc: true,
+            disable_uac: true,
+            block_bitlocker_auto: true,
+            bypass_nro: true,
+            bypass_win11_hw: true,
+            pe_rescue: true,
+            clear_other_disks: true,
+            single_c_plan2: true,
+            full_disk_wipe: true,
+            reg_files: vec!["a.reg".into(), "b.reg".into()],
+            ..Default::default()
+        };
+        opts.hook_after_apply = Some(HookCmd {
+            cmd: "f1.cmd".into(),
+            ..Default::default()
+        });
+        opts.hook_setup = Some(HookCmd {
+            cmd: "f2.cmd".into(),
+            ..Default::default()
+        });
+        opts.hook_first_logon = Some(HookCmd {
+            cmd: "f3.cmd".into(),
+            ..Default::default()
+        });
+        let task = crate::deploy::Task {
+            install: opts,
+            target_os_major: 10,
+            target_os_build: 22631,
+            ..Default::default()
+        };
+        let items = build_advanced_plan(&task);
+        let nro = items.iter().find(|i| i.id == "bypass_nro").unwrap();
+        assert_eq!(nro.status, AdvStatus::Skipped);
+        assert!(nro.detail.contains("与无人值守二选一"));
+        assert!(items.iter().all(|i| i.status != AdvStatus::Failed));
+        let pos = |id: &str| items.iter().position(|i| i.id == id).unwrap();
+        assert!(pos("hook_f2") < pos("hook_f3"));
+        assert!(pos("hook_f3") < pos("auto_logon_clean"));
+        for id in ["clear_disks", "merge_d", "escort"] {
+            let it = items.iter().find(|i| i.id == id).unwrap();
+            assert_eq!(it.phase, AdvPhase::Postboot);
+            assert_eq!(it.status, AdvStatus::Waiting);
+        }
+        for id in [
+            "unattended",
+            "desktop_icon",
+            "uac_off",
+            "bitlocker_off",
+            "win11_bypass",
+            "reg_import",
+            "hook_f1",
+            "pe_rescue",
+        ] {
+            let it = items.iter().find(|i| i.id == id).unwrap();
+            assert!(it.is_pe_item(), "{id} 应属于 PE 内执行");
+        }
+        assert!(build_advanced_plan(&crate::deploy::Task::default()).is_empty());
+    }
+
+    #[test]
+    fn f1_failure_is_independent_and_does_not_abort_other_items() {
+        #[cfg(windows)]
+        {
+            let opts = InstallOptions {
+                hook_after_apply: Some(HookCmd {
+                    cmd: "Z:\\no-such-f1-script-12345.cmd".into(),
+                    args: String::new(),
+                    hidden: true,
+                    wait: true,
+                    fail_abort: true,
+                }),
+                reg_files: vec!["Z:\\no-such-12345.reg".into()],
+                ..Default::default()
+            };
+            let task = crate::deploy::Task {
+                install: opts,
+                ..Default::default()
+            };
+            let mut noop = || {};
+            let items = apply_advanced_options('Z', 'Z', &task, &mut |_| {}, &mut noop, |_| {});
+            let f1 = items.iter().find(|i| i.id == "hook_f1").unwrap();
+            let reg = items.iter().find(|i| i.id == "reg_import").unwrap();
+            assert_eq!(f1.status, AdvStatus::Failed);
+            assert_eq!(reg.status, AdvStatus::Failed);
+            assert!(f1.error.is_some() && reg.error.is_some());
+        }
+    }
+
+    #[test]
+    fn unattended_first_logon_commands_run_f3_before_autologon_cleanup() {
+        let mut opt = InstallOptions {
+            unattended: true,
+            ..Default::default()
+        };
+        opt.hook_first_logon = Some(HookCmd {
+            cmd: r"\Palingenesis\payload\hooks\f3_my.cmd".into(),
+            args: String::new(),
+            ..Default::default()
+        });
+        let xml = build_unattend("amd64", &opt).unwrap();
+        let f3_pos = xml
+            .find("f3_f3_my.cmd.run.cmd")
+            .expect("FirstLogonCommands 应包含 F3 包装脚本");
+        let clean_pos = xml.find("清除自动登录密码").expect("应包含自动登录清理");
+        assert!(f3_pos < clean_pos, "F3 必须先于自动登录清理执行");
+        let wrapper = f3_wrapper_name(opt.hook_first_logon.as_ref().unwrap());
+        assert_eq!(wrapper, "f3_f3_my.cmd.run.cmd");
     }
 }

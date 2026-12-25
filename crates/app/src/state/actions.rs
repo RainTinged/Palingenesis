@@ -234,9 +234,14 @@ impl AppState {
                         self.adv_unattended = !self.adv_unattended;
                         if self.adv_unattended {
                             // 无人值守与「跳过 Win11 联网账户要求」二选一：
-                            // 打开无人值守时自动关掉原开关，避免两者同时生效。
+                            // 打开无人值守时自动关掉原开关，避免两者同时生效；
+                            // 若此前已勾选则记录冲突（计划显示“跳过 · 二选一”，不计失败）。
+                            if self.adv_e10 {
+                                self.adv_e10_conflict = true;
+                            }
                             self.adv_e10 = false;
                         } else {
+                            self.adv_e10_conflict = false;
                             // 关闭后相关输入项立即失去焦点，避免继续编辑被锁定的字段。
                             self.adv_text_focus = None;
                         }
@@ -247,6 +252,7 @@ impl AppState {
                     ADV_T_E10 => {
                         if self.is_win11_target() && !self.adv_unattended {
                             self.adv_e10 = !self.adv_e10;
+                            self.adv_e10_conflict = false;
                         }
                     }
                     ADV_T_E11 => {
@@ -398,6 +404,22 @@ impl AppState {
                             g.msg = "正在取消部署：当前步骤完成后停止…".into();
                         }
                     }
+                }
+            }
+            Action::PeAdvCancel => {
+                if self
+                    .pe_prog_view()
+                    .is_some_and(|p| p.adv_state == palingenesis_core::deploy::AdvFlowState::Confirm)
+                {
+                    palingenesis_core::deploy::request_pe_adv_cancel();
+                }
+            }
+            Action::PeAdvConfirm => {
+                if self
+                    .pe_prog_view()
+                    .is_some_and(|p| p.adv_state == palingenesis_core::deploy::AdvFlowState::Confirm)
+                {
+                    palingenesis_core::deploy::request_pe_adv_confirm();
                 }
             }
             Action::RetryPeSetup => {
@@ -612,6 +634,14 @@ impl AppState {
                     // 展开日志是“进入日志盒查看”：页面回到顶部，盒内直接滚到最新一条。
                     self.scroll = 0;
                     self.log_view.scroll = i32::MAX;
+                    self.pe_adv_open = false;
+                }
+            }
+            Action::PeAdvToggle => {
+                self.pe_adv_open = !self.pe_adv_open;
+                if self.pe_adv_open {
+                    self.scroll = 0;
+                    self.pe_log_open = false;
                 }
             }
             Action::StVerToggle => {

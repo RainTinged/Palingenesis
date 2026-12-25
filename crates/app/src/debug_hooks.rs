@@ -514,6 +514,8 @@ pub fn demo_pe_task(prog: &Arc<Mutex<PeProgress>>) -> bool {
     };
     let fail = mode == "fail";
     let cancel = mode == "cancel";
+    let zero = mode == "zero";
+    let adv_fail = mode == "advfail";
     let shared = prog.clone();
     if let Ok(mut g) = shared.lock() {
         g.image_name = "Win11_24H2_Chinese_Simplified_x64.iso".into();
@@ -531,16 +533,62 @@ pub fn demo_pe_task(prog: &Arc<Mutex<PeProgress>>) -> bool {
         }
         return true;
     }
+    let demo_items = |fail_some: bool| -> Vec<palingenesis_core::options::AdvItem> {
+        let opts = palingenesis_core::options::InstallOptions {
+            unattended: true,
+            desktop_this_pc: true,
+            disable_uac: true,
+            block_bitlocker_auto: true,
+            bypass_nro: true,
+            bypass_win11_hw: true,
+            clear_other_disks: true,
+            ..Default::default()
+        };
+        let mut task = palingenesis_core::deploy::Task {
+            install: opts,
+            target_os_major: 10,
+            target_os_build: 22631,
+            ..Default::default()
+        };
+        task.install.hook_setup = Some(palingenesis_core::options::HookCmd {
+            cmd: "f2.cmd".into(),
+            ..Default::default()
+        });
+        task.install.hook_first_logon = Some(palingenesis_core::options::HookCmd {
+            cmd: "f3.cmd".into(),
+            ..Default::default()
+        });
+        let mut items = palingenesis_core::options::build_advanced_plan(&task);
+        for it in &mut items {
+            use palingenesis_core::options::{AdvPhase, AdvStatus};
+            if it.phase == AdvPhase::Postboot {
+                it.status = AdvStatus::Waiting;
+            } else if it.status != AdvStatus::Skipped {
+                if fail_some && it.id == "reg_import" {
+                    it.status = AdvStatus::Failed;
+                    it.detail = "失败 · 缺少 user.reg，已回退".into();
+                    it.error = Some("缺少 user.reg".into());
+                } else {
+                    it.status = AdvStatus::Done;
+                    it.detail = "完成 · PE 离线写入".into();
+                }
+            }
+        }
+        items
+    };
     std::thread::spawn(move || {
-        let steps: [(u8, f32, &str); 8] = [
+        let steps: [(u8, f32, &str); 11] = [
             (0, 20.0, "核对磁盘签名…"),
             (0, 45.0, "格式化 C: …"),
             (0, 100.0, "C: 已格式化（NTFS）"),
             (1, 0.0, "应用映像…"),
             (1, 37.0, "Applying image 1 (0/1) 37% done"),
             (1, 100.0, "映像应用完成"),
-            (2, 50.0, "bcdboot 重建引导…"),
-            (2, 100.0, "引导已重建（ESP 已写入 bootmgfw.efi）"),
+            (2, 10.0, "等待高级选项最后确认（60 秒倒计时）…"),
+            (2, 55.0, "执行 PE 内高级选项…"),
+            (2, 100.0, "PE 内高级选项已进入终态"),
+            (3, 50.0, "bcdboot 重建引导…"),
+            (3, 100.0, "引导已重建（ESP 已写入 bootmgfw.efi）"),
         ];
         for (ph, pct, msg) in steps {
             std::thread::sleep(std::time::Duration::from_millis(700));
@@ -549,6 +597,24 @@ pub fn demo_pe_task(prog: &Arc<Mutex<PeProgress>>) -> bool {
                 g.pct = pct;
                 g.msg = msg.to_string();
                 g.log.push(msg.to_string());
+                if ph == 2 {
+                    if zero {
+                        g.adv_state = palingenesis_core::deploy::AdvFlowState::NoOptions;
+                        g.adv_items.clear();
+                    } else if pct <= 10.0 {
+                        g.adv_state = palingenesis_core::deploy::AdvFlowState::Confirm;
+                        g.adv_confirm_at =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+                        g.adv_items = demo_items(adv_fail);
+                    } else if pct >= 100.0 {
+                        g.adv_state = palingenesis_core::deploy::AdvFlowState::Done;
+                        g.adv_confirm_at = None;
+                        g.adv_items = demo_items(adv_fail);
+                    } else {
+                        g.adv_state = palingenesis_core::deploy::AdvFlowState::Running;
+                        g.adv_items = demo_items(adv_fail);
+                    }
+                }
             }
             // fail 模式：停在「应用映像 37%」的失败瞬间，最贴近真实故障
             if fail && ph == 1 && pct >= 37.0 {
@@ -571,6 +637,13 @@ pub fn demo_pe_task(prog: &Arc<Mutex<PeProgress>>) -> bool {
             g.done = true;
             g.msg = "部署完成".into();
             g.reboot_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            if zero {
+                g.adv_state = palingenesis_core::deploy::AdvFlowState::NoOptions;
+                g.adv_items.clear();
+            } else {
+                g.adv_state = palingenesis_core::deploy::AdvFlowState::Done;
+                g.adv_items = demo_items(adv_fail);
+            }
             g.log.push("== 部署完成 ==".into());
         }
     });

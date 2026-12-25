@@ -39,6 +39,9 @@ pub(crate) use install::*;
 mod petask;
 pub(crate) use petask::*;
 
+mod peflow;
+pub(crate) use peflow::adv_confirm_modal as pe_adv_confirm_modal;
+
 mod peget;
 
 mod deploy;
@@ -147,7 +150,7 @@ mod pefresh_deploy_lock_tests {
     }
 
     #[test]
-    fn pefresh_live_deploy_footer_offers_cancel_before_boot_rebuild() {
+    fn pefresh_live_deploy_is_locked_without_cancel_button() {
         let mut s = AppState::new(Ctx::PeFresh);
         s.page = PAGE_INSTALL;
         s.step = STEP_DEPLOY;
@@ -155,28 +158,35 @@ mod pefresh_deploy_lock_tests {
         set_progress(&mut s, 1, false, None);
         let m = footer_model(&s);
         assert!(
-            m.buttons
+            !m.buttons
                 .iter()
                 .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)),
-            "WinPE 直接部署的应用映像阶段必须显示“取消部署”，用户才能先终止部署再关窗"
+            "规则：部署一旦开始窗口即锁定，不提供「取消部署」入口"
         );
         assert!(m
             .buttons
             .iter()
             .any(|(_, _, _, a)| matches!(a, Action::RestartNow)));
         assert!(
-            m.hint.as_deref().unwrap_or("").contains("中断写入"),
-            "应用映像阶段要提醒取消会中断写入"
+            m.hint.as_deref().unwrap_or("").contains("锁定"),
+            "部署开始后要明确提示窗口已锁定"
         );
-        // 进入重建引导以后不再提供取消，也不能在部署中直接关闭。
+        // 第 3 张高级选项进度与第 4 张重建引导同样不提供取消部署。
         set_progress(&mut s, 2, false, None);
         let m2 = footer_model(&s);
         assert!(!m2
             .buttons
             .iter()
             .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
+        assert!(m2.hint.as_deref().unwrap_or("").contains("失败只记录本项"));
+        set_progress(&mut s, 3, false, None);
+        let m3 = footer_model(&s);
+        assert!(!m3
+            .buttons
+            .iter()
+            .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
         assert!(
-            m2.hint.as_deref().unwrap_or("").contains("不能取消"),
+            m3.hint.as_deref().unwrap_or("").contains("不能取消"),
             "重建引导阶段要明确告诉用户不能取消、需等待"
         );
     }
@@ -210,17 +220,56 @@ mod pefresh_deploy_lock_tests {
     }
 
     #[test]
-    fn pe_task_footer_has_cancel_while_deploying() {
-        // “一键流程”重启进入 PE 后走的是 Ctx::PeTask：同样必须有取消部署入口。
+    fn pe_task_footer_is_locked_while_deploying() {
+        // “一键流程”重启进入 PE 后走的是 Ctx::PeTask：部署开始后窗口锁定，不提供取消部署。
         let mut s = AppState::new(Ctx::PeTask);
         palingenesis_core::deploy::reset_pe_cancel();
         set_progress(&mut s, 1, false, None);
         let m = footer_model(&s);
-        assert!(m
+        assert!(!m
             .buttons
             .iter()
             .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
-        assert!(m.hint.as_deref().unwrap_or("").contains("中断写入"));
+        assert!(m.hint.as_deref().unwrap_or("").contains("锁定"));
+    }
+
+    #[test]
+    fn adv_confirm_prompt_exposes_countdown_and_suppresses_footer_buttons() {
+        let mut s = AppState::new(Ctx::PeFresh);
+        s.page = PAGE_INSTALL;
+        s.step = STEP_DEPLOY;
+        let items = palingenesis_core::options::build_advanced_plan(
+            &palingenesis_core::deploy::Task {
+                install: palingenesis_core::options::InstallOptions {
+                    unattended: true,
+                    disable_uac: true,
+                    clear_other_disks: true,
+                    ..Default::default()
+                },
+                target_os_major: 10,
+                target_os_build: 22631,
+                ..Default::default()
+            },
+        );
+        s.pe_prog = Some(Arc::new(Mutex::new(PeProgress {
+            phase: 2,
+            pct: 100.0,
+            adv_state: palingenesis_core::deploy::AdvFlowState::Confirm,
+            adv_confirm_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+            adv_items: items,
+            ..Default::default()
+        })));
+        let (secs, items) = s.adv_confirm_prompt().expect("待确认时必须弹出 60 秒最后确认");
+        assert!(secs > 0 && secs <= 60);
+        assert!(items.iter().any(|i| i.is_pe_item()));
+        assert!(items.iter().any(|i| i.phase == palingenesis_core::options::AdvPhase::Postboot));
+        // 弹窗打开时底栏不重复放主按钮（按钮在弹窗里）
+        let m = footer_model(&s);
+        assert!(m.buttons.is_empty(), "确认弹窗打开时底栏不应重复放按钮");
+        // 取消高级选项后，弹窗消失
+        s.pe_prog.as_ref().unwrap().lock().unwrap().adv_state =
+            palingenesis_core::deploy::AdvFlowState::Cancelled;
+        assert!(s.adv_confirm_prompt().is_none());
     }
 
     #[test]

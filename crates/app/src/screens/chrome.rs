@@ -697,37 +697,26 @@ pub fn footer_model(app: &AppState) -> FooterModel {
     let mut buttons: Vec<(String, BtnVariant, bool, Action)> = Vec::new();
     let mut hint: Option<String> = None;
     let mut hint_danger = false;
-    // 重启弹窗打开时，倒计时/取消都在弹窗里；底栏不再重复放主按钮。
-    let modal = app.restart_prompt().is_some();
+    // 重启弹窗 / 高级选项最后确认弹窗打开时，倒计时/按钮都在弹窗里；底栏不再重复放主按钮。
+    let modal = app.restart_prompt().is_some() || app.adv_confirm_prompt().is_some();
     if app.ctx == Ctx::PeTask {
         let p = app.pe_prog_view();
         let done = p.as_ref().map(|g| g.done).unwrap_or(false);
         let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
         // 日志统一在卡片内「展开日志 / 收起日志」查看，底栏只保留单 primary（三态）。
         if !modal {
-            // 取消只在应用/格式化阶段开放：引导重建已接近完成，半写引导反而更危险。
+            // 规则：部署一旦开始窗口即锁定，不提供「取消部署」入口；只有第 2 步后的
+            // 60 秒最后确认可取消高级选项、完成后的重启倒计时可取消自动重启。
             let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
-            if running && p.as_ref().is_some_and(|g| g.phase <= 1) {
-                let cancel_requested = palingenesis_core::deploy::pe_cancel_requested();
-                let cancel_label = if cancel_requested {
-                    "正在取消…"
+            if running {
+                hint = Some(if p.as_ref().is_some_and(|g| g.phase <= 1) {
+                    "部署已锁定，不能取消部署；请勿关闭软件、断电或强制关机".to_string()
+                } else if p.as_ref().is_some_and(|g| g.phase == 2) {
+                    "第 3 步高级选项进度：失败只记录本项，不影响重装结果与重启".to_string()
                 } else {
-                    "取消部署"
-                };
-                buttons.push((
-                    cancel_label.to_string(),
-                    BtnVariant::Ghost,
-                    !cancel_requested,
-                    Action::CancelPeTask,
-                ));
-                hint = Some(if cancel_requested {
-                    "正在终止部署，请等待停止后再关闭窗口".to_string()
-                } else {
-                    "终止部署会中断写入，目标盘可能需要重新安装".to_string()
+                    "正在重建引导，不能取消；请等待部署完成".to_string()
                 });
-                hint_danger = true;
-            } else if running {
-                hint = Some("已进入重建引导阶段，不能取消；请等待部署完成".into());
+                hint_danger = p.as_ref().is_some_and(|g| g.phase <= 1);
             }
             // 失败也能重启（回到原系统）；倒计时在弹窗里，这里只放手动兜底。
             let (label, enabled) = if failed {
@@ -837,30 +826,17 @@ pub fn footer_model(app: &AppState) -> FooterModel {
                         let p = app.pe_prog_view();
                         let done = p.as_ref().map(|g| g.done).unwrap_or(false);
                         let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
-                        // WinPE 直接部署也必须有“取消部署”入口：窗口部署期间被锁定，
-                        // 用户想退出时只能先取消并等待部署 worker 真正停下。
+                        // 部署开始后窗口锁定，不提供「取消部署」入口。
                         let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
-                        if running && p.as_ref().is_some_and(|g| g.phase <= 1) {
-                            let cancel_requested = palingenesis_core::deploy::pe_cancel_requested();
-                            let cancel_label = if cancel_requested {
-                                "正在取消…"
+                        if running {
+                            hint = Some(if p.as_ref().is_some_and(|g| g.phase <= 1) {
+                                "部署已锁定，不能取消部署；请勿关闭软件、断电或强制关机".into()
+                            } else if p.as_ref().is_some_and(|g| g.phase == 2) {
+                                "第 3 步高级选项进度：失败只记录本项，不影响重装结果与重启".into()
                             } else {
-                                "取消部署"
-                            };
-                            buttons.push((
-                                cancel_label.to_string(),
-                                BtnVariant::Ghost,
-                                !cancel_requested,
-                                Action::CancelPeTask,
-                            ));
-                            hint = Some(if cancel_requested {
-                                "正在终止部署，请等待停止后再关闭窗口".to_string()
-                            } else {
-                                "终止部署会中断写入，目标盘可能需要重新安装".to_string()
+                                "正在重建引导，不能取消；请等待部署完成".into()
                             });
-                            hint_danger = true;
-                        } else if running {
-                            hint = Some("已进入重建引导阶段，不能取消；请等待部署完成".into());
+                            hint_danger = p.as_ref().is_some_and(|g| g.phase <= 1);
                         }
                         let (label, enabled) = if failed {
                             ("重启（不安装）".to_string(), true)

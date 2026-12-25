@@ -89,8 +89,13 @@ pub enum Action {
     StartDeploy,
     /// 撤销已注册的 PE 引导项并清掉负载（第 4 步「撤销」）
     CancelPeSetup,
-    /// PE 内部署进行中：请求在阶段边界取消。
+    /// PE 内部署进行中：请求在阶段边界取消（保留兼容；新规则部署锁定不提供取消入口）。
+    #[allow(dead_code)]
     CancelPeTask,
+    /// 第 2 步后 60 秒最后确认：取消高级选项（只跳过第 3 步与系统端登记任务，仍重建引导）
+    PeAdvCancel,
+    /// 第 2 步后 60 秒最后确认：立即执行高级选项
+    PeAdvConfirm,
     /// 准备失败后重试（第 4 步「重新准备」）
     RetryPeSetup,
     RestartNow,
@@ -99,6 +104,8 @@ pub enum Action {
     OpenPeLog,
     /// PE 部署页：展开 / 收起卡内实时日志（默认收起）
     PeLogToggle,
+    /// PE 部署页：展开 / 收起第 3 张卡高级选项进度面板（与日志互斥）
+    PeAdvToggle,
     /// 第 3 步：重新检查环境
     PeGetRecheck,
     /// 第 3 步：重试 / 重新下载
@@ -634,6 +641,13 @@ pub struct PeProgView {
     pub image_name: String,
     pub target: String,
     pub store: String,
+    pub adv_items: Vec<palingenesis_core::options::AdvItem>,
+    pub adv_state: palingenesis_core::deploy::AdvFlowState,
+    pub adv_confirm_at: Option<std::time::Instant>,
+    #[allow(dead_code)]
+    pub rescue_effective: bool,
+    #[allow(dead_code)]
+    pub postboot_wait: Vec<String>,
 }
 
 impl PeProgView {
@@ -642,6 +656,15 @@ impl PeProgView {
     }
     pub fn reboot_secs_left(&self) -> Option<u32> {
         self.reboot_at.map(|t| {
+            let d = t.saturating_duration_since(std::time::Instant::now());
+            d.as_secs() as u32 + u32::from(d.subsec_millis() > 0)
+        })
+    }
+    pub fn adv_confirm_secs_left(&self) -> Option<u32> {
+        if self.adv_state != palingenesis_core::deploy::AdvFlowState::Confirm {
+            return None;
+        }
+        self.adv_confirm_at.map(|t| {
             let d = t.saturating_duration_since(std::time::Instant::now());
             d.as_secs() as u32 + u32::from(d.subsec_millis() > 0)
         })
@@ -824,6 +847,7 @@ pub(super) struct AdvSnapshot {
     pub(super) adv_e5: bool,
     pub(super) adv_e9: bool,
     pub(super) adv_e10: bool,
+    pub(super) adv_e10_conflict: bool,
     pub(super) adv_e11: bool,
     pub(super) adv_f1: palingenesis_core::options::HookCmd,
     pub(super) adv_f2: palingenesis_core::options::HookCmd,
@@ -893,6 +917,8 @@ pub struct AppState {
     pub adv_e5: bool,
     pub adv_e9: bool,
     pub adv_e10: bool,
+    /// 曾勾选 BypassNRO 后被无人值守互斥覆盖：计划里保留“跳过 · 二选一”记录。
+    pub adv_e10_conflict: bool,
     pub adv_e11: bool,
     pub adv_f1: palingenesis_core::options::HookCmd,
     pub adv_f2: palingenesis_core::options::HookCmd,
@@ -1175,6 +1201,8 @@ pub struct AppState {
     pub pe_task_worker: Option<std::thread::JoinHandle<()>>,
     /// PE 部署卡内实时日志：默认收起，点「展开日志」才占满卡片剩余空间
     pub pe_log_open: bool,
+    /// 第 3 张卡高级选项进度面板：默认收起，与日志面板互斥展开
+    pub pe_adv_open: bool,
     /// 桌面模式：PE 准备就绪后 60 秒自动重启的截止时刻
     pub prep_restart_at: Option<std::time::Instant>,
     /// 桌面模式：倒计时到点，等 WM_TIMER 触发重启

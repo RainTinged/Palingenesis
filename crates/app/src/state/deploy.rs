@@ -144,6 +144,16 @@ impl AppState {
             p.store.hash(&mut h);
             p.target.hash(&mut h);
             p.image_name.hash(&mut h);
+            p.adv_state.hash(&mut h);
+            p.adv_items.len().hash(&mut h);
+            for it in &p.adv_items {
+                it.id.hash(&mut h);
+                it.status.hash(&mut h);
+                it.detail.hash(&mut h);
+            }
+            p.adv_confirm_at
+                .map(|t| t.elapsed().as_secs() / 5)
+                .hash(&mut h);
             p.log.len().hash(&mut h);
             for l in &p.log {
                 l.hash(&mut h);
@@ -234,7 +244,7 @@ impl AppState {
                 }
             }
         }
-        // 3) 完成时追加 PE_LOG_FULL（9 条，去重）
+        // 3) 完成时追加五阶段日志摘要（去重）
         if done {
             let guid = self
                 .pe_setup
@@ -260,17 +270,36 @@ impl AppState {
                 image_name.clone()
             };
             let _ = store_vol;
-            let full = [
+            let adv_items = prog
+                .as_ref()
+                .map(|p| p.adv_items.clone())
+                .unwrap_or_default();
+            let mut full = vec![
                 "[ok] 读取 task.json — 按磁盘签名匹配目标磁盘".to_string(),
                 "[ok] 检查与格式化 — 暂存高级选项与用户驱动".to_string(),
                 format!("[ok] 检查与格式化 — 格式化目标分区 {vol} 完成"),
                 format!("[ok] 应用映像 — {edition} 写入 {vol}"),
                 "[ok] 驱动注入 — DISM 离线注入目标系统 DriverStore 完成".to_string(),
-                "[ok] 重建引导 — ESP 引导重建完成".to_string(),
-                "[ok] 高级安装选项 — 注册表备份并应用完成".to_string(),
-                format!("[ok] 清理 PE 引导项 — 删除 {guid} 与本次自建 ramdisk 对象"),
-                format!("系统已写入 {vol} · 引导已重建"),
             ];
+            if adv_items.is_empty() {
+                full.push("[ok] 高级选项进度 — 无需执行（未选择高级选项，不生成计划）".into());
+            } else {
+                for it in adv_items.iter().filter(|i| i.is_pe_item()) {
+                    let st = match it.status {
+                        palingenesis_core::options::AdvStatus::Done => "ok",
+                        palingenesis_core::options::AdvStatus::Skipped => "skip",
+                        palingenesis_core::options::AdvStatus::Failed => "fail",
+                        _ => "wait",
+                    };
+                    full.push(format!("[{st}] {} — {}", it.name, it.detail));
+                }
+            }
+            full.push("[ok] 重建引导 — bcdboot 重建新 Windows 引导完成".to_string());
+            full.push(format!(
+                "[ok] 清理 PE 引导项 — 删除 {guid} 与本次自建 ramdisk 对象"
+            ));
+            full.push("[ok] SYSTEM 收尾引导 — 已写入 ProgramData\\Palingenesis（零高级选项也执行）".to_string());
+            full.push(format!("系统已写入 {vol} · 引导已重建"));
             for l in full {
                 push_dedup(&mut out, &mut seen, &l);
             }
@@ -435,8 +464,22 @@ impl AppState {
                 image_name: g.image_name.clone(),
                 target: g.target.clone(),
                 store: g.store.clone(),
+                adv_items: g.adv_items.clone(),
+                adv_state: g.adv_state,
+                adv_confirm_at: g.adv_confirm_at,
+                rescue_effective: g.rescue_effective,
+                postboot_wait: g.postboot_wait.clone(),
             })
         })
+    }
+
+    /// 第 2 步后 60 秒高级选项最后确认弹窗：Some((剩余秒数, 动态计划项))。
+    pub fn adv_confirm_prompt(
+        &self,
+    ) -> Option<(u32, Vec<palingenesis_core::options::AdvItem>)> {
+        let v = self.pe_prog_view()?;
+        let secs = v.adv_confirm_secs_left()?;
+        Some((secs, v.adv_items))
     }
 
     /// 当前 PE 部署的实时日志（只在展开日志时调用）。
@@ -484,8 +527,41 @@ impl AppState {
         let disk_sig =
             palingenesis_core::hw::disk_signature(p.disk_index).ok_or("读不到目标磁盘签名")?;
         // 存储分区（镜像 / 驱动 / 任务）：保持原规则——非目标、≥4 GB、优先另一块盘、剩余空间最大
-        let store = pick_store_part(&self.parts, p)
-            .ok_or("没有可用的 PE 存储分区：需要非目标、≥4 GB、未加密的 NTFS/exFAT 普通分区")?;
+        let store = match pick_store_part(&self.parts, p) {
+            Some(s) => s,
+            None => {
+                // 单 C 盘桌面预检：不在格式化后才发现；给出方案②条件校验结果与回退提示。
+                let image_bytes = self
+                    .selected_source()
+                    .and_then(|s| std::fs::metadata(&s.path).ok())
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let payload_bytes = 2 * 1024 * 1024 * 1024;
+                let plan2 = disk
+                    .parts
+                    .iter()
+                    .find(|x| x.offset == p.offset || x.number == p.number)
+                    .ok_or_else(|| "没有可用的 PE 存储分区，且找不到目标分区信息".to_string())
+                    .and_then(|part| {
+                        palingenesis_core::escort::plan2_from_target(
+                            disk,
+                            part,
+                            image_bytes,
+                            payload_bytes,
+                            'D',
+                        )
+                    });
+                return Err(match plan2 {
+                    Ok(plan) => format!(
+                        "检测到只有 C 盘：没有可用的非目标存储分区。方案②可用（压缩 C 新建 D，约需 {} MB，部署完成后自动融回 C）；请在工具箱磁盘分区页压缩 C 新建 NTFS 分区后重试，或使用外部 U 盘/移动硬盘（方案①）",
+                        plan.d_size_mb
+                    ),
+                    Err(why) => format!(
+                        "没有可用的 PE 存储分区：需要非目标、≥4 GB、未加密的 NTFS/exFAT 普通分区。方案②不可用：{why}；可改用外部 U 盘/移动硬盘（方案①）或 Palingenesis 启动 U 盘（方案④）"
+                    ),
+                });
+            }
+        };
         let store_c = store.letter.ok_or("存储分区没有盘符")?;
         // PE 引导负载（pe.wim / boot.sdi）单独选盘：当前 Windows 同盘，优先当前系统卷 C:。
         // 即便 C: 是本次要格式化的目标也允许——WIM 进内存后才格式化目标盘。
@@ -573,6 +649,22 @@ impl AppState {
         let sel_img = self.selected_image();
         let image_index = sel_img.map(|i| i.index).unwrap_or(1);
         let (target_os_major, target_os_build, target_arch) = self.driver_target_version();
+        let mut install = self.build_install_options();
+        // 存储盘永远在 G9/护航保护清单内：把它的稳定标识加入保护并从清盘目标里剔除。
+        if let Some(sd) = hw.disks.iter().find(|d| {
+            d.parts
+                .iter()
+                .any(|x| x.letter.map(|c| c.eq_ignore_ascii_case(&store_c)).unwrap_or(false))
+        }) {
+            let id = palingenesis_core::escort::disk_stable_id(
+                sd,
+                palingenesis_core::hw::disk_signature(sd.index),
+            );
+            if !install.protected_disk_ids.contains(&id) {
+                install.protected_disk_ids.push(id.clone());
+            }
+            install.g9_disk_ids.retain(|x| x != &id);
+        }
         let exe = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .display()
@@ -606,7 +698,7 @@ impl AppState {
             target_os_build,
             target_arch,
             custom_driver_dir: self.opt_driver_dir.clone().unwrap_or_default(),
-            install: self.build_install_options(),
+            install,
             edition: self.edition_name(),
             image_copy_files,
             log_level: self.dd_sel[DD_SET_LOG as usize] as u8,
