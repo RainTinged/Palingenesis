@@ -17,7 +17,7 @@ pub const STATE_FILE: &str = r"C:\ProgramData\Palingenesis\state\postboot.json";
 pub const LOGS_DIR: &str = r"C:\ProgramData\Palingenesis\logs";
 pub const FINAL_REPORT: &str = r"C:\Palingenesis\final-report.txt";
 pub const ESCORT_ROOT: &str = r"C:\Palingenesis\escort";
-pub const TASK_NAME: &str = r"\Palingenesis\PostBootWorker";
+pub const TASK_NAME: &str = r"\PalingenesisPostBootWorker";
 pub const WORKER_EXE: &str = r"C:\ProgramData\Palingenesis\postboot.exe";
 pub const BOOTSTRAP_CMD: &str = r"C:\ProgramData\Palingenesis\bootstrap.cmd";
 pub const TASK_XML: &str = r"C:\ProgramData\Palingenesis\postboot-task.xml";
@@ -1342,7 +1342,8 @@ pub fn f2_marker_body(invocation: &str) -> String {
 // ---------------------------------------------------------------- SYSTEM 任务 XML / bootstrap
 
 /// 一次性 SYSTEM 计划任务 XML（避开语言/引号问题）：
-/// Principal S-1-5-18 / HighestAvailable / ServiceAccount；AtLogOn 任意用户延迟 5 秒；
+/// Principal S-1-5-18 / HighestAvailable / ServiceAccount；
+/// 双触发：系统启动后延迟 20 秒（worker 会等待交互桌面就绪）+ 任意用户登录后延迟 5 秒；
 /// 电池供电不停止/不阻止；StartWhenAvailable；IgnoreNew；失败最多重启 3 次；时限 2 小时。
 pub fn postboot_task_xml() -> String {
     format!(
@@ -1350,9 +1351,13 @@ pub fn postboot_task_xml() -> String {
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Palingenesis postboot optimization worker (one-shot SYSTEM task)</Description>
-    <URI>\Palingenesis\PostBootWorker</URI>
+    <URI>\PalingenesisPostBootWorker</URI>
   </RegistrationInfo>
   <Triggers>
+    <BootTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT20S</Delay>
+    </BootTrigger>
     <LogonTrigger>
       <Enabled>true</Enabled>
       <Delay>PT5S</Delay>
@@ -1399,13 +1404,15 @@ pub fn postboot_task_xml() -> String {
     )
 }
 
-/// 校验任务 XML 的关键安全属性：SYSTEM、最高权限、ServiceAccount、延迟 5 秒、
+/// 校验任务 XML 的关键安全属性：SYSTEM、最高权限、ServiceAccount、启动/登录双触发、
 /// 电池不停止、StartWhenAvailable、IgnoreNew、重试 3 次、时限 2 小时、--worker。
 pub fn validate_task_xml(xml: &str) -> Result<(), String> {
     let checks = [
         ("S-1-5-18", "Principal 必须是 SYSTEM"),
         ("HighestAvailable", "RunLevel 必须是 HighestAvailable"),
         ("ServiceAccount", "LogonType 必须是 ServiceAccount"),
+        ("<BootTrigger>", "必须支持系统启动触发（等待桌面就绪）"),
+        ("<Delay>PT20S</Delay>", "启动后延迟约 20 秒"),
         ("<LogonTrigger>", "必须由任意用户登录触发"),
         ("<Delay>PT5S</Delay>", "登录后延迟约 5 秒"),
         ("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", "电池供电不得阻止启动"),
@@ -1436,8 +1443,15 @@ pub fn bootstrap_cmd_content() -> String {
             "set \"LOG=%PD%\\bootstrap.log\"\r\n",
             "if not exist \"%PD%\" mkdir \"%PD%\" >nul 2>&1\r\n",
             "echo [%DATE% %TIME%] bootstrap start >> \"%LOG%\"\r\n",
+            "set \"TRY=0\"\r\n",
+            ":create_task\r\n",
+            "set /a TRY+=1\r\n",
             "schtasks /Create /TN \"{task}\" /XML \"{xml}\" /F >> \"%LOG%\" 2>&1\r\n",
-            "if errorlevel 1 goto fail\r\n",
+            "if not errorlevel 1 goto created_task\r\n",
+            "if %TRY% GEQ 5 goto fail\r\n",
+            "ping 127.0.0.1 -n 2 >nul\r\n",
+            "goto create_task\r\n",
+            ":created_task\r\n",
             "schtasks /Query /TN \"{task}\" /XML >nul 2>&1\r\n",
             "if errorlevel 1 goto fail\r\n",
             "schtasks /Query /TN \"{task}\" /XML | findstr /I \"S-1-5-18\" >nul 2>&1\r\n",
@@ -1488,8 +1502,13 @@ pub fn stage_postboot_files(
     std::fs::write(&bootstrap, bootstrap_cmd_content().as_bytes())
         .map_err(|e| format!("写 bootstrap.cmd 失败：{e}"))?;
     let xml = pd.join("postboot-task.xml");
-    std::fs::write(&xml, postboot_task_xml().as_bytes())
-        .map_err(|e| format!("写 postboot-task.xml 失败：{e}"))?;
+    // schtasks /XML 原生导出格式是 UTF-16LE + BOM；显式写同格式避免不同语言版 Windows
+    // 对无 BOM UTF-8 的解析差异。
+    let mut xml_bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for u in postboot_task_xml().encode_utf16() {
+        xml_bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    std::fs::write(&xml, &xml_bytes).map_err(|e| format!("写 postboot-task.xml 失败：{e}"))?;
     let state = PostbootState::new(plan.clone());
     let state_path = state_dir.join("postboot.json");
     save_state(&state_path, &state)?;
@@ -1806,6 +1825,7 @@ pub fn self_delete_script(program_dir: &Path, protected_dirs: &[PathBuf], worker
     s.push_str("ping 127.0.0.1 -n 1 -w 500 >nul\r\n");
     s.push_str("goto wait_worker\r\n");
     s.push_str(":worker_exited\r\n");
+    s.push_str("schtasks /Delete /TN \"\\PalingenesisPostBootWorker\" /F >nul 2>&1\r\n");
     s.push_str("schtasks /Delete /TN \"\\Palingenesis\\PostBootWorker\" /F >nul 2>&1\r\n");
     s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisFirstLogon /f >nul 2>&1\r\n");
     s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisClearAutoLogon /f >nul 2>&1\r\n");
@@ -2190,12 +2210,15 @@ mod tests {
         assert!(xml.contains("<UserId>S-1-5-18</UserId>"));
         assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
         assert!(xml.contains("<LogonType>ServiceAccount</LogonType>"));
+        assert!(xml.contains("<BootTrigger>"));
+        assert!(xml.contains("<Delay>PT20S</Delay>"));
         assert!(xml.contains("<Delay>PT5S</Delay>"));
         assert!(xml.contains("<Command>C:\\ProgramData\\Palingenesis\\postboot.exe</Command>"));
         assert!(xml.contains("<Arguments>--worker</Arguments>"));
         assert!(validate_task_xml("<Task/>").is_err());
         let boot = bootstrap_cmd_content();
-        assert!(boot.contains("schtasks /Create /TN \"\\Palingenesis\\PostBootWorker\""));
+        assert!(boot.contains("schtasks /Create /TN \"\\PalingenesisPostBootWorker\""));
+        assert!(boot.contains(":create_task"));
         assert!(boot.contains("S-1-5-18"));
         assert!(boot.contains("bootstrap-failed.txt"));
         assert!(boot.contains("postboot-ready.txt"));
@@ -2230,6 +2253,9 @@ mod tests {
         let text = std::fs::read_to_string(&setup).unwrap();
         assert!(text.contains("echo existing"));
         assert!(text.contains("PALINGENESIS-POSTBOOT-BEGIN"));
+        let xml_bytes =
+            std::fs::read(root.join("ProgramData/Palingenesis/postboot-task.xml")).unwrap();
+        assert_eq!(&xml_bytes[..2], &[0xFF, 0xFE], "任务 XML 应为 UTF-16LE + BOM");
         let st = load_state(&root.join("ProgramData/Palingenesis/state/postboot.json")).unwrap();
         assert_eq!(st.plan.g9_disk_ids.len(), 1);
         assert!(st.task(TaskKind::G9ClearDisks).is_some());

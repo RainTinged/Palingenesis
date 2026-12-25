@@ -126,6 +126,15 @@ impl RuntimePaths {
             fallback_logs: self.fallback_logs.clone(),
         }
     }
+
+    /// 重新解析当前交互用户的 Profile 路径（启动触发早于用户登录时，system_default 阶段
+    /// 还拿不到用户目录；等桌面就绪后必须刷新，否则 F3 结果/用户日志会指向 systemprofile）。
+    fn refresh_active_user_paths(&mut self) {
+        if let Some(local) = active_user_local_dir() {
+            self.user_logs = Some(local.join("Palingenesis").join("logs"));
+            self.f3_result = Some(local.join("Palingenesis-first-logon.log"));
+        }
+    }
 }
 
 fn now_epoch() -> u64 {
@@ -684,11 +693,12 @@ fn cleanup_residue_attempt(paths: &RuntimePaths) -> Vec<String> {
     // 只在真实系统盘上操作计划任务/注册表（测试临时根目录不触碰宿主系统）。
     let real_system = paths.target_root == Path::new("C:\\");
     if real_system {
-        // 1) 本工具创建的计划任务与 RunOnce（只删自己的名字）
-        let tn = "\\Palingenesis\\PostBootWorker";
-        if let Err(e) = run_cmd("schtasks.exe", &["/Delete", "/TN", tn, "/F"]) {
-            if !e.contains("找不到") && !e.contains("cannot find") && !e.contains("ERROR") {
-                failures.push(format!("删除计划任务 {tn} 失败：{e}"));
+        // 1) 本工具创建的计划任务与 RunOnce（只删自己的名字；兼容旧任务路径）
+        for tn in [TASK_NAME, "\\Palingenesis\\PostBootWorker"] {
+            if let Err(e) = run_cmd("schtasks.exe", &["/Delete", "/TN", tn, "/F"]) {
+                if !e.contains("找不到") && !e.contains("cannot find") && !e.contains("ERROR") {
+                    failures.push(format!("删除计划任务 {tn} 失败：{e}"));
+                }
             }
         }
         for name in [
@@ -1214,9 +1224,31 @@ fn trigger_postboot_worker_now() -> Result<(), String> {
 pub fn retry_bootstrap_if_needed() -> bool {
     let pd = PathBuf::from(PROGRAM_DATA_DIR);
     let failed = pd.join("bootstrap-failed.txt");
+    let ready = pd.join("postboot-ready.txt");
     let bootstrap = pd.join("bootstrap.cmd");
-    if !failed.is_file() || !bootstrap.is_file() {
+    if !bootstrap.is_file() {
         return false;
+    }
+    let state_path = pd.join("state").join("postboot.json");
+    let Ok(state) = load_state(&state_path) else {
+        return false;
+    };
+    // 收尾已完成（日志校验 + 全部可执行任务终态 + 特权收尾器可用）就不再打扰。
+    if state.can_destroy_or_cleanup() {
+        return false;
+    }
+    // 需要兜底的两种情况：
+    // 1) 引导失败（bootstrap-failed.txt）或 ready 标记缺失（SetupComplete 未执行/任务未注册）；
+    // 2) ready 已存在但收尾状态仍未完成（任务没有在登录时跑起来）。
+    let need_full_bootstrap = failed.is_file() || !ready.is_file();
+    if !need_full_bootstrap && ready.is_file() && is_privileged_worker() {
+        return match trigger_postboot_worker_now() {
+            Ok(()) => true,
+            Err(e) => {
+                crate::log::warn("postboot", &format!("schtasks /Run 触发 SYSTEM worker 失败：{e}"));
+                false
+            }
+        };
     }
     if !is_privileged_worker() {
         let mut launcher = |script: &Path| shell_execute_runas_cmd(script);
@@ -1236,7 +1268,7 @@ pub fn retry_bootstrap_if_needed() -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if ok && pd.join("postboot-ready.txt").is_file() {
+    if ok && ready.is_file() {
         let _ = std::fs::remove_file(&failed);
         if let Err(e) = trigger_postboot_worker_now() {
             crate::log::warn("postboot", &format!("schtasks /Run 触发 SYSTEM worker 失败：{e}"));
@@ -1311,7 +1343,67 @@ fn start_ui_with_retry(
     last
 }
 
-/// worker 主循环：读取状态 → 先注入通知条 UI → 执行任务 → 等待倒计时/UI 指令 → 启动自删除助手并退出。
+/// 是否已进入可交互桌面：活动控制台会话已有登录用户，且该会话里已有 explorer.exe。
+/// 用于 BootTrigger 提前启动 SYSTEM worker 时等待桌面就绪，避免在 OOBE/登录界面就执行收尾。
+fn active_desktop_ready() -> bool {
+    let session = active_console_session();
+    if session == u32::MAX {
+        return false;
+    }
+    if active_user_sid().is_none() {
+        return false;
+    }
+    let session_filter = format!("SESSION eq {session}");
+    run_cmd(
+        "tasklist.exe",
+        &[
+            "/FI",
+            "IMAGENAME eq explorer.exe",
+            "/FI",
+            &session_filter,
+            "/NH",
+        ],
+    )
+    .map(|out| out.to_ascii_lowercase().contains("explorer.exe"))
+    .unwrap_or(false)
+}
+
+/// 等待交互桌面就绪（最多 max_wait；正常登录触发会立即返回）。
+fn wait_for_interactive_desktop(
+    paths: &mut RuntimePaths,
+    max_wait: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + max_wait;
+    let mut logged_wait = false;
+    loop {
+        if active_desktop_ready() {
+            paths.refresh_active_user_paths();
+            write_log(paths, "交互桌面已就绪（活动会话 explorer.exe 已运行），继续启动通知条并执行收尾");
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            write_log(
+                paths,
+                &format!(
+                    "等待交互桌面超时（{} 秒），继续尝试启动通知条/执行收尾",
+                    max_wait.as_secs()
+                ),
+            );
+            paths.refresh_active_user_paths();
+            return false;
+        }
+        if !logged_wait {
+            write_log(paths, "SYSTEM worker 已启动，正在等待交互桌面就绪（explorer.exe）…");
+            logged_wait = true;
+        }
+        let sleep = std::time::Duration::from_millis(500)
+            .min(deadline.saturating_duration_since(now));
+        std::thread::sleep(sleep);
+    }
+}
+
+/// worker 主循环：读取状态 → 等待交互桌面 → 先注入通知条 UI → 执行任务 → 等待倒计时/UI 指令 → 启动自删除助手并退出。
 pub fn worker_main() -> i32 {
     let mut paths = RuntimePaths::system_default();
     let Ok(mut state) = load_state(&paths.state_file) else {
@@ -1335,7 +1427,29 @@ pub fn worker_main() -> i32 {
             }
         }
     }
-    let privileged = is_privileged_worker();
+    let sid = current_user_sid();
+    let admin = crate::is_admin();
+    let elevated = is_elevated_token();
+    let privileged = privilege_from_evidence(admin, elevated, sid.as_deref());
+    write_log(
+        &paths,
+        &format!(
+            "worker 启动：sid={} is_admin={admin} token_elevated={elevated} privileged={privileged} session={}",
+            sid.as_deref().unwrap_or("<unknown>"),
+            active_console_session()
+        ),
+    );
+    if privileged {
+        // WTSQueryUserToken / 注入会话需要这些特权；BootTrigger 提前启动时等桌面出来。
+        if let Err(e) = crate::enable_privileges(&[
+            "SeTcbPrivilege",
+            "SeAssignPrimaryTokenPrivilege",
+            "SeIncreaseQuotaPrivilege",
+        ]) {
+            write_log(&paths, &format!("启用收尾所需特权失败（继续尝试）：{e}"));
+        }
+        wait_for_interactive_desktop(&mut paths, std::time::Duration::from_secs(30 * 60));
+    }
     // SYSTEM/管理员 worker 接管权限不足留下的状态时恢复被跳过的任务。
     if privileged && !state.privileged_available {
         state.reset_for_admin_retry();
@@ -1349,7 +1463,7 @@ pub fn worker_main() -> i32 {
         );
         let paths_bg = paths.clone();
         std::thread::spawn(move || {
-            for _ in 0..40 {
+            for _ in 0..240 {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 if spawn_ui_in_user_session().is_ok() {
                     write_log(&paths_bg, "通知条 UI 后台重试启动成功");
@@ -1504,9 +1618,78 @@ fn sid_is_local_system(sid: &str) -> bool {
     sid.trim().eq_ignore_ascii_case("S-1-5-18")
 }
 
-/// 收尾 worker 是否具备特权：管理员令牌或 LocalSystem（S-1-5-18）。
+/// 特权判定（纯函数，便于测试）：管理员令牌 / 已提权 token / LocalSystem SID 任一满足。
+fn privilege_from_evidence(is_admin: bool, token_elevated: bool, sid: Option<&str>) -> bool {
+    is_admin || token_elevated || sid.is_some_and(sid_is_local_system)
+}
+
+/// 当前进程令牌是否为已提权令牌（`TokenElevation != 0`）。
+/// 比 `IsUserAnAdmin()` 更可靠：SYSTEM 任务/提升后的管理员令牌都为 true，过滤令牌为 false。
+pub fn is_elevated_token() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let r = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        r.is_ok() && elev.TokenIsElevated != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 收尾 worker 是否具备特权：管理员令牌、已提权 token 或 LocalSystem（S-1-5-18）。
 pub fn is_privileged_worker() -> bool {
-    crate::is_admin() || current_user_sid().as_deref().is_some_and(sid_is_local_system)
+    let sid = current_user_sid();
+    privilege_from_evidence(crate::is_admin(), is_elevated_token(), sid.as_deref())
+}
+
+/// 从已打开的进程令牌读取用户 SID 字符串（调用方负责关闭 token）。
+#[cfg(windows)]
+unsafe fn token_user_sid_string(token: windows::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows::Win32::Foundation::LocalFree;
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
+    let mut needed = 0u32;
+    let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+    if needed == 0 {
+        return None;
+    }
+    // 用 u64 对齐缓冲区承载 TOKEN_USER，避免按字节 Vec 读取指针结构时的对齐风险。
+    let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut buf = vec![0u64; words.max(1)];
+    let mut got = 0u32;
+    GetTokenInformation(
+        token,
+        TokenUser,
+        Some(buf.as_mut_ptr() as *mut _),
+        needed,
+        &mut got,
+    )
+    .ok()?;
+    let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+    let mut s = windows::core::PWSTR::null();
+    ConvertSidToStringSidW(tu.User.Sid, &mut s).ok()?;
+    let out = s.to_string().ok();
+    let _ = LocalFree(windows::Win32::Foundation::HLOCAL(s.0 as _));
+    out
 }
 
 /// 当前进程用户的 SID（通知条 UI 写入指令时携带，worker 校验）。
@@ -1514,34 +1697,12 @@ pub fn current_user_sid() -> Option<String> {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-        use windows::Win32::Security::{
-            GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
-        };
+        use windows::Win32::Security::TOKEN_QUERY;
         use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
-        let mut needed = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        if needed == 0 {
-            let _ = CloseHandle(token);
-            return None;
-        }
-        let mut buf = vec![0u8; needed as usize];
-        let r = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buf.as_mut_ptr() as *mut _),
-            needed,
-            &mut needed,
-        );
+        let out = token_user_sid_string(token);
         let _ = CloseHandle(token);
-        r.ok()?;
-        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut s = windows::core::PWSTR::null();
-        ConvertSidToStringSidW(tu.User.Sid, &mut s).ok()?;
-        let out = s.to_string().ok();
-        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(s.0 as _));
         out
     }
     #[cfg(not(windows))]
@@ -1555,33 +1716,15 @@ pub fn active_user_sid() -> Option<String> {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-        use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
-        use windows::Win32::System::RemoteDesktop::{WTSQueryUserToken, WTSGetActiveConsoleSessionId};
+        use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
         let session = WTSGetActiveConsoleSessionId();
-        let mut token = HANDLE::default();
-        WTSQueryUserToken(session, &mut token).ok()?;
-        let mut needed = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        if needed == 0 {
-            let _ = CloseHandle(token);
+        if session == u32::MAX {
             return None;
         }
-        let mut buf = vec![0u8; needed as usize];
-        let r = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buf.as_mut_ptr() as *mut _),
-            needed,
-            &mut needed,
-        );
+        let mut token = HANDLE::default();
+        WTSQueryUserToken(session, &mut token).ok()?;
+        let out = token_user_sid_string(token);
         let _ = CloseHandle(token);
-        r.ok()?;
-        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut s = windows::core::PWSTR::null();
-        ConvertSidToStringSidW(tu.User.Sid, &mut s).ok()?;
-        let out = s.to_string().ok();
-        windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(s.0 as _));
         out
     }
     #[cfg(not(windows))]
@@ -2105,7 +2248,7 @@ mod tests {
         let script = retry_admin_helper_script();
         assert!(script.contains("bootstrap.cmd"));
         assert!(script.contains("postboot-ready.txt"));
-        assert!(script.contains("schtasks /Run /TN \"\\Palingenesis\\PostBootWorker\""));
+        assert!(script.contains("schtasks /Run /TN \"\\PalingenesisPostBootWorker\""));
         let (base, paths) = temp_paths("retryadmin");
         let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(InstallOptions {
             clear_other_disks: true,
@@ -2161,5 +2304,21 @@ mod tests {
         assert!(sid_is_local_system(" s-1-5-18 "));
         assert!(!sid_is_local_system("S-1-5-19"));
         assert!(!sid_is_local_system(""));
+        // SYSTEM 下 IsUserAnAdmin 可能为 false，但已提权 token / SYSTEM SID 都必须判为特权。
+        assert!(privilege_from_evidence(false, true, None));
+        assert!(privilege_from_evidence(false, false, Some("S-1-5-18")));
+        assert!(privilege_from_evidence(true, false, Some("S-1-5-21-1-1001")));
+        assert!(!privilege_from_evidence(
+            false,
+            false,
+            Some("S-1-5-21-1-1001")
+        ));
+        assert!(!privilege_from_evidence(false, false, None));
+    }
+
+    #[test]
+    fn current_user_sid_reads_real_process_token() {
+        let sid = current_user_sid().expect("读取当前进程令牌 SID 失败");
+        assert!(sid.starts_with("S-1-"), "SID 格式异常：{sid}");
     }
 }
