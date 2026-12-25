@@ -1185,9 +1185,9 @@ unsafe fn bl_detail_card(
     };
     let parts_h = part_rows * part_cell_h + (part_rows - 1).max(0) * parts_gap;
     let (_, _, info_h) = bl_info_grid_measure(c, t, inner_w, &info.rows);
-    let error_h = err.map(|e| bl_error_box_h(c, t, inner_w, e) + t.px(9)).unwrap_or(0);
+    let error_h = err.map(|e| bl_error_box_h(c, t, inner_w, e)).unwrap_or(0);
     let note_h = if err.is_none() {
-        bl_note_box_h(c, t, inner_w, &info.note_title, &info.note_body) + t.px(9)
+        bl_note_box_h(c, t, inner_w, &info.note_title, &info.note_body)
     } else {
         0
     };
@@ -1428,7 +1428,7 @@ unsafe fn bl_detail_card(
 
     // 错误框 / 说明框
     if let Some(e) = err {
-        cy += bl_error_box(app, c, t, x + pad_x, cy, inner_w, e, disk, env, busy) + t.px(9);
+        cy += bl_error_box(app, c, t, x + pad_x, cy, inner_w, e, disk, env, busy);
     } else {
         cy += bl_note_box(
             c,
@@ -1439,7 +1439,7 @@ unsafe fn bl_detail_card(
             info.note_kind,
             &info.note_title,
             &info.note_body,
-        ) + t.px(9);
+        );
     }
 
     // 底部提示
