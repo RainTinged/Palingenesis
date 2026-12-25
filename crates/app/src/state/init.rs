@@ -146,6 +146,7 @@ impl AppState {
             pt_auto_last: None,
             pt_busy: false,
             pt_ok_at: None,
+            bl: BitLockerUi::new(bl_runtime_env_for_ctx(ctx)),
             hw_sys_sel: 0,
             hw_sys_open: false,
             hw_sys_draft: 0,

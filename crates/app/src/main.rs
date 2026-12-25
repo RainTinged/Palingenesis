@@ -78,6 +78,8 @@ const WM_APP_REG_BK_DIR: u32 = 0x800F;
 const WM_APP_PEGET_PICK: u32 = 0x8010;
 /// 更新检查完成（lparam = Box<platform::update::UpdateNotice> 裸指针）。
 const WM_APP_UPDATE_DONE: u32 = 0x8011;
+/// 工具箱 · BitLocker 凭证弹窗：选完 .bek 外部密钥文件（lparam = Box<String> 裸指针，null=取消）。
+const WM_APP_BL_BEK: u32 = 0x8012;
 const BASE_WIDTH: i32 = 1000;
 const BASE_HEIGHT: i32 = 680;
 const TITLEBAR_H: i32 = 36;

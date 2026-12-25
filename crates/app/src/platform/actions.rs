@@ -577,6 +577,7 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
         }
         Action::StPickIso => pick_pe_iso_async(hwnd),
         Action::PeGetPickLocal => pick_peget_local_async(hwnd),
+        Action::BlPickBek => pick_bek_async(hwnd),
         Action::PickBackupDir | Action::RetryBackupDir => {
             // 备份目标：同一个系统文件夹选择器。只有失败态的「换个位置重试」会在选完后立即重开。
             app.bk_pick_retry = matches!(a, Action::RetryBackupDir);
