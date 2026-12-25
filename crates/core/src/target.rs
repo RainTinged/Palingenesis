@@ -473,6 +473,11 @@ mod tests {
         assert!(locked[0].encrypted && locked[0].locked);
         assert!(row_lock(&locked[0], OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)).is_some());
 
+        // 字段矛盾（bitlocker=Some(false) 但 locked=true）仍必须 fail-closed 阻止。
+        let contradictory = from_snapshot(&snapshot_with_bitlocker(Some(false), true), Ctx::Desktop);
+        assert!(contradictory[0].encrypted && contradictory[0].locked);
+        assert!(row_lock(&contradictory[0], OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)).is_some());
+
         let clear = from_snapshot(&snapshot_with_bitlocker(Some(false), false), Ctx::Desktop);
         assert!(!clear[0].encrypted);
         assert!(!clear[0].bitlocker_unknown());
