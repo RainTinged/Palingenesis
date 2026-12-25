@@ -2003,21 +2003,37 @@ pub fn evaluate_deploy_bitlocker(
             &target_vol,
         );
     }
-    let Some((target_idx, target_part)) = target_disk
+    let target_matches: Vec<usize> = target_disk
         .parts
         .iter()
         .enumerate()
-        .find(|(_, p)| p.offset == task.target_offset && p.size == task.target_size)
-    else {
-        return bitlocker_fail(
-            out,
-            &format!(
-                "目标分区身份不匹配：磁盘 {} 上找不到 offset={} size={} 的分区",
-                target_disk.index, task.target_offset, task.target_size
-            ),
-            &target_vol,
-        );
+        .filter(|(_, p)| p.offset == task.target_offset && p.size == task.target_size)
+        .map(|(i, _)| i)
+        .collect();
+    let target_idx = match target_matches.as_slice() {
+        [only] => *only,
+        [] => {
+            return bitlocker_fail(
+                out,
+                &format!(
+                    "目标分区身份不匹配：磁盘 {} 上找不到 offset={} size={} 的分区",
+                    target_disk.index, task.target_offset, task.target_size
+                ),
+                &target_vol,
+            );
+        }
+        _ => {
+            return bitlocker_fail(
+                out,
+                &format!(
+                    "目标分区身份不唯一：磁盘 {} 上有多处分区匹配 offset={} size={}",
+                    target_disk.index, task.target_offset, task.target_size
+                ),
+                &target_vol,
+            );
+        }
     };
+    let target_part = &target_disk.parts[target_idx];
     let target_label = bitlocker_part_label(target_part);
     out.logs.push(format!(
         "核对目标磁盘与分区身份：磁盘 {} · {}（目标）",
@@ -2026,24 +2042,50 @@ pub fn evaluate_deploy_bitlocker(
 
     // 存储卷：以 PE 内实际读到 task.json 的盘符为准，必须能在磁盘布局中唯一对应到分区。
     let store_up = store.to_ascii_uppercase();
-    let Some((store_disk, store_idx, store_part)) = disks.iter().find_map(|d| {
-        d.parts
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.letter.map(|c| c.to_ascii_uppercase()) == Some(store_up))
-            .map(|(i, p)| (d, i, p))
-    }) else {
-        return bitlocker_fail(
-            out,
-            &format!("无法确认存储卷 {store_up}: 的分区归属（状态未知）"),
-            &target_vol,
-        );
+    let store_matches: Vec<(&crate::hw::DiskInfo, usize, &crate::hw::PartInfo)> = disks
+        .iter()
+        .flat_map(|d| {
+            d.parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.letter.map(|c| c.to_ascii_uppercase()) == Some(store_up))
+                .map(move |(i, p)| (d, i, p))
+        })
+        .collect();
+    let (store_disk, store_idx, store_part) = match store_matches.as_slice() {
+        [only] => {
+            let (d, i, p) = *only;
+            (d, i, p)
+        }
+        [] => {
+            return bitlocker_fail(
+                out,
+                &format!("无法确认存储卷 {store_up}: 的分区归属（状态未知）"),
+                &target_vol,
+            );
+        }
+        _ => {
+            return bitlocker_fail(
+                out,
+                &format!("存储卷 {store_up}: 在磁盘布局中对应多个分区，身份不唯一"),
+                &target_vol,
+            );
+        }
     };
     let store_label = bitlocker_part_label(store_part);
     out.logs.push(format!(
         "核对镜像/依赖存储卷：磁盘 {} · {}（存储）",
         store_disk.index, store_label
     ));
+    if target_disk.index == store_disk.index && target_idx == store_idx {
+        return bitlocker_fail(
+            out,
+            &format!(
+                "存储卷 {store_up}: 与目标分区是同一个分区，格式化会清除镜像/依赖文件，已阻止"
+            ),
+            &target_vol,
+        );
+    }
 
     let mut disk_ids = vec![target_disk.index, store_disk.index];
     disk_ids.sort_unstable();
@@ -2102,6 +2144,35 @@ pub fn evaluate_deploy_bitlocker(
         "BitLocker 检查通过：目标磁盘与镜像/依赖存储分区均无锁定卷".to_string(),
     );
     out
+}
+
+/// 把检查结果写入日志，并在失败时返回错误（不执行任何后续写操作）。
+fn report_deploy_bitlocker(
+    disks: &[crate::hw::DiskInfo],
+    task: &Task,
+    store: char,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let bl = evaluate_deploy_bitlocker(disks, task, store);
+    for line in &bl.logs {
+        log(line);
+    }
+    if let Some(e) = bl.error {
+        Err(e)
+    } else {
+        Ok(())
+    }
+}
+
+/// 每次调用都重新获取磁盘布局/卷状态快照后再做 BitLocker 预检，避免复用过期状态。
+fn check_deploy_bitlocker_fresh(
+    probe: impl FnOnce() -> Result<Vec<crate::hw::DiskInfo>, String>,
+    task: &Task,
+    store: char,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let disks = probe()?;
+    report_deploy_bitlocker(&disks, task, store, log)
 }
 
 /// 部署主流程（PE 侧唯一实现）。`prog = None` 时不回写进度（无界面后台），
@@ -2163,13 +2234,7 @@ fn deploy_inner(
     // 1.2 强制安全检查（先检查、后格式化）：在任何格式化 / 写目标分区 / 改引导之前，
     // 检查目标分区与镜像/依赖存储分区；检查不通过立即停止，绝不调用 format.com/diskpart。
     set(0, 7.0, "检查 BitLocker 解锁状态…");
-    let bl = evaluate_deploy_bitlocker(&disks, &task, store);
-    for line in &bl.logs {
-        log(line);
-    }
-    if let Some(e) = bl.error {
-        return Err(e);
-    }
+    report_deploy_bitlocker(&disks, &task, store, log)?;
 
     // 1.3 安全检查通过后，才把用户选中的 .reg / 钩子 / F5 用户驱动暂存到存储分区。
     // 高级选项暂存失败只记录本项，不中止核心重装（后续执行时该项会按独立结果失败）。
@@ -2209,6 +2274,28 @@ fn deploy_inner(
     }
 
     check_pe_cancel()?;
+    // 1.9 进入任何目标盘写操作之前重新探测最新磁盘/卷状态并再次 fail-closed 检查：
+    // 检查后到格式化前可能经过暂存/镜像挂载等耗时步骤，不能复用旧快照。
+    set(0, 18.0, "复核 BitLocker 解锁状态…");
+    check_deploy_bitlocker_fresh(
+        || {
+            let (fresh, _unidentified, _diag) = crate::hw::probe_disks_only();
+            let disk = fresh
+                .iter()
+                .find(|d| d.index == task.target_disk)
+                .ok_or_else(|| {
+                    format!(
+                        "找不到目标磁盘 {}（复核 BitLocker 状态时磁盘布局发生变化），已中止",
+                        task.target_disk
+                    )
+                })?;
+            validate_target_layout(disk, &task)?;
+            Ok(fresh)
+        },
+        &task,
+        store,
+        log,
+    )?;
     // 2. 盘符 + 格式化
     set(0, 20.0, "给目标分区分配盘符…");
     let tletter = free_letter().ok_or_else(|| "没有空闲盘符".to_string())?;
@@ -3441,6 +3528,70 @@ mod tests {
         let r = evaluate_deploy_bitlocker(&disks, &t, 'D');
         let e = r.error.expect("目标身份不匹配必须阻止");
         assert!(e.contains("目标分区身份不匹配"), "{e}");
+    }
+
+    #[test]
+    fn deploy_bitlocker_check_rejects_ambiguous_store_and_store_on_target() {
+        let t = valid_task_for_test();
+        // 存储盘符同时出现在两个分区 → 身份不唯一，必须阻止。
+        let mut disks = bl_disks(Some(false), false, Some(false), false);
+        disks[1].parts.push(bl_part(Some('D'), 8192, 4096, 4, Some(false), false));
+        let r = evaluate_deploy_bitlocker(&disks, &t, 'D');
+        let e = r.error.expect("重复存储盘符必须阻止");
+        assert!(e.contains("多个分区") || e.contains("身份不唯一"), "{e}");
+
+        // 存储分区 == 目标分区（镜像位于将被格式化的分区）→ 阻止。
+        let mut t2 = valid_task_for_test();
+        t2.target_disk = 0;
+        t2.target_offset = 0;
+        t2.target_size = 4096;
+        t2.target_part = 1;
+        t2.target_vol = "D:".into();
+        let r = evaluate_deploy_bitlocker(&bl_disks(Some(false), false, Some(false), false), &t2, 'D');
+        let e = r.error.expect("存储与目标同分区必须阻止");
+        assert!(e.contains("同一个分区"), "{e}");
+    }
+
+    #[test]
+    fn deploy_bitlocker_gate_reprobes_latest_snapshot() {
+        let t = valid_task_for_test();
+        let mut calls = 0usize;
+        let mut log = |_s: &str| {};
+        // 第一次探测快照安全，第二次模拟检查后状态变化（依赖分区变为“可访问但仍加密”）
+        // → fresh gate 必须重新探测并阻止，不能复用旧快照。
+        let ok = check_deploy_bitlocker_fresh(
+            || {
+                calls += 1;
+                Ok(bl_disks(Some(false), false, Some(false), false))
+            },
+            &t,
+            'D',
+            &mut log,
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        assert_eq!(calls, 1);
+        let err = check_deploy_bitlocker_fresh(
+            || {
+                calls += 1;
+                Ok(bl_disks(Some(false), false, Some(true), false))
+            },
+            &t,
+            'D',
+            &mut log,
+        )
+        .expect_err("刷新后的快照必须重新执行 fail-closed 检查");
+        assert!(calls == 2);
+        assert!(err.contains("先检查后格式化"), "{err}");
+        assert!(err.contains("未格式化 C:"), "{err}");
+        // 目标布局刷新失败也直接阻止。
+        let err = check_deploy_bitlocker_fresh(
+            || Err("找不到目标磁盘".to_string()),
+            &t,
+            'D',
+            &mut log,
+        )
+        .expect_err("刷新探测失败必须阻止");
+        assert!(err.contains("找不到目标磁盘"), "{err}");
     }
 
     #[test]

@@ -12,7 +12,8 @@
 //! - 查询 / 解锁 / 解密优先走系统自带 `fveapi.dll`（`LoadLibraryW` 动态加载，不进导入表），
 //!   外部密钥桌面端走 WMI `Win32_EncryptableVolume.UnlockWithExternalKey`（PowerShell 脚本
 //!   经 stdin 传入，密钥字节不出现在命令行 / 日志），WinPE 走 `manage-bde.exe -unlock
-//!   -ExternalKey <path>`（仅传 .bek 路径，不传密钥内容，Command 直传参数无 shell 注入）。
+//!   -RecoveryKey <path>`（`manage-bde unlock` 对 .bek 外部密钥使用 `-RecoveryKey`；仅传
+//!   .bek 路径，不传密钥内容，Command 直传参数无 shell 注入）。
 //! - 所有操作调用返回 0 后都会重新查询状态做校验；调用成功但未确认完整解密时返回
 //!   `OperationIncomplete`，绝不凭返回值宣称完成。
 //! - 纯逻辑（错误映射、本地校验、.bek 解析、状态归类、部署前安全判定、混合状态计划）
@@ -359,7 +360,15 @@ pub fn classify_volume(raw: &RawVolumeState) -> VolumeStatus {
 
     match raw.conversion {
         Some(ConversionStatus::FullyDecrypted) => match raw.protection_on {
-            Some(false) => VolumeStatus::NotEncrypted,
+            Some(false) => match raw.locked {
+                Some(false) => VolumeStatus::NotEncrypted,
+                Some(true) => VolumeStatus::Unknown {
+                    detail: "状态矛盾：卷标记为已锁定但显示已完全解密".to_string(),
+                },
+                None => VolumeStatus::Unknown {
+                    detail: "无法读取 BitLocker 锁定状态".to_string(),
+                },
+            },
             Some(true) => VolumeStatus::Unknown {
                 detail: "状态矛盾：转换已完成但 BitLocker 保护仍开启".to_string(),
             },
@@ -500,20 +509,12 @@ impl VolumeInfo {
         }
     }
 
-    /// 只有明确确认“未加密且已完整解密”才返回 true；并检查保护/转换字段不矛盾。
+    /// 只有明确读到「保护关闭（ProtectionStatus Off）+ 转换已完成（ConversionStatus
+    /// FullyDecrypted）」才返回 true；任一字段缺失或矛盾都 fail-closed。
     pub fn is_confirmed_decrypted(&self) -> bool {
-        if !matches!(self.status, VolumeStatus::NotEncrypted) {
-            return false;
-        }
-        if self.protection_on == Some(true) {
-            return false;
-        }
-        if let Some(c) = self.conversion {
-            if !c.is_fully_decrypted() {
-                return false;
-            }
-        }
-        true
+        matches!(self.status, VolumeStatus::NotEncrypted)
+            && self.protection_on == Some(false)
+            && self.conversion == Some(ConversionStatus::FullyDecrypted)
     }
 
     pub fn is_tpm_only(&self) -> bool {
@@ -544,7 +545,8 @@ pub enum BitLockerErrorCode {
     VolumeLocked,
     /// 0x80310008：卷未启用 BitLocker。
     VolumeNotEncrypted,
-    /// 0x80310049：不是 BitLocker 卷。
+    /// 不是 BitLocker 卷（本地语义；系统错误 0x80310049 实际为 FVE_E_NO_LICENSE，
+    /// 不会映射到这里，也不会被当作未加密放行）。
     NotBitLockerVolume,
     /// 0x80310029：启用了自动解锁，需先清除自动解锁密钥。
     AutoUnlockEnabled,
@@ -585,7 +587,7 @@ impl BitLockerErrorCode {
             BitLockerErrorCode::IoError => Some(0x8007_045D),
             BitLockerErrorCode::VolumeLocked => Some(0x8031_0000),
             BitLockerErrorCode::VolumeNotEncrypted => Some(0x8031_0008),
-            BitLockerErrorCode::NotBitLockerVolume => Some(0x8031_0049),
+            BitLockerErrorCode::NotBitLockerVolume => None,
             BitLockerErrorCode::AutoUnlockEnabled => Some(0x8031_0029),
             BitLockerErrorCode::InvalidArgument => Some(0x8007_0057),
             BitLockerErrorCode::Other(c) => Some(c),
@@ -679,14 +681,21 @@ impl BitLockerErrorCode {
 pub fn map_windows_code(code: u32) -> BitLockerErrorCode {
     match code {
         0x8031_0027 => BitLockerErrorCode::InvalidCredential,
+        // WMI UnlockWithExternalKey 在外部密钥不匹配时返回 ERROR_INVALID_PASSWORD。
+        0x8007_0056 | 86 => BitLockerErrorCode::InvalidCredential,
         0x8031_0033 => BitLockerErrorCode::ProtectorMismatchOrMissing,
+        // 产品错误码契约：仅 TPM / 无可用凭证保护器返回 0x80310035。
+        // 注：同一个系统码在 FVE 里也用于恢复密码格式错误，但本地校验已先行阻断格式输入。
         0x8031_0035 => BitLockerErrorCode::NoUsableProtectorOrTpmOnly,
         0x8007_0005 | 5 => BitLockerErrorCode::AccessDenied,
-        0x8007_0490 | 1168 => BitLockerErrorCode::VolumeDisconnected,
+        // BitLocker 工具在卷不存在/不可访问时返回 Element not found (0x80070490)；
+        // 同时覆盖 Win32 ERROR_DEVICE_NOT_CONNECTED (0x8007048F)。
+        0x8007_0490 | 1168 | 0x8007_048F | 1167 => BitLockerErrorCode::VolumeDisconnected,
         0x8007_045D | 1117 => BitLockerErrorCode::IoError,
         0x8031_0000 => BitLockerErrorCode::VolumeLocked,
         0x8031_0008 => BitLockerErrorCode::VolumeNotEncrypted,
-        0x8031_0049 => BitLockerErrorCode::NotBitLockerVolume,
+        // 0x80310049 是 FVE_E_NO_LICENSE（系统不含/未授权 BitLocker），不是“未加密”，
+        // 绝不能映射成 NotEncrypted/NotBitLockerVolume 而被放行。
         0x8031_0029 => BitLockerErrorCode::AutoUnlockEnabled,
         0x8007_0057 | 87 => BitLockerErrorCode::InvalidArgument,
         other => BitLockerErrorCode::Other(other),
@@ -709,10 +718,15 @@ pub struct BitLockerError {
 impl BitLockerError {
     pub fn from_windows_code(code: u32) -> Self {
         let mapped = map_windows_code(code);
+        let message = if code == 0x8031_0049 {
+            "当前 Windows 版本不包含 BitLocker 组件或未授权（FVE_E_NO_LICENSE）".to_string()
+        } else {
+            mapped.message_zh()
+        };
         Self {
             code: mapped,
             windows_code: Some(code),
-            message: mapped.message_zh(),
+            message,
         }
     }
 
@@ -778,6 +792,32 @@ fn zeroize_u16(buf: &mut [u16]) {
         }
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 含密钥的临时字符串：所有离开路径（含早退/panic 展开）在 Drop 时清零。
+struct ZeroizingString(String);
+
+impl ZeroizingString {
+    fn new(s: String) -> Self {
+        Self(s)
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn as_mut_string(&mut self) -> &mut String {
+        &mut self.0
+    }
+}
+
+impl Drop for ZeroizingString {
+    fn drop(&mut self) {
+        // SAFETY: 先清零字节再让 String 正常释放；Drop 中不读取内容。
+        unsafe {
+            zeroize_bytes(self.0.as_bytes_mut());
+        }
+    }
 }
 
 /// 内存中的秘密字符串：`Debug` 脱敏，`Drop` 时清零。
@@ -904,10 +944,10 @@ pub fn normalize_recovery_password(input: &str) -> Result<String, BitLockerError
     if input.is_empty() {
         return Err(BitLockerError::local(BitLockerErrorCode::EmptyCredential));
     }
-    let mut digits = String::new();
+    let mut digits = ZeroizingString::new(String::new());
     for ch in input.chars() {
         if ch.is_ascii_digit() {
-            digits.push(ch);
+            digits.as_mut_string().push(ch);
         } else if ch == '-' || ch.is_whitespace() {
             continue;
         } else {
@@ -916,18 +956,18 @@ pub fn normalize_recovery_password(input: &str) -> Result<String, BitLockerError
             ));
         }
     }
-    if digits.is_empty() {
+    if digits.as_str().is_empty() {
         return Err(BitLockerError::local(BitLockerErrorCode::EmptyCredential));
     }
-    if digits.len() != 48 {
+    if digits.as_str().len() != 48 {
         return Err(
             BitLockerError::local(BitLockerErrorCode::RecoveryPasswordLength).with_message(
-                format!("恢复密码必须为 48 位数字（当前 {} 位）", digits.len()),
+                format!("恢复密码必须为 48 位数字（当前 {} 位）", digits.as_str().len()),
             ),
         );
     }
     let mut out = String::with_capacity(55);
-    for (i, ch) in digits.chars().enumerate() {
+    for (i, ch) in digits.as_str().chars().enumerate() {
         if i > 0 && i % 6 == 0 {
             out.push('-');
         }
@@ -948,6 +988,10 @@ pub fn validate_recovery_password(input: &str) -> Result<ValidatedCredential, Bi
 pub fn validate_bitlocker_password(input: &str) -> Result<ValidatedCredential, BitLockerError> {
     if input.is_empty() {
         return Err(BitLockerError::local(BitLockerErrorCode::EmptyCredential));
+    }
+    if input.contains('\0') {
+        return Err(BitLockerError::local(BitLockerErrorCode::InvalidArgument)
+            .with_message("BitLocker 密码不能包含 NUL 字符"));
     }
     if input.chars().count() < 8 {
         return Err(BitLockerError::local(BitLockerErrorCode::PasswordTooShort));
@@ -992,7 +1036,11 @@ pub fn parse_bek_bytes(bytes: &[u8]) -> Result<ExternalKey, BitLockerError> {
         return Err(invalid());
     }
     let metadata_size = le_u32(bytes, 0).ok_or_else(invalid)? as usize;
-    if metadata_size < BEK_HEADER_LEN || metadata_size > bytes.len() {
+    let metadata_size_copy = le_u32(bytes, 12).ok_or_else(invalid)? as usize;
+    if metadata_size < BEK_HEADER_LEN
+        || metadata_size > bytes.len()
+        || metadata_size_copy != metadata_size
+    {
         return Err(invalid());
     }
     let data = &bytes[..metadata_size];
@@ -1034,10 +1082,12 @@ pub fn parse_bek_bytes(bytes: &[u8]) -> Result<ExternalKey, BitLockerError> {
             if key.iter().all(|&b| b == 0) {
                 return Err(invalid());
             }
-            return Ok(ExternalKey {
+            let parsed = ExternalKey {
                 bytes: key,
                 path: None,
-            });
+            };
+            zeroize_bytes(&mut key);
+            return Ok(parsed);
         }
         pos += psize;
     }
@@ -1049,6 +1099,9 @@ pub fn read_bek_file(path: &Path) -> Result<ExternalKey, BitLockerError> {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty() {
         return Err(BitLockerError::local(BitLockerErrorCode::BekFileMissing));
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(BitLockerError::local(BitLockerErrorCode::BekFileUnreadable));
     }
     let ext = path
         .extension()
@@ -1149,17 +1202,33 @@ pub fn check_volume_safety(info: &VolumeInfo) -> Option<SafetyBlock> {
     };
     match &info.status {
         VolumeStatus::NotEncrypted => {
-            if info.protection_on == Some(true) {
-                return Some(mk(
-                    SafetyBlockKind::ProtectionOn,
-                    "BitLocker 保护仍开启，不能视为未加密",
-                ));
+            match info.protection_on {
+                Some(false) => {}
+                Some(true) => {
+                    return Some(mk(
+                        SafetyBlockKind::ProtectionOn,
+                        "BitLocker 保护仍开启，不能视为未加密",
+                    ));
+                }
+                None => {
+                    return Some(mk(
+                        SafetyBlockKind::Unknown,
+                        "无法确认 BitLocker 保护已关闭（字段缺失）",
+                    ));
+                }
             }
-            if let Some(c) = info.conversion {
-                if !c.is_fully_decrypted() {
+            match info.conversion {
+                Some(c) if c.is_fully_decrypted() => {}
+                Some(_) => {
                     return Some(mk(
                         SafetyBlockKind::NotFullyDecrypted,
                         "BitLocker 转换状态不是已完整解密",
+                    ));
+                }
+                None => {
+                    return Some(mk(
+                        SafetyBlockKind::Unknown,
+                        "无法确认 BitLocker 转换已完成（字段缺失）",
                     ));
                 }
             }
@@ -1210,8 +1279,18 @@ pub fn check_deploy_preflight(target: &VolumeInfo, dependencies: &[VolumeInfo]) 
     }
 }
 
-/// 部署前检查（只有状态列表时）。
+/// 部署前检查（只有状态列表时）。空列表无法确认任何卷未加密，fail-closed。
 pub fn check_deploy_preflight_all(volumes: &[VolumeInfo]) -> SafetyDecision {
+    if volumes.is_empty() {
+        return SafetyDecision {
+            allowed: false,
+            blocks: vec![SafetyBlock {
+                volume: "全部".to_string(),
+                kind: SafetyBlockKind::Unknown,
+                message: "未检查到任何卷，无法确认未加密/已完整解密".to_string(),
+            }],
+        };
+    }
     let mut blocks = Vec::new();
     for v in volumes {
         if let Some(b) = check_volume_safety(v) {
@@ -1261,7 +1340,7 @@ pub fn classify_disk_state(volumes: &[VolumeInfo]) -> DiskState {
         return DiskState::Encrypting;
     }
     if volumes.is_empty() {
-        return DiskState::NotEncrypted;
+        return DiskState::Unknown;
     }
     let protected: Vec<&VolumeInfo> = volumes
         .iter()
@@ -1301,6 +1380,13 @@ pub enum DiskUnlockPlanResult {
 
 /// 计算整盘解锁计划。未知 / 组件不可用 / 状态矛盾一律 Blocked（fail-closed）。
 pub fn plan_disk_unlock(volumes: &[VolumeInfo], env: RuntimeEnv) -> DiskUnlockPlanResult {
+    if volumes.is_empty() {
+        return DiskUnlockPlanResult::Blocked(vec![SafetyBlock {
+            volume: "全部".to_string(),
+            kind: SafetyBlockKind::Unknown,
+            message: "未枚举到任何卷，无法确认磁盘未加密".to_string(),
+        }]);
+    }
     let mut blocks = Vec::new();
     for v in volumes {
         if let Some(b) = check_volume_safety(v) {
@@ -1474,118 +1560,118 @@ impl Drop for WideSecret {
 
 // ---- fveapi.dll 结构 / 动态加载 ----
 
+/// `FVE_STATUS_V1`（32 字节，Win32 FVE API 的真实布局）：
+/// `{ StructureSize, StructureVersion, Flags, ConvertedPercent: f64, LastConvertStatus }`。
+/// 状态由 `Flags` 位图给出（`FVE_STATUS_FLAG_FULLY_DECRYPTED` 等），不是 WMI 的
+/// ConversionStatus/ProtectionStatus 枚举。
 #[repr(C)]
-struct FveGetStatusOutput {
-    size: u32,
-    version: u32,
-    reserved1: u32,
-    conversion_status: u32,
-    percent_complete: u64,
-    reserved2: [u8; 0x20],
-    protection_status: u32,
-    reserved3: [u8; 0x44],
+struct FveStatusV1 {
+    structure_size: u32,
+    structure_version: u32,
+    flags: u32,
+    converted_percent: f64,
+    last_convert_status: i32,
 }
 
-const _: () = assert!(std::mem::size_of::<FveGetStatusOutput>() == 0x80);
+const _: () = assert!(std::mem::size_of::<FveStatusV1>() == 32);
 
-impl FveGetStatusOutput {
-    fn new(version: u32) -> Self {
+impl FveStatusV1 {
+    fn new() -> Self {
         Self {
-            size: 0x80,
-            version,
-            reserved1: 0,
-            conversion_status: 0,
-            percent_complete: 0,
-            reserved2: [0; 0x20],
-            protection_status: 0,
-            reserved3: [0; 0x44],
+            structure_size: std::mem::size_of::<Self>() as u32,
+            structure_version: 1,
+            flags: 0,
+            converted_percent: 0.0,
+            last_convert_status: 0,
         }
     }
 }
 
+/// `FVE_AUTH_ELEMENT`（x64 下 584 字节）：
+/// `{ StructureSize, StructureVersion, ElementFlags, ElementType, union Data }`。
+/// 由 `FveAuthElementFromPassPhraseW` / `FveAuthElementFromRecoveryPasswordW` 填充。
 #[repr(C)]
 struct FveAuthElement {
-    magic_value: i32,
-    must_be_one: i32,
-    data: [u8; 576],
+    structure_size: u32,
+    structure_version: u32,
+    element_flags: u32,
+    element_type: u32,
+    #[cfg(target_pointer_width = "64")]
+    data: [u8; 568],
+    #[cfg(target_pointer_width = "32")]
+    data: [u8; 564],
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<FveAuthElement>() == 584);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(std::mem::size_of::<FveAuthElement>() == 580);
 
 impl FveAuthElement {
     fn zeroed() -> Self {
         Self {
-            magic_value: 0,
-            must_be_one: 0,
-            data: [0; 576],
+            structure_size: std::mem::size_of::<Self>() as u32,
+            structure_version: 1,
+            element_flags: 0,
+            element_type: 0,
+            #[cfg(target_pointer_width = "64")]
+            data: [0; 568],
+            #[cfg(target_pointer_width = "32")]
+            data: [0; 564],
         }
     }
 
     fn zeroize(&mut self) {
-        self.magic_value = 0;
-        self.must_be_one = 0;
+        self.structure_size = 0;
+        self.structure_version = 0;
+        self.element_flags = 0;
+        self.element_type = 0;
         zeroize_bytes(&mut self.data);
     }
 }
 
+/// `FVE_AUTH_INFORMATION`：`FveUnlockVolume` 与 `FveUnlockVolumeWithAccessMode`
+/// 都接收该结构（而不是单个 `FVE_AUTH_ELEMENT`）。
+#[repr(C)]
+struct FveAuthInformation {
+    structure_size: u32,
+    structure_version: u32,
+    auth_flags: u32,
+    elements_count: u32,
+    elements: *mut *mut FveAuthElement,
+    description: *const u16,
+    creation_time: [u32; 2],
+    identifier: GUID,
+}
+
 #[cfg(target_pointer_width = "64")]
-#[repr(C)]
-struct FveUnlockSettings {
-    size: u32,
-    version: u32,
-    secret_type: u32,
-    auth_element_count: u32,
-    auth_elements: *mut *mut FveAuthElement,
-    reserved: u64,
-    tail: [u8; 24],
-}
-
+const _: () = assert!(std::mem::size_of::<FveAuthInformation>() == 56);
 #[cfg(target_pointer_width = "32")]
-#[repr(C)]
-struct FveUnlockSettings {
-    size: u32,
-    version: u32,
-    secret_type: u32,
-    auth_element_count: u32,
-    auth_elements: *mut *mut FveAuthElement,
-    pad: u32,
-    reserved: u64,
-    tail: [u8; 16],
-}
+const _: () = assert!(std::mem::size_of::<FveAuthInformation>() == 48);
 
-impl FveUnlockSettings {
-    fn new(secret_type: u32, auth_elements: *mut *mut FveAuthElement) -> Self {
-        #[cfg(target_pointer_width = "64")]
-        {
-            Self {
-                size: std::mem::size_of::<Self>() as u32,
-                version: 1,
-                secret_type,
-                auth_element_count: 1,
-                auth_elements,
-                reserved: 0,
-                tail: [0; 24],
-            }
-        }
-        #[cfg(target_pointer_width = "32")]
-        {
-            Self {
-                size: std::mem::size_of::<Self>() as u32,
-                version: 1,
-                secret_type,
-                auth_element_count: 1,
-                auth_elements,
-                pad: 0,
-                reserved: 0,
-                tail: [0; 16],
-            }
+impl FveAuthInformation {
+    fn new(auth_flags: u32, elements: *mut *mut FveAuthElement) -> Self {
+        Self {
+            structure_size: std::mem::size_of::<Self>() as u32,
+            structure_version: 1,
+            auth_flags,
+            elements_count: 1,
+            elements,
+            description: std::ptr::null(),
+            creation_time: [0; 2],
+            identifier: GUID::from_u128(0),
         }
     }
 
     fn zeroize(&mut self) {
-        self.auth_element_count = 0;
-        self.auth_elements = std::ptr::null_mut();
-        zeroize_bytes(&mut self.tail);
+        self.structure_size = 0;
+        self.structure_version = 0;
+        self.auth_flags = 0;
+        self.elements_count = 0;
+        self.elements = std::ptr::null_mut();
+        self.description = std::ptr::null();
+        self.creation_time = [0; 2];
+        self.identifier = GUID::from_u128(0);
     }
 }
 
@@ -1627,11 +1713,11 @@ impl FveKeyAuthInformation {
 struct FveApi {
     open: unsafe extern "system" fn(PCWSTR, u32, *mut HANDLE) -> i32,
     close: unsafe extern "system" fn(HANDLE) -> i32,
-    get_status_w: unsafe extern "system" fn(PCWSTR, *mut FveGetStatusOutput) -> i32,
-    get_status: unsafe extern "system" fn(HANDLE, *mut FveGetStatusOutput) -> i32,
-    unlock_volume: unsafe extern "system" fn(HANDLE, *mut FveAuthElement) -> i32,
+    get_status_w: unsafe extern "system" fn(PCWSTR, *mut FveStatusV1) -> i32,
+    get_status: unsafe extern "system" fn(HANDLE, *mut FveStatusV1) -> i32,
+    unlock_volume: unsafe extern "system" fn(HANDLE, *const FveAuthInformation) -> i32,
     unlock_volume_access_mode:
-        Option<unsafe extern "system" fn(HANDLE, *mut std::ffi::c_void, u32) -> i32>,
+        Option<unsafe extern "system" fn(HANDLE, *const FveAuthInformation, *mut i32) -> i32>,
     conversion_decrypt: Option<unsafe extern "system" fn(HANDLE) -> i32>,
     conversion_decrypt_ex: Option<unsafe extern "system" fn(HANDLE, u32) -> i32>,
     auth_from_passphrase: unsafe extern "system" fn(PCWSTR, *mut FveAuthElement) -> i32,
@@ -1714,6 +1800,7 @@ pub fn components_available(env: RuntimeEnv) -> Result<(), BitLockerError> {
     }
 }
 
+/// 给 WMI / manage-bde 使用的 Win32 文件命名空间路径：`\\?\Volume{...}`。
 fn normalize_guid_path(g: &str) -> String {
     let t = g.trim();
     if t.starts_with("\\\\?\\") {
@@ -1729,68 +1816,99 @@ fn normalize_guid_path(g: &str) -> String {
     t.trim_end_matches('\\').to_string()
 }
 
-fn volume_mount_root(id: &VolumeId) -> Option<String> {
-    if let Some(l) = id.drive_letter {
-        return Some(format!("{}:\\", l.to_ascii_uppercase()));
+/// 给 fveapi.dll 使用的设备命名空间路径：`\\.\C:` / `\\.\Volume{...}`（无尾部反斜杠）。
+/// `FveGetStatusW` 不接受裸盘符 `C:`（会 E_ACCESSDENIED），`FveOpenVolumeW` 也不接受
+/// 尾部反斜杠。
+fn fve_guid_device_path(g: &str) -> String {
+    let t = g.trim().trim_end_matches('\\');
+    if let Some(rest) = t.strip_prefix("\\\\?\\") {
+        return format!("\\\\.\\{rest}");
     }
-    if let Some(m) = &id.mount_path {
-        let m = m.trim();
-        if !m.is_empty() {
-            if m.ends_with('\\') {
-                return Some(m.to_string());
-            }
-            if m.len() == 2 && m.as_bytes()[1] == b':' {
-                return Some(format!("{m}\\"));
-            }
-            return Some(format!("{m}\\"));
-        }
+    if t.starts_with("\\\\.\\") {
+        return t.to_string();
     }
-    None
+    if t.starts_with("Volume{") {
+        return format!("\\\\.\\{t}");
+    }
+    let trimmed = t.trim_matches(|c| c == '{' || c == '}');
+    if trimmed.len() == 36 && trimmed.chars().filter(|&c| c == '-').count() == 4 {
+        return format!("\\\\.\\Volume{{{trimmed}}}");
+    }
+    t.to_string()
 }
 
-fn fve_status_path(id: &VolumeId) -> Option<String> {
+fn volume_name_for_mount(mount_point: &str) -> Option<String> {
+    let mut root = mount_point.trim().to_string();
+    if root.is_empty() {
+        return None;
+    }
+    if !root.ends_with('\\') {
+        root.push('\\');
+    }
+    let wide = to_wide(&root);
+    let mut buf = vec![0u16; 1024];
+    if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(wide.as_ptr()), &mut buf) }.is_err() {
+        return None;
+    }
+    let s = from_wide(&buf);
+    if s.trim().is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn fve_volume_paths(id: &VolumeId) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |path: String| {
+        let p = path.trim().trim_end_matches('\\').to_string();
+        if !p.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+            out.push(p);
+        }
+    };
     if let Some(l) = id.drive_letter {
-        return Some(format!("{}:", l.to_ascii_uppercase()));
+        let letter = l.to_ascii_uppercase();
+        push(format!("\\\\.\\{letter}:"));
+        if let Some(g) = volume_name_for_mount(&format!("{letter}:\\")) {
+            push(fve_guid_device_path(&g));
+        }
     }
     if let Some(m) = &id.mount_path {
         let m = m.trim();
         if !m.is_empty() {
-            return Some(m.trim_end_matches('\\').to_string());
+            let is_drive_root = m.len() == 2
+                && m.as_bytes()[0].is_ascii_alphabetic()
+                && m.as_bytes()[1] == b':';
+            let is_drive_root_slash = m.len() == 3
+                && m.as_bytes()[0].is_ascii_alphabetic()
+                && m.as_bytes()[1] == b':'
+                && (m.as_bytes()[2] == b'\\' || m.as_bytes()[2] == b'/');
+            if is_drive_root || is_drive_root_slash {
+                let letter = m.as_bytes()[0].to_ascii_uppercase() as char;
+                push(format!("\\\\.\\{letter}:"));
+                if let Some(g) = volume_name_for_mount(&format!("{letter}:\\")) {
+                    push(fve_guid_device_path(&g));
+                }
+            } else if let Some(g) = volume_name_for_mount(m) {
+                push(fve_guid_device_path(&g));
+            }
         }
     }
     if let Some(g) = &id.volume_guid {
         let g = g.trim();
         if !g.is_empty() {
-            return Some(normalize_guid_path(g));
+            push(fve_guid_device_path(g));
         }
     }
-    None
-}
-
-fn fve_open_path(id: &VolumeId) -> Option<String> {
-    if let Some(root) = volume_mount_root(id) {
-        let wide = to_wide(&root);
-        let mut buf = vec![0u16; 512];
-        if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(wide.as_ptr()), &mut buf) }.is_ok() {
-            let s = from_wide(&buf);
-            if !s.is_empty() {
-                return Some(s);
-            }
-        }
-    }
-    if let Some(g) = &id.volume_guid {
-        let g = g.trim();
-        if !g.is_empty() {
-            return Some(normalize_guid_path(g));
-        }
-    }
-    fve_status_path(id)
+    out
 }
 
 fn is_not_encrypted_hr(hr: u32) -> bool {
-    // 只接受明确的“未启用 BitLocker / 不是 BitLocker 卷”；0x80310001 NOT_SUPPORTED
-    // 仍按未知处理（fail-closed），不凭“不支持”猜成未加密。
-    matches!(hr, 0x8031_0008 | 0x8031_0049)
+    // 只接受明确的“BitLocker 未启用/未激活”（FVE_E_NOT_ACTIVATED）。
+    // 0x80310001 (FVE_E_NOT_ENCRYPTED) 仍按未知处理（要求 Protection Off +
+    // Conversion FullyDecrypted 字段对；fail-closed）。
+    // 0x80310049 是 FVE_E_NO_LICENSE，绝不能被当作未加密放行。
+    matches!(hr, 0x8031_0008)
 }
 
 struct RawFveStatus {
@@ -1820,7 +1938,8 @@ impl RawFveStatus {
     }
 }
 
-/// FVE 输出里的百分比字段可能是 0..100 的整数，也可能是 f64 位模式；无法确定就返回 None。
+/// FVE 输出里的百分比字段可能是 0..100 的整数（旧测试/变体）或 f64 位模式；
+/// 无法确定就返回 None。
 fn parse_percent_bits(bits: u64) -> Option<u8> {
     if bits <= 100 {
         return Some(bits as u8);
@@ -1835,34 +1954,74 @@ fn parse_percent_bits(bits: u64) -> Option<u8> {
     None
 }
 
-fn parse_fve_output(out: &FveGetStatusOutput) -> RawFveStatus {
-    let conversion = Some(ConversionStatus::from_u32(out.conversion_status));
-    let protection_on = match out.protection_status {
-        0 => Some(false),
-        1 => Some(true),
+fn percent_from_f64(f: f64) -> Option<u8> {
+    if !f.is_finite() || !(0.0..=100.0).contains(&f) {
+        return None;
+    }
+    parse_percent_bits(f.to_bits())
+}
+
+// FVE_STATUS_FLAG_*（来自 fveapi 状态 Flags 位图）。
+const FVE_STATUS_FLAG_FULLY_DECRYPTED: u32 = 0x0000_0004;
+const FVE_STATUS_FLAG_FULLY_ENCRYPTED: u32 = 0x0000_0008;
+const FVE_STATUS_FLAG_DECRYPTION_IN_PROGRESS: u32 = 0x0000_0010;
+const FVE_STATUS_FLAG_ENCRYPTION_IN_PROGRESS: u32 = 0x0000_0020;
+const FVE_STATUS_FLAG_CONVERSION_PAUSED_MASK: u32 = 0x0000_00C0;
+const FVE_STATUS_FLAG_LOCKED: u32 = 0x0000_0800;
+const FVE_STATUS_FLAG_PROTECTION_ACTIVE: u32 = 0x0000_1000;
+
+fn parse_fve_output(out: &FveStatusV1) -> RawFveStatus {
+    let flags = out.flags;
+    let locked = Some(flags & FVE_STATUS_FLAG_LOCKED != 0);
+    let protection_on = Some(flags & FVE_STATUS_FLAG_PROTECTION_ACTIVE != 0);
+    let paused = flags & FVE_STATUS_FLAG_CONVERSION_PAUSED_MASK != 0;
+    let conversion_bits = flags
+        & (FVE_STATUS_FLAG_FULLY_DECRYPTED
+            | FVE_STATUS_FLAG_FULLY_ENCRYPTED
+            | FVE_STATUS_FLAG_DECRYPTION_IN_PROGRESS
+            | FVE_STATUS_FLAG_ENCRYPTION_IN_PROGRESS);
+    // 只有恰好一个明确的转换状态位才解读；0 个或多个（互相矛盾）一律 Unknown。
+    let conversion = match conversion_bits {
+        FVE_STATUS_FLAG_FULLY_DECRYPTED => Some(ConversionStatus::FullyDecrypted),
+        FVE_STATUS_FLAG_FULLY_ENCRYPTED => Some(ConversionStatus::FullyEncrypted),
+        FVE_STATUS_FLAG_DECRYPTION_IN_PROGRESS => Some(if paused {
+            ConversionStatus::DecryptionPaused
+        } else {
+            ConversionStatus::DecryptionInProgress
+        }),
+        FVE_STATUS_FLAG_ENCRYPTION_IN_PROGRESS => Some(if paused {
+            ConversionStatus::EncryptionPaused
+        } else {
+            ConversionStatus::EncryptionInProgress
+        }),
         _ => None,
     };
     RawFveStatus {
         conversion,
         protection_on,
-        // 成功返回状态说明卷当前可访问；锁定卷由 0x80310000 分支处理。
-        locked: Some(false),
-        percent_complete: parse_percent_bits(out.percent_complete),
+        locked,
+        percent_complete: percent_from_f64(out.converted_percent),
     }
 }
 
-fn fve_open_handle(api: &FveApi, id: &VolumeId, access: u32) -> Result<HANDLE, u32> {
-    let path = fve_open_path(id).ok_or(0x8007_0057u32)?;
-    let wide = to_wide(&path);
-    unsafe {
-        let mut h = HANDLE::default();
-        let hr = (api.open)(PCWSTR(wide.as_ptr()), access, &mut h);
-        if hr != 0 || h.is_invalid() {
-            Err(if hr != 0 { hr as u32 } else { 0x8000_4005 })
-        } else {
-            Ok(h)
+fn fve_open_handle(api: &FveApi, id: &VolumeId, write: bool) -> Result<HANDLE, u32> {
+    let paths = fve_volume_paths(id);
+    if paths.is_empty() {
+        return Err(0x8007_0057);
+    }
+    let mut last_err = 0x8007_0057u32;
+    for path in paths {
+        let wide = to_wide(&path);
+        unsafe {
+            let mut h = HANDLE::default();
+            let hr = (api.open)(PCWSTR(wide.as_ptr()), u32::from(write), &mut h);
+            if hr == 0 && !h.is_invalid() {
+                return Ok(h);
+            }
+            last_err = if hr != 0 { hr as u32 } else { 0x8000_4005 };
         }
     }
+    Err(last_err)
 }
 
 fn fve_close_handle(api: &FveApi, h: HANDLE) {
@@ -1902,7 +2061,7 @@ fn legacy_status_to_raw(status: u32) -> Option<RawFveStatus> {
 fn fve_status_legacy(api: &FveApi, handle: HANDLE) -> Result<RawFveStatus, u32> {
     let mut buf = [0u32; 64];
     buf[0] = 8;
-    let hr = unsafe { (api.get_status)(handle, buf.as_mut_ptr() as *mut FveGetStatusOutput) };
+    let hr = unsafe { (api.get_status)(handle, buf.as_mut_ptr() as *mut FveStatusV1) };
     if hr != 0 {
         return Err(hr as u32);
     }
@@ -1912,17 +2071,14 @@ fn fve_status_legacy(api: &FveApi, handle: HANDLE) -> Result<RawFveStatus, u32> 
     legacy_status_to_raw(buf[1]).ok_or(0x8007_0057)
 }
 
-fn fve_query_raw(api: &FveApi, id: &VolumeId) -> Result<RawFveStatus, u32> {
-    let path = fve_status_path(id).ok_or(0x8007_0057u32)?;
-    let wide = to_wide(&path);
-    let mut out = FveGetStatusOutput::new(2);
-    let mut hr = unsafe { (api.get_status_w)(PCWSTR(wide.as_ptr()), &mut out) };
-    if hr as u32 == 0x8007_0057 {
-        out = FveGetStatusOutput::new(1);
-        hr = unsafe { (api.get_status_w)(PCWSTR(wide.as_ptr()), &mut out) };
-    }
+fn fve_status_result_from_hr(
+    api: &FveApi,
+    handle: HANDLE,
+    out: &FveStatusV1,
+    hr: i32,
+) -> Result<RawFveStatus, u32> {
     if hr == 0 {
-        return Ok(parse_fve_output(&out));
+        return Ok(parse_fve_output(out));
     }
     if hr as u32 == 0x8031_0000 {
         return Ok(RawFveStatus::locked());
@@ -1930,40 +2086,55 @@ fn fve_query_raw(api: &FveApi, id: &VolumeId) -> Result<RawFveStatus, u32> {
     if is_not_encrypted_hr(hr as u32) {
         return Ok(RawFveStatus::not_encrypted());
     }
+    // 某些旧版本上 handle 状态使用旧的 `{size=8,status}` 布局：只有首字段明确为 8 才解读。
+    fve_status_legacy(api, handle).map_err(|_| hr as u32)
+}
 
-    // 路径查询失败时尝试打开卷句柄再取状态。
-    match fve_open_handle(api, id, 0) {
+fn fve_query_status_by_handle(api: &FveApi, handle: HANDLE) -> Result<RawFveStatus, u32> {
+    let mut out = FveStatusV1::new();
+    let hr = unsafe { (api.get_status)(handle, &mut out) };
+    fve_status_result_from_hr(api, handle, &out, hr)
+}
+
+fn fve_query_raw(api: &FveApi, id: &VolumeId) -> Result<RawFveStatus, u32> {
+    let paths = fve_volume_paths(id);
+    let mut first_err = 0x8007_0057u32;
+    let mut saw_err = false;
+    for path in &paths {
+        let wide = to_wide(path);
+        let mut out = FveStatusV1::new();
+        let hr = unsafe { (api.get_status_w)(PCWSTR(wide.as_ptr()), &mut out) };
+        if hr == 0 {
+            return Ok(parse_fve_output(&out));
+        }
+        if hr as u32 == 0x8031_0000 {
+            return Ok(RawFveStatus::locked());
+        }
+        if is_not_encrypted_hr(hr as u32) {
+            return Ok(RawFveStatus::not_encrypted());
+        }
+        if !saw_err || first_err == 0x8007_0057 {
+            first_err = hr as u32;
+            saw_err = true;
+        }
+    }
+
+    // 路径查询失败时尝试打开卷句柄再取状态（FveOpenVolumeW 用设备命名空间路径）。
+    match fve_open_handle(api, id, false) {
         Ok(h) => {
-            let mut out = FveGetStatusOutput::new(2);
-            let mut hr2 = unsafe { (api.get_status)(h, &mut out) };
-            if hr2 as u32 == 0x8007_0057 {
-                out = FveGetStatusOutput::new(1);
-                hr2 = unsafe { (api.get_status)(h, &mut out) };
-            }
-            let parsed = if hr2 == 0 {
-                Some(parse_fve_output(&out))
-            } else if hr2 as u32 == 0x8031_0000 {
-                Some(RawFveStatus::locked())
-            } else if is_not_encrypted_hr(hr2 as u32) {
-                Some(RawFveStatus::not_encrypted())
-            } else {
-                // 某些 Windows 版本上 handle 状态仍使用旧版 `{size=8,status}` 布局
-                // （例如非管理员桌面环境）。只有首字段明确为 8 才解读，否则仍失败。
-                fve_status_legacy(api, h).ok()
-            };
+            let parsed = fve_query_status_by_handle(api, h);
             fve_close_handle(api, h);
-            match parsed {
-                Some(r) => Ok(r),
-                None => Err(hr2 as u32),
-            }
+            parsed
         }
         Err(e) => {
             if e == 0x8031_0000 {
                 Ok(RawFveStatus::locked())
             } else if is_not_encrypted_hr(e) {
                 Ok(RawFveStatus::not_encrypted())
+            } else if e == 0x8007_0057 && saw_err {
+                Err(first_err)
             } else {
-                Err(hr as u32)
+                Err(e)
             }
         }
     }
@@ -2036,7 +2207,7 @@ fn fve_protectors_from_handle(api: &FveApi, handle: HANDLE) -> ProtectorSet {
 }
 
 fn fve_query_protectors(api: &FveApi, id: &VolumeId) -> ProtectorSet {
-    match fve_open_handle(api, id, 0) {
+    match fve_open_handle(api, id, false) {
         Ok(h) => {
             let set = fve_protectors_from_handle(api, h);
             fve_close_handle(api, h);
@@ -2113,6 +2284,19 @@ pub fn query_volume(env: RuntimeEnv, id: &VolumeId) -> VolumeInfo {
     }
 }
 
+/// 从卷的多挂载路径列表里挑出第一个真正的盘符根（`X:\`），忽略文件夹挂载点。
+fn select_drive_letter(paths: &[String]) -> Option<char> {
+    paths.iter().find_map(|p| {
+        let b = p.as_bytes();
+        let is_root = b.len() == 2 || (b.len() == 3 && (b[2] == b'\\' || b[2] == b'/'));
+        if is_root && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            Some((b[0] as char).to_ascii_uppercase())
+        } else {
+            None
+        }
+    })
+}
+
 fn volume_id_from_name(name: &str, env: RuntimeEnv) -> Option<VolumeId> {
     let wide = to_wide(name);
     let mut paths = vec![0u16; 1024];
@@ -2130,14 +2314,7 @@ fn volume_id_from_name(name: &str, env: RuntimeEnv) -> Option<VolumeId> {
         return None;
     }
     let list = parse_multi_sz(&paths);
-    let first = list.into_iter().find(|p| !p.trim().is_empty())?;
-    let bytes = first.as_bytes();
-    let letter = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        Some((bytes[0] as char).to_ascii_uppercase())
-    } else {
-        None
-    };
-    let letter = letter?;
+    let letter = select_drive_letter(&list)?;
     if env == RuntimeEnv::WinPe && letter == 'X' {
         return None;
     }
@@ -2163,7 +2340,10 @@ pub fn enumerate_volumes(env: RuntimeEnv) -> Result<Vec<VolumeInfo>, BitLockerEr
     let mut ids = Vec::new();
     let mut buf = vec![0u16; 512];
     let Ok(h) = (unsafe { FindFirstVolumeW(&mut buf) }) else {
-        return Ok(Vec::new());
+        return Err(BitLockerError::custom(
+            BitLockerErrorCode::StatusUnknown,
+            "无法枚举卷（FindFirstVolumeW 失败），不能假定没有加密卷",
+        ));
     };
     loop {
         let name = from_wide(&buf);
@@ -2189,12 +2369,9 @@ fn unlock_fve_with_secret(
     secret: &SecretString,
     recovery: bool,
 ) -> Result<(), u32> {
-    let handle = fve_open_handle(api, id, 0)?;
+    let handle = fve_open_handle(api, id, false)?;
     let wide = WideSecret::new(secret.as_str());
     let mut auth = FveAuthElement::zeroed();
-    // fveapi 的认证元素要求先填 MagicValue（恢复密码 32 / 密码 578）与 MustBeOne=1。
-    auth.magic_value = if recovery { 32 } else { 578 };
-    auth.must_be_one = 1;
     let hr = unsafe {
         if recovery {
             (api.auth_from_recovery)(PCWSTR(wide.as_ptr()), &mut auth)
@@ -2202,23 +2379,24 @@ fn unlock_fve_with_secret(
             (api.auth_from_passphrase)(PCWSTR(wide.as_ptr()), &mut auth)
         }
     };
+    drop(wide);
     if hr != 0 {
         auth.zeroize();
         fve_close_handle(api, handle);
         return Err(hr as u32);
     }
+    // FVE_AUTH_INFORMATION_FLAG_RECOVERY_PASSWORD / PASSPHRASE
     let secret_type = if recovery { 0x0008_0000 } else { 0x0080_0000 };
     let mut auth_ptr: *mut FveAuthElement = &mut auth;
+    let mut info = FveAuthInformation::new(secret_type, &mut auth_ptr);
+    let mut read_only: i32 = 0;
     let hr = if let Some(f) = api.unlock_volume_access_mode {
-        let mut settings = FveUnlockSettings::new(secret_type, &mut auth_ptr);
-        let r = unsafe { f(handle, &mut settings as *mut _ as *mut std::ffi::c_void, 0) };
-        settings.zeroize();
-        r
+        unsafe { f(handle, &info, &mut read_only) }
     } else {
-        unsafe { (api.unlock_volume)(handle, &mut auth) }
+        unsafe { (api.unlock_volume)(handle, &info) }
     };
+    info.zeroize();
     auth.zeroize();
-    drop(wide);
     fve_close_handle(api, handle);
     if hr == 0 {
         Ok(())
@@ -2227,17 +2405,12 @@ fn unlock_fve_with_secret(
     }
 }
 
-fn ps_escape_double(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '`' => out.push_str("``"),
-            '"' => out.push_str("`\""),
-            '$' => out.push_str("`$"),
-            _ => out.push(ch),
-        }
-    }
-    out
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn valid_ps_literal(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 1024 && !s.chars().any(|c| c.is_control())
 }
 
 fn wmi_device_id(id: &VolumeId) -> Option<String> {
@@ -2269,35 +2442,45 @@ fn wmi_unlock_external_key(id: &VolumeId, key: &ExternalKey) -> Result<(), BitLo
         BitLockerError::local(BitLockerErrorCode::InvalidArgument)
             .with_message("卷标识不足以调用 WMI 解锁")
     })?;
+    if !valid_ps_literal(&device) {
+        return Err(BitLockerError::local(BitLockerErrorCode::InvalidArgument)
+            .with_message("卷标识包含非法字符，不能调用 WMI 解锁"));
+    }
     let is_letter = device.len() == 2 && device.as_bytes()[1] == b':';
-    let filter = if is_letter {
-        format!("DriveLetter = '{}'", ps_escape_double(&device))
-    } else {
-        format!("DeviceID = '{}'", ps_escape_double(&device))
-    };
-    let mut bytes = key
-        .as_bytes()
-        .iter()
-        .map(|b| format!("0x{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut script = format!(
+    let target_literal = ps_single_quote(&device);
+    let is_letter_literal = if is_letter { "$true" } else { "$false" };
+
+    let mut key_literal = ZeroizingString::new(String::with_capacity(32 * 5));
+    {
+        use std::fmt::Write as _;
+        for (i, b) in key.as_bytes().iter().enumerate() {
+            if i > 0 {
+                key_literal.as_mut_string().push(',');
+            }
+            let _ = write!(key_literal.as_mut_string(), "0x{b:02X}");
+        }
+    }
+    let script = ZeroizingString::new(format!(
         "$ErrorActionPreference = 'Stop'\n\
 try {{\n\
-  $vol = Get-WmiObject -Namespace 'root\\CIMV2\\Security\\MicrosoftVolumeEncryption' -Class Win32_EncryptableVolume -Filter \"{filter}\" -ErrorAction Stop\n\
-  if ($null -eq $vol) {{ Write-Output 'RC:2147943568'; exit 0 }}\n\
-  $key = [byte[]]@({bytes})\n\
-  $rc = [uint32]$vol.UnlockWithExternalKey($key)\n\
-  Write-Output (\"RC:\" + $rc.ToString())\n\
+  $target = {target_literal}\n\
+  $isLetter = {is_letter_literal}\n\
+  $vols = @(Get-WmiObject -Namespace 'root\\CIMV2\\Security\\MicrosoftVolumeEncryption' -Class Win32_EncryptableVolume -ErrorAction Stop)\n\
+  if ($isLetter) {{ $matched = @($vols | Where-Object {{ $_.DriveLetter -ieq $target }}) }} else {{ $matched = @($vols | Where-Object {{ $_.DeviceID -ieq $target }}) }}\n\
+  if ($matched.Count -ne 1) {{ Write-Output 'RC:2147943568'; exit 0 }}\n\
+  $key = [byte[]]@({key_literal})\n\
+  $res = $matched[0].UnlockWithExternalKey($key)\n\
+  if ($res -is [System.Management.ManagementBaseObject]) {{ $rc = [uint32]$res.ReturnValue }} else {{ $rc = [uint32]$res }}\n\
+  Write-Output ('RC:' + $rc.ToString())\n\
 }} catch {{\n\
   Write-Output 'RC:2147500037'\n\
-}}\n"
-    )
-    .into_bytes();
-    // 脚本含密钥字节，写完后立即清零内存副本；脚本只经 stdin 传递，不进命令行 / 日志。
-    unsafe {
-        zeroize_bytes(bytes.as_bytes_mut());
-    }
+}}\n",
+        target_literal = target_literal,
+        is_letter_literal = is_letter_literal,
+        key_literal = key_literal.as_str(),
+    ));
+    drop(key_literal);
+
     use std::io::Write as _;
     use std::process::{Command, Stdio};
     let mut c = Command::new(&ps);
@@ -2322,9 +2505,18 @@ try {{\n\
             )
         })?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&script);
+        if let Err(e) = stdin.write_all(script.as_str().as_bytes()) {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(BitLockerError::custom(
+                BitLockerErrorCode::OperationIncomplete,
+                format!("向 PowerShell 传入解锁脚本失败：{e}"),
+            ));
+        }
     }
-    zeroize_bytes(&mut script);
+    // 脚本含密钥字节，写完 stdin（子进程已拿到副本）后立即清零父进程内存副本。
+    drop(script);
     let out = child.wait_with_output().map_err(|e| {
         BitLockerError::custom(
             BitLockerErrorCode::Other(0x8000_4005),
@@ -2343,6 +2535,12 @@ try {{\n\
     }
     match rc {
         Some(0) => Ok(()),
+        // WMI UnlockWithExternalKey 的 ERROR_NOT_FOUND 表示找不到匹配卷或没有外部密钥保护器；
+        // 产品语义映射为 0x80310033（而不是全局的 VolumeDisconnected）。
+        Some(0x8007_0490) => Err(BitLockerError::custom(
+            BitLockerErrorCode::ProtectorMismatchOrMissing,
+            "该卷没有外部密钥保护器，或找不到匹配的卷（.bek 不匹配）",
+        )),
         Some(code) => Err(BitLockerError::from_windows_code(code)),
         None => Err(BitLockerError::custom(
             BitLockerErrorCode::OperationIncomplete,
@@ -2406,12 +2604,26 @@ fn manage_bde_unlock_external_key(id: &VolumeId, path: &Path) -> Result<(), BitL
         BitLockerError::local(BitLockerErrorCode::InvalidArgument)
             .with_message("卷标识不足以调用 manage-bde")
     })?;
-    let path_s = path.to_string_lossy().to_string();
+    if vol.starts_with('-')
+        || vol.is_empty()
+        || vol.chars().any(|c| c.is_control())
+        || path.as_os_str().is_empty()
+        || path.to_string_lossy().chars().any(|c| c.is_control())
+        || !path.is_file()
+    {
+        return Err(BitLockerError::local(BitLockerErrorCode::InvalidArgument)
+            .with_message("manage-bde 参数非法或 .bek 文件不可用"));
+    }
     use std::process::{Command, Stdio};
     let mut c = Command::new(&exe);
     crate::hide_console(&mut c);
+    // `manage-bde -unlock` 对外部密钥 .bek 文件使用 `-RecoveryKey <path>`；
+    // 路径作为独立 argv 直接传入（不经 shell，不做字符串拼接/转义）。
     let out = c
-        .args(["-unlock", &vol, "-RecoveryKey", &path_s])
+        .arg("-unlock")
+        .arg(&vol)
+        .arg("-RecoveryKey")
+        .arg(path)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| {
@@ -2421,6 +2633,7 @@ fn manage_bde_unlock_external_key(id: &VolumeId, path: &Path) -> Result<(), BitL
             )
         })?;
     if out.status.success() {
+        // 不凭退出码 0 宣称已解密：调用方 finish_unlock 会重新查询并校验状态。
         return Ok(());
     }
     let mut raw = out.stdout.clone();
@@ -2429,10 +2642,7 @@ fn manage_bde_unlock_external_key(id: &VolumeId, path: &Path) -> Result<(), BitL
     if let Some(code) = extract_windows_code_from_text(&text) {
         return Err(BitLockerError::from_windows_code(code));
     }
-    let low = text.to_lowercase();
-    if text.contains("拒绝访问") || low.contains("access is denied") {
-        return Err(BitLockerError::from_windows_code(0x8007_0005));
-    }
+    // 不依赖本地化中文输出判断；无法提取错误码时统一 fail-closed 报失败。
     Err(BitLockerError::custom(
         BitLockerErrorCode::Other(out.status.code().unwrap_or(1) as u32),
         format!(
@@ -2530,22 +2740,15 @@ fn finish_unlock(
     }
 }
 
-/// 桌面直接解锁（无需凭证）：只对当前已可访问的卷有效。
+/// 桌面直接解锁（无需凭证）的纯状态判定。
 ///
-/// - 已解锁 / 未加密：直接返回当前状态；
-/// - 可访问但仍加密（运行中的系统卷 / 会话解锁）：返回当前状态，随后进入解密；
-/// - 仍锁定：桌面无凭证无法使用系统 TPM 直接解锁，返回 0x80310035；
-/// - WinPE：必须凭证解锁，TPM 不可用。
-pub fn unlock_volume_direct(env: RuntimeEnv, id: &VolumeId) -> Result<VolumeInfo, BitLockerError> {
-    components_available(env)?;
-    let info = query_volume(env, id);
-    match &info.status {
-        VolumeStatus::NotEncrypted => Ok(info),
-        VolumeStatus::Unknown { .. } => Err(info
-            .error
-            .clone()
-            .unwrap_or_else(|| BitLockerError::local(BitLockerErrorCode::StatusUnknown))),
-        VolumeStatus::ComponentUnavailable { .. } => Err(component_error(env)),
+/// 桌面：已可访问但仍加密（运行中的系统卷 / 会话解锁）允许继续关闭保护并解密；
+/// 仍锁定无法用系统保护器直接解锁 → 0x80310035。
+/// WinPE：没有“运行中的系统卷”例外且 TPM 不可用，任何仍加密/锁定状态都必须
+/// 走凭证解锁 → 0x80310035。
+fn direct_unlock_decision(env: RuntimeEnv, status: &VolumeStatus) -> Result<(), BitLockerError> {
+    match status {
+        VolumeStatus::NotEncrypted => Ok(()),
         VolumeStatus::Locked => {
             let mut err = BitLockerError::from_windows_code(0x8031_0035);
             if env == RuntimeEnv::WinPe {
@@ -2558,7 +2761,43 @@ pub fn unlock_volume_direct(env: RuntimeEnv, id: &VolumeId) -> Result<VolumeInfo
         }
         VolumeStatus::EncryptedAccessible
         | VolumeStatus::Decrypting { .. }
-        | VolumeStatus::Encrypting { .. } => Ok(info),
+        | VolumeStatus::Encrypting { .. } => {
+            if env == RuntimeEnv::WinPe {
+                Err(BitLockerError {
+                    code: BitLockerErrorCode::NoUsableProtectorOrTpmOnly,
+                    windows_code: Some(0x8031_0035),
+                    message: "WinPE 必须使用凭证解锁，TPM 保护器在 WinPE 中不可用".to_string(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+        VolumeStatus::Unknown { detail } => Err(BitLockerError::custom(
+            BitLockerErrorCode::StatusUnknown,
+            format!("BitLocker 状态未知：{detail}"),
+        )),
+        VolumeStatus::ComponentUnavailable { detail } => Err(BitLockerError::custom(
+            BitLockerErrorCode::ComponentUnavailable,
+            detail.clone(),
+        )),
+    }
+}
+
+/// 桌面直接解锁（无需凭证）：只对桌面当前已可访问的卷有效；WinPE 恒要求凭证。
+pub fn unlock_volume_direct(env: RuntimeEnv, id: &VolumeId) -> Result<VolumeInfo, BitLockerError> {
+    components_available(env)?;
+    let info = query_volume(env, id);
+    match &info.status {
+        VolumeStatus::NotEncrypted => Ok(info),
+        VolumeStatus::Unknown { .. } => Err(info
+            .error
+            .clone()
+            .unwrap_or_else(|| BitLockerError::local(BitLockerErrorCode::StatusUnknown))),
+        VolumeStatus::ComponentUnavailable { .. } => Err(component_error(env)),
+        _ => {
+            direct_unlock_decision(env, &info.status)?;
+            Ok(info)
+        }
     }
 }
 
@@ -2590,7 +2829,7 @@ pub fn start_disable_protection_and_decrypt(
 
     let api = fve_api().ok_or_else(|| component_error(env))?;
     let handle =
-        fve_open_handle(api, id, 1).map_err(|code| BitLockerError::from_windows_code(code))?;
+        fve_open_handle(api, id, true).map_err(|code| BitLockerError::from_windows_code(code))?;
     let hr = if let Some(f) = api.conversion_decrypt_ex {
         unsafe { f(handle, 0) }
     } else if let Some(f) = api.conversion_decrypt {
@@ -2772,6 +3011,35 @@ mod tests {
             map_windows_code(0x1234_5678),
             BitLockerErrorCode::Other(0x1234_5678)
         );
+        // FVE_E_NO_LICENSE 绝不能被误判为“不是 BitLocker 卷”或“未加密”。
+        assert_eq!(
+            map_windows_code(0x8031_0049),
+            BitLockerErrorCode::Other(0x8031_0049)
+        );
+        assert_ne!(
+            map_windows_code(0x8031_0049),
+            BitLockerErrorCode::NotBitLockerVolume
+        );
+        assert_ne!(
+            map_windows_code(0x8031_0049),
+            BitLockerErrorCode::VolumeNotEncrypted
+        );
+        assert!(!is_not_encrypted_hr(0x8031_0049));
+        assert!(!is_not_encrypted_hr(0x8031_0001));
+        assert!(is_not_encrypted_hr(0x8031_0008));
+        // WMI UnlockWithExternalKey 的外部密钥不匹配。
+        assert_eq!(
+            map_windows_code(0x8007_0056),
+            BitLockerErrorCode::InvalidCredential
+        );
+        assert_eq!(
+            map_windows_code(86),
+            BitLockerErrorCode::InvalidCredential
+        );
+        assert_eq!(
+            map_windows_code(0x8007_048F),
+            BitLockerErrorCode::VolumeDisconnected
+        );
     }
 
     #[test]
@@ -2829,6 +3097,10 @@ mod tests {
         assert_eq!(cred.kind(), CredentialKind::BitLockerPassword);
         assert!(format!("{cred:?}").contains("已隐藏"));
         assert!(!format!("{cred:?}").contains("Passw0rd"));
+        assert_eq!(
+            validate_bitlocker_password("Passw0rd!\0tail").unwrap_err().code,
+            BitLockerErrorCode::InvalidArgument
+        );
     }
 
     #[test]
@@ -2884,6 +3156,13 @@ mod tests {
         );
         let mut b = bek_bytes_124([1u8; 32]);
         b.truncate(100);
+        assert_eq!(
+            parse_bek_bytes(&b).unwrap_err().code,
+            BitLockerErrorCode::BekFileInvalid
+        );
+        // 头部 metadata size copy 必须与 size 一致。
+        let mut b = bek_bytes_124([1u8; 32]);
+        b[12..16].copy_from_slice(&999u32.to_le_bytes());
         assert_eq!(
             parse_bek_bytes(&b).unwrap_err().code,
             BitLockerErrorCode::BekFileInvalid
@@ -3014,6 +3293,12 @@ mod tests {
                 None,
             ),
             raw(
+                Some(ConversionStatus::FullyDecrypted),
+                Some(false),
+                None,
+                None,
+            ),
+            raw(
                 Some(ConversionStatus::Unknown(9)),
                 Some(false),
                 Some(false),
@@ -3025,6 +3310,167 @@ mod tests {
                 "must be unknown: {r:?}"
             );
         }
+    }
+
+    #[test]
+    fn fve_status_v1_layout_and_flags_are_fail_closed() {
+        let z = FveStatusV1::new();
+        assert_eq!(z.structure_size, 32);
+        assert_eq!(z.structure_version, 1);
+        let base = &z as *const FveStatusV1 as usize;
+        assert_eq!(&z.flags as *const u32 as usize - base, 8);
+        assert_eq!(&z.converted_percent as *const f64 as usize - base, 16);
+        assert_eq!(&z.last_convert_status as *const i32 as usize - base, 24);
+
+        let classify = |flags: u32, pct: f64| {
+            let out = FveStatusV1 {
+                structure_size: 32,
+                structure_version: 1,
+                flags,
+                converted_percent: pct,
+                last_convert_status: 0,
+            };
+            let raw = parse_fve_output(&out);
+            classify_volume(&RawVolumeState {
+                conversion: raw.conversion,
+                protection_on: raw.protection_on,
+                locked: raw.locked,
+                percent_complete: raw.percent_complete,
+            })
+        };
+        // 观察到的真实 Flags 值（Windows 11 对照 WMI/manage-bde）：
+        assert_eq!(classify(0x0000_0004, 100.0), VolumeStatus::NotEncrypted);
+        assert_eq!(
+            classify(0x0004_1109, 0.0),
+            VolumeStatus::EncryptedAccessible
+        );
+        assert_eq!(classify(0x0004_1909, 0.0), VolumeStatus::Locked);
+        assert_eq!(
+            classify(0x0004_2111, 37.0),
+            VolumeStatus::Decrypting { percent: Some(37) }
+        );
+        assert_eq!(
+            classify(0x0004_0191, 50.0),
+            VolumeStatus::Decrypting { percent: Some(50) }
+        );
+        assert_eq!(
+            classify(0x0004_2121, 12.0),
+            VolumeStatus::Encrypting { percent: Some(12) }
+        );
+        // 保护关闭但转换仍为 FullyEncrypted（suspended protection）不能算未加密。
+        assert_eq!(
+            classify(0x0004_0509, 100.0),
+            VolumeStatus::EncryptedAccessible
+        );
+        // 位图缺失 / 矛盾 / 保护与解密矛盾都必须是 Unknown。
+        for flags in [
+            0u32,
+            0x0000_0001,
+            0x0000_000C,
+            0x0000_0024,
+            0x0000_1004,
+            0x0000_0004 | 0x0000_1000,
+        ] {
+            assert!(
+                matches!(classify(flags, 50.0), VolumeStatus::Unknown { .. }),
+                "flags=0x{flags:08X}"
+            );
+        }
+        // 百分比字段非法不影响 fail-closed 状态，但进度返回 None。
+        assert_eq!(
+            classify(0x0004_2111, f64::NAN),
+            VolumeStatus::Decrypting { percent: None }
+        );
+    }
+
+    #[test]
+    fn strict_confirmed_decrypted_requires_explicit_fields() {
+        let mut info = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
+        assert!(info.is_confirmed_decrypted());
+        info.protection_on = None;
+        assert!(!info.is_confirmed_decrypted());
+        let mut info = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
+        info.conversion = None;
+        assert!(!info.is_confirmed_decrypted());
+        let mut info = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
+        info.conversion = Some(ConversionStatus::DecryptionPaused);
+        assert!(!info.is_confirmed_decrypted());
+
+        let target = VolumeInfo::not_encrypted(id('C'), RuntimeEnv::Desktop);
+        let mut missing_prot = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
+        missing_prot.protection_on = None;
+        let d = check_deploy_preflight(&target, &[missing_prot]);
+        assert!(!d.allowed);
+        assert_eq!(d.blocks[0].kind, SafetyBlockKind::Unknown);
+        let mut missing_conv = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
+        missing_conv.conversion = None;
+        let d = check_deploy_preflight(&target, &[missing_conv]);
+        assert!(!d.allowed);
+        assert_eq!(d.blocks[0].kind, SafetyBlockKind::Unknown);
+        assert!(!check_deploy_preflight_all(&[]).allowed);
+    }
+
+    #[test]
+    fn direct_unlock_requires_credentials_in_winpe() {
+        let accessible = VolumeInfo::encrypted_accessible(
+            id('C'),
+            RuntimeEnv::WinPe,
+            ProtectorSet::new([ProtectorKind::RecoveryPassword]),
+        );
+        assert!(direct_unlock_decision(RuntimeEnv::Desktop, &accessible.status).is_ok());
+        assert_eq!(
+            direct_unlock_decision(RuntimeEnv::WinPe, &accessible.status)
+                .unwrap_err()
+                .code,
+            BitLockerErrorCode::NoUsableProtectorOrTpmOnly
+        );
+        let locked = VolumeInfo::locked(
+            id('D'),
+            RuntimeEnv::Desktop,
+            ProtectorSet::new([ProtectorKind::RecoveryPassword]),
+        );
+        assert_eq!(
+            direct_unlock_decision(RuntimeEnv::Desktop, &locked.status)
+                .unwrap_err()
+                .code,
+            BitLockerErrorCode::NoUsableProtectorOrTpmOnly
+        );
+        let decrypted = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::WinPe);
+        assert!(direct_unlock_decision(RuntimeEnv::WinPe, &decrypted.status).is_ok());
+        let unknown = VolumeInfo::unknown(id('E'), RuntimeEnv::Desktop, "读取失败");
+        assert_eq!(
+            direct_unlock_decision(RuntimeEnv::Desktop, &unknown.status)
+                .unwrap_err()
+                .code,
+            BitLockerErrorCode::StatusUnknown
+        );
+    }
+
+    #[test]
+    fn drive_letter_selection_ignores_folder_mount_points() {
+        let paths = vec![
+            "C:\\Mounts\\Data\\".to_string(),
+            "F:\\".to_string(),
+        ];
+        assert_eq!(select_drive_letter(&paths), Some('F'));
+        assert_eq!(
+            select_drive_letter(&["C:\\Mounts\\Data\\".to_string()]),
+            None
+        );
+        assert_eq!(
+            select_drive_letter(&["d:\\".to_string()]),
+            Some('D')
+        );
+    }
+
+    #[test]
+    fn powershell_literal_escaping_and_validation() {
+        assert_eq!(ps_single_quote("a'b"), "'a''b'");
+        assert_eq!(ps_single_quote("C:"), "'C:'");
+        assert!(valid_ps_literal("\\\\?\\Volume{abc}\\"));
+        assert!(!valid_ps_literal(""));
+        assert!(!valid_ps_literal("C:\nD:"));
+        assert!(!valid_ps_literal("C:\0"));
     }
 
     #[test]
@@ -3139,6 +3585,13 @@ mod tests {
             }
             other => panic!("unexpected plan: {other:?}"),
         }
+        // 空卷列表不能猜成已解密 / 未加密。
+        match plan_disk_unlock(&[], RuntimeEnv::Desktop) {
+            DiskUnlockPlanResult::Blocked(b) => {
+                assert_eq!(b[0].kind, SafetyBlockKind::Unknown);
+            }
+            other => panic!("empty must be blocked: {other:?}"),
+        }
 
         // 任一未知 → 整盘阻止，不误判
         let unknown = VolumeInfo::unknown(id('G'), RuntimeEnv::Desktop, "读取失败");
@@ -3186,6 +3639,7 @@ mod tests {
             ProtectorSet::new([ProtectorKind::RecoveryPassword]),
         );
         assert_eq!(classify_disk_state(&[ok.clone()]), DiskState::NotEncrypted);
+        assert_eq!(classify_disk_state(&[]), DiskState::Unknown);
         assert_eq!(classify_disk_state(&[locked.clone()]), DiskState::Locked);
         assert_eq!(
             classify_disk_state(&[ok.clone(), locked.clone()]),
