@@ -56,16 +56,14 @@ const IC_LOCK: u8 = 0;
 const IC_UNLOCK: u8 = 1;
 const IC_DRIVE: u8 = 2;
 const IC_WARN: u8 = 3;
-const IC_SHIELD: u8 = 4;
-const IC_KEY: u8 = 5;
-const IC_FILE: u8 = 6;
-const IC_EYE: u8 = 7;
-const IC_EYEOFF: u8 = 8;
-const IC_CLOSE: u8 = 9;
-const IC_BACK: u8 = 10;
-const IC_INFO: u8 = 11;
-const IC_REFRESH: u8 = 12;
-const IC_CHECK: u8 = 13;
+const IC_KEY: u8 = 4;
+const IC_FILE: u8 = 5;
+const IC_EYE: u8 = 6;
+const IC_EYEOFF: u8 = 7;
+const IC_CLOSE: u8 = 8;
+const IC_BACK: u8 = 9;
+const IC_INFO: u8 = 10;
+const IC_CHECK: u8 = 11;
 
 pub(super) unsafe fn bl_lock_icon(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
     bl_icon(c, IC_LOCK, x, y, s, color);
@@ -130,32 +128,6 @@ unsafe fn bl_icon(c: &Canvas, kind: u8, x: i32, y: i32, s: i32, color: u32) {
             );
             c.line_f(gx(12.0), gy(9.2), gx(12.0), gy(14.0), color, w);
             c.dot_f(gx(12.0), gy(16.9), 2.2 * k, color);
-        }
-        IC_SHIELD => {
-            c.polyline_f(
-                &[
-                    (gx(12.0), gy(3.0)),
-                    (gx(19.0), gy(5.7)),
-                    (gx(19.0), gy(11.0)),
-                    (gx(16.8), gy(15.2)),
-                    (gx(12.0), gy(18.3)),
-                    (gx(7.2), gy(15.2)),
-                    (gx(5.0), gy(11.0)),
-                    (gx(5.0), gy(5.7)),
-                    (gx(12.0), gy(3.0)),
-                ],
-                color,
-                w,
-            );
-            c.polyline_f(
-                &[
-                    (gx(8.8), gy(12.1)),
-                    (gx(11.0), gy(14.3)),
-                    (gx(15.3), gy(9.6)),
-                ],
-                color,
-                w,
-            );
         }
         IC_KEY => {
             c.arc(x + (8.0 * k) as i32, y + (12.0 * k) as i32, (3.6 * k).round() as i32, w, 0.0, 359.9, color, 255);
@@ -238,27 +210,6 @@ unsafe fn bl_icon(c: &Canvas, kind: u8, x: i32, y: i32, s: i32, color: u32) {
             );
             c.line_f(gx(12.0), gy(11.0), gx(12.0), gy(16.5), color, w);
             c.dot_f(gx(12.0), gy(7.8), 2.0 * k, color);
-        }
-        IC_REFRESH => {
-            c.arc(
-                x + (12.0 * k) as i32,
-                y + (12.0 * k) as i32,
-                (7.5 * k).round() as i32,
-                w,
-                300.0,
-                290.0,
-                color,
-                255,
-            );
-            c.polyline_f(
-                &[
-                    (gx(15.3), gy(4.5)),
-                    (gx(19.5), gy(4.5)),
-                    (gx(19.5), gy(8.7)),
-                ],
-                color,
-                w,
-            );
         }
         IC_CHECK => {
             c.polyline_f(
@@ -386,54 +337,6 @@ unsafe fn bl_button(
     c.text(x + (bw - tw) / 2, ty, label, fg, size, W_STRONG);
     app.push(ElemKind::Act(action), r, enabled, in_content);
     bw
-}
-
-unsafe fn bl_box(
-    c: &Canvas,
-    t: &Theme,
-    x: i32,
-    y: i32,
-    w: i32,
-    kind: u8,
-    title: &str,
-    body: &str,
-) -> i32 {
-    let (bg, bd, tc) = match kind {
-        1 => (t.ok_soft, t.ok_line, t.ok),
-        2 => (t.warn_soft, t.warn_line, t.warn),
-        3 => (t.danger_soft, t.danger_line, t.danger),
-        4 => (t.accent_soft, t.accent_line, t.accent),
-        _ => (t.surface, t.line, t.ink2),
-    };
-    let pad_x = t.px(10);
-    let pad_y = t.px(8);
-    let inner_w = (w - pad_x * 2).max(1);
-    let ts = t.px(12);
-    let bs = t.px(12);
-    let th = if title.is_empty() {
-        0
-    } else {
-        bl_line_h(c, ts, W_STRONG)
-    };
-    let lines = if body.is_empty() {
-        Vec::new()
-    } else {
-        bl_wrap(c, body, bs, W_BODY, inner_w)
-    };
-    let lh = t.px(17);
-    let h = pad_y * 2 + th + if title.is_empty() || lines.is_empty() { 0 } else { t.px(2) } + lines.len() as i32 * lh;
-    let r = rc(x, y, w, h.max(t.px(24)));
-    c.round_rect(&r, bg, bd, t.px(6));
-    let mut cy = y + pad_y;
-    if !title.is_empty() {
-        c.text(x + pad_x, cy, title, tc, ts, W_STRONG);
-        cy += th + t.px(2);
-    }
-    for line in lines {
-        c.text(x + pad_x, cy, &line, t.ink2, bs, W_BODY);
-        cy += lh;
-    }
-    h
 }
 
 unsafe fn bl_note_with_icon(
@@ -714,7 +617,7 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
         } else {
             "未发现可用的磁盘。请检查磁盘连接后点击「刷新」。"
         };
-        y += bl_box(c, t, 0, y, w, 0, "", msg);
+        y += bl_note_box(c, t, 0, y, w, 0, "", msg);
         y += t.px(12);
     } else {
         let gap = t.px(8);
@@ -1008,9 +911,11 @@ unsafe fn bl_note_box(
     let r = rc(x, y, w, h);
     c.round_rect(&r, bg, bd, t.px(6));
     let mut cy = y + pad_y;
-    for line in bl_wrap(c, title, ts, W_STRONG, inner_w) {
-        c.text(x + pad_x, cy, &line, tc, ts, W_STRONG);
-        cy += t.px(17);
+    if !title.is_empty() {
+        for line in bl_wrap(c, title, ts, W_STRONG, inner_w) {
+            c.text(x + pad_x, cy, &line, tc, ts, W_STRONG);
+            cy += t.px(17);
+        }
     }
     if !title.is_empty() && !body.is_empty() {
         cy += t.px(2);
@@ -1262,7 +1167,7 @@ unsafe fn bl_detail_card(
     let action_size = t.px(12);
     let btn_h = t.px(31);
     let btn_pad = t.px(12);
-    let (mut actions_w, primary_w, secondary_w) = if show_actions {
+    let (actions_w, primary_w, secondary_w) = if show_actions {
         let pw = c.measure(&primary_label, action_size, W_STRONG).cx + btn_pad * 2;
         let sw = c.measure(secondary_label, action_size, W_STRONG).cx + btn_pad * 2;
         if pe {
@@ -1276,7 +1181,6 @@ unsafe fn bl_detail_card(
     } else {
         (0, 0, 0)
     };
-    let _ = &mut actions_w;
 
     // 先算整体高度
     let header_h = t.px(40);
@@ -1578,7 +1482,6 @@ unsafe fn bl_detail_card(
             cy += t.px(15);
         }
     }
-    let _ = cy;
     total_h
 }
 
@@ -1860,7 +1763,7 @@ unsafe fn bl_progress_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
         } else {
             c.text_center(&dot, &n.to_string(), dfg, t.px(11), W_STRONG);
         }
-        let title_col = if st == 1 { t.ink } else if st == 2 { t.ink } else { t.ink3 };
+        let title_col = if st == 1 || st == 2 { t.ink } else { t.ink3 };
         let title_weight = if st == 1 { W_STRONG } else { W_MEDIUM };
         let title_size = t.px(13);
         let tx = cx + d + t.px(9);
@@ -2163,13 +2066,7 @@ unsafe fn bl_modal_body(
         if hover && !active {
             c.round_rect(&r, t.surface, t.surface, t.px(6));
         }
-        let color = if active {
-            t.accent
-        } else if busy {
-            t.ink3
-        } else {
-            t.ink3
-        };
+        let color = if active { t.accent } else { t.ink3 };
         let ty = c.vcenter_y(cy, tab_h, size, W_STRONG, false);
         c.text(tx + t.px(12), ty, label, color, size, W_STRONG);
         if active {

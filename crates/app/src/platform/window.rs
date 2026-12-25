@@ -1355,23 +1355,19 @@ pub(crate) unsafe extern "system" fn wndproc(
                         VK_ESCAPE => {
                             let _ = app.do_action(Action::BlBack);
                         }
-                        VK_LEFT | VK_RIGHT => {
-                            if !app.bl.disks.is_empty() {
-                                let cur = app
-                                    .bl
-                                    .selected
-                                    .and_then(|sel| {
-                                        app.bl.disks.iter().position(|d| d.index == sel)
-                                    })
-                                    .unwrap_or(0);
-                                let next = if key == VK_RIGHT {
-                                    (cur + 1).min(app.bl.disks.len() - 1)
-                                } else {
-                                    cur.saturating_sub(1)
-                                };
-                                let idx = app.bl.disks[next].index;
-                                let _ = app.do_action(Action::BlSelectDisk(idx));
-                            }
+                        VK_LEFT | VK_RIGHT if !app.bl.disks.is_empty() => {
+                            let cur = app
+                                .bl
+                                .selected
+                                .and_then(|sel| app.bl.disks.iter().position(|d| d.index == sel))
+                                .unwrap_or(0);
+                            let next = if key == VK_RIGHT {
+                                (cur + 1).min(app.bl.disks.len() - 1)
+                            } else {
+                                cur.saturating_sub(1)
+                            };
+                            let idx = app.bl.disks[next].index;
+                            let _ = app.do_action(Action::BlSelectDisk(idx));
                         }
                         _ => {}
                     }

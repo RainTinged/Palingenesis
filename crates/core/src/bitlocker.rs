@@ -22,7 +22,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 // ============================================================================
 // 环境 / 卷标识
@@ -33,17 +32,6 @@ use std::time::{Duration, Instant};
 pub enum RuntimeEnv {
     Desktop,
     WinPe,
-}
-
-impl RuntimeEnv {
-    /// 通过现有环境探测判断当前运行环境。
-    pub fn detect() -> Self {
-        if crate::env::is_winpe() {
-            RuntimeEnv::WinPe
-        } else {
-            RuntimeEnv::Desktop
-        }
-    }
 }
 
 /// 卷标识：盘符 / 挂载点 / 卷 GUID；`disk_index` 可由上层用 `hw::Snapshot` 关联。
@@ -64,13 +52,6 @@ impl VolumeId {
         Self {
             drive_letter: Some(letter),
             mount_path: Some(format!("{letter}:")),
-            ..Self::default()
-        }
-    }
-
-    pub fn from_guid(guid: impl Into<String>) -> Self {
-        Self {
-            volume_guid: Some(guid.into()),
             ..Self::default()
         }
     }
@@ -207,10 +188,6 @@ impl ProtectorSet {
         self.contains(ProtectorKind::ExternalKey)
     }
 
-    pub fn has_credential_protector(&self) -> bool {
-        self.has_recovery_password() || self.has_bitlocker_password() || self.has_external_key()
-    }
-
     /// 非空且全部为 TPM 家族 → 仅 TPM 保护器。
     pub fn is_tpm_only(&self) -> bool {
         !self.kinds.is_empty() && self.kinds.iter().all(|k| k.is_tpm_family())
@@ -223,20 +200,6 @@ impl ProtectorSet {
             CredentialKind::ExternalKey => self.has_external_key(),
         }
     }
-
-    pub fn available_credential_kinds(&self) -> Vec<CredentialKind> {
-        let mut out = Vec::new();
-        if self.has_recovery_password() {
-            out.push(CredentialKind::RecoveryPassword);
-        }
-        if self.has_bitlocker_password() {
-            out.push(CredentialKind::BitLockerPassword);
-        }
-        if self.has_external_key() {
-            out.push(CredentialKind::ExternalKey);
-        }
-        out
-    }
 }
 
 /// 凭证类型（不含秘密本身）。
@@ -245,16 +208,6 @@ pub enum CredentialKind {
     RecoveryPassword,
     BitLockerPassword,
     ExternalKey,
-}
-
-impl CredentialKind {
-    pub fn label_zh(self) -> &'static str {
-        match self {
-            CredentialKind::RecoveryPassword => "恢复密码",
-            CredentialKind::BitLockerPassword => "BitLocker 密码",
-            CredentialKind::ExternalKey => ".bek 外部密钥",
-        }
-    }
 }
 
 /// 转换状态（对齐 WMI `GetConversionStatus` / FVE）。
@@ -270,27 +223,8 @@ pub enum ConversionStatus {
 }
 
 impl ConversionStatus {
-    pub fn from_u32(v: u32) -> Self {
-        match v {
-            0 => ConversionStatus::FullyDecrypted,
-            1 => ConversionStatus::FullyEncrypted,
-            2 => ConversionStatus::EncryptionInProgress,
-            3 => ConversionStatus::DecryptionInProgress,
-            4 => ConversionStatus::EncryptionPaused,
-            5 => ConversionStatus::DecryptionPaused,
-            other => ConversionStatus::Unknown(other),
-        }
-    }
-
     pub fn is_fully_decrypted(self) -> bool {
         matches!(self, ConversionStatus::FullyDecrypted)
-    }
-
-    pub fn is_decrypting(self) -> bool {
-        matches!(
-            self,
-            ConversionStatus::DecryptionInProgress | ConversionStatus::DecryptionPaused
-        )
     }
 }
 
@@ -702,11 +636,6 @@ pub fn map_windows_code(code: u32) -> BitLockerErrorCode {
     }
 }
 
-/// 把有符号 HRESULT 映射到稳定错误码。
-pub fn map_hresult(hr: i32) -> BitLockerErrorCode {
-    map_windows_code(hr as u32)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BitLockerError {
     pub code: BitLockerErrorCode,
@@ -728,10 +657,6 @@ impl BitLockerError {
             windows_code: Some(code),
             message,
         }
-    }
-
-    pub fn from_hresult(hr: i32) -> Self {
-        Self::from_windows_code(hr as u32)
     }
 
     pub fn local(code: BitLockerErrorCode) -> Self {
@@ -1173,26 +1098,7 @@ pub struct SafetyBlock {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SafetyDecision {
-    pub allowed: bool,
-    pub blocks: Vec<SafetyBlock>,
-}
-
-impl SafetyDecision {
-    pub fn ok() -> Self {
-        Self {
-            allowed: true,
-            blocks: Vec::new(),
-        }
-    }
-
-    pub fn reasons(&self) -> Vec<String> {
-        self.blocks.iter().map(|b| b.message.clone()).collect()
-    }
-}
-
-/// 单卷 fail-closed 判定：只有明确未加密且完整解密才无 block。
+/// 单卷 fail-closed 判定：只有明确未加密且完整解密才通过。
 pub fn check_volume_safety(info: &VolumeInfo) -> Option<SafetyBlock> {
     let name = info.id.display_name();
     let mk = |kind: SafetyBlockKind, detail: &str| SafetyBlock {
@@ -1259,47 +1165,6 @@ pub fn check_volume_safety(info: &VolumeInfo) -> Option<SafetyBlock> {
             SafetyBlockKind::ComponentUnavailable,
             &format!("BitLocker 组件/API 不可用：{detail}"),
         )),
-    }
-}
-
-/// 部署 / 格式化前检查：目标卷 + 所有依赖卷（待用分区）必须全部明确未加密且完整解密。
-pub fn check_deploy_preflight(target: &VolumeInfo, dependencies: &[VolumeInfo]) -> SafetyDecision {
-    let mut blocks = Vec::new();
-    if let Some(b) = check_volume_safety(target) {
-        blocks.push(b);
-    }
-    for dep in dependencies {
-        if let Some(b) = check_volume_safety(dep) {
-            blocks.push(b);
-        }
-    }
-    SafetyDecision {
-        allowed: blocks.is_empty(),
-        blocks,
-    }
-}
-
-/// 部署前检查（只有状态列表时）。空列表无法确认任何卷未加密，fail-closed。
-pub fn check_deploy_preflight_all(volumes: &[VolumeInfo]) -> SafetyDecision {
-    if volumes.is_empty() {
-        return SafetyDecision {
-            allowed: false,
-            blocks: vec![SafetyBlock {
-                volume: "全部".to_string(),
-                kind: SafetyBlockKind::Unknown,
-                message: "未检查到任何卷，无法确认未加密/已完整解密".to_string(),
-            }],
-        };
-    }
-    let mut blocks = Vec::new();
-    for v in volumes {
-        if let Some(b) = check_volume_safety(v) {
-            blocks.push(b);
-        }
-    }
-    SafetyDecision {
-        allowed: blocks.is_empty(),
-        blocks,
     }
 }
 
@@ -1431,20 +1296,6 @@ pub fn plan_disk_unlock(volumes: &[VolumeInfo], env: RuntimeEnv) -> DiskUnlockPl
         tpm_only,
         needs_credential: env == RuntimeEnv::WinPe || has_locked,
     })
-}
-
-/// 重试剩余分区：只返回仍非“已完整解密”的已知卷（未知状态不进入重试）。
-pub fn remaining_unlock_targets(volumes: &[VolumeInfo]) -> Vec<VolumeId> {
-    volumes
-        .iter()
-        .filter(|v| {
-            !matches!(
-                v.status,
-                VolumeStatus::Unknown { .. } | VolumeStatus::ComponentUnavailable { .. }
-            ) && !v.is_confirmed_decrypted()
-        })
-        .map(|v| v.id.clone())
-        .collect()
 }
 
 /// 解密进度 / 完成状态。`fully_decrypted` 只在重新查询确认后为 true。
@@ -2712,7 +2563,7 @@ pub fn unlock_volume(
     finish_unlock(
         env,
         id,
-        res.map_err(|code| BitLockerError::from_windows_code(code)),
+        res.map_err(BitLockerError::from_windows_code),
     )
 }
 
@@ -2828,8 +2679,7 @@ pub fn start_disable_protection_and_decrypt(
     }
 
     let api = fve_api().ok_or_else(|| component_error(env))?;
-    let handle =
-        fve_open_handle(api, id, true).map_err(|code| BitLockerError::from_windows_code(code))?;
+    let handle = fve_open_handle(api, id, true).map_err(BitLockerError::from_windows_code)?;
     let hr = if let Some(f) = api.conversion_decrypt_ex {
         unsafe { f(handle, 0) }
     } else if let Some(f) = api.conversion_decrypt {
@@ -2878,35 +2728,6 @@ pub fn verify_fully_decrypted(
     let info = query_volume(env, id);
     verify_volume_fully_decrypted(&info)?;
     Ok(info)
-}
-
-/// 轮询等待解密完成；只有校验确认完整解密才返回 `Ok`，超时返回 `OperationIncomplete`。
-pub fn wait_for_decryption(
-    env: RuntimeEnv,
-    id: &VolumeId,
-    timeout: Duration,
-    poll_interval: Duration,
-) -> Result<VolumeInfo, BitLockerError> {
-    let start = Instant::now();
-    loop {
-        let progress = query_decrypt_progress(env, id)?;
-        if progress.fully_decrypted {
-            return verify_fully_decrypted(env, id);
-        }
-        if start.elapsed() >= timeout {
-            return Err(BitLockerError::custom(
-                BitLockerErrorCode::OperationIncomplete,
-                format!("{}：等待解密超时，尚未确认完整解密", id.display_name()),
-            ));
-        }
-        let remain = timeout.saturating_sub(start.elapsed());
-        let sleep = if poll_interval.is_zero() {
-            Duration::from_millis(1)
-        } else {
-            poll_interval.min(remain)
-        };
-        std::thread::sleep(sleep.max(Duration::from_millis(1)));
-    }
 }
 
 // ============================================================================
@@ -2998,7 +2819,7 @@ mod tests {
             assert!(err.display_code().starts_with("0x"));
         }
         assert_eq!(
-            map_hresult(0x8031_0027u32 as i32),
+            map_windows_code(0x8031_0027),
             BitLockerErrorCode::InvalidCredential
         );
         assert_eq!(map_windows_code(5), BitLockerErrorCode::AccessDenied);
@@ -3396,18 +3217,18 @@ mod tests {
         info.conversion = Some(ConversionStatus::DecryptionPaused);
         assert!(!info.is_confirmed_decrypted());
 
-        let target = VolumeInfo::not_encrypted(id('C'), RuntimeEnv::Desktop);
         let mut missing_prot = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
         missing_prot.protection_on = None;
-        let d = check_deploy_preflight(&target, &[missing_prot]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::Unknown);
+        assert_eq!(
+            check_volume_safety(&missing_prot).map(|b| b.kind),
+            Some(SafetyBlockKind::Unknown)
+        );
         let mut missing_conv = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
         missing_conv.conversion = None;
-        let d = check_deploy_preflight(&target, &[missing_conv]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::Unknown);
-        assert!(!check_deploy_preflight_all(&[]).allowed);
+        assert_eq!(
+            check_volume_safety(&missing_conv).map(|b| b.kind),
+            Some(SafetyBlockKind::Unknown)
+        );
     }
 
     #[test]
@@ -3474,62 +3295,57 @@ mod tests {
     }
 
     #[test]
-    fn preflight_blocks_locked_accessible_unknown_and_component_unavailable() {
-        let target = VolumeInfo::not_encrypted(id('C'), RuntimeEnv::Desktop);
+    fn volume_safety_blocks_locked_accessible_unknown_and_component_unavailable() {
         let ok = VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop);
-        assert!(check_deploy_preflight(&target, &[ok.clone()]).allowed);
+        assert!(check_volume_safety(&ok).is_none());
 
         let locked = VolumeInfo::locked(
             id('E'),
             RuntimeEnv::Desktop,
             ProtectorSet::new([ProtectorKind::RecoveryPassword]),
         );
-        let d = check_deploy_preflight(&target, &[locked]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::Locked);
+        let block = check_volume_safety(&locked).unwrap();
+        assert_eq!(block.kind, SafetyBlockKind::Locked);
 
         let accessible = VolumeInfo::encrypted_accessible(
             id('E'),
             RuntimeEnv::Desktop,
             ProtectorSet::new([ProtectorKind::RecoveryPassword]),
         );
-        let d = check_deploy_preflight(&target, &[accessible]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::EncryptedAccessible);
-        assert!(d.reasons()[0].contains("可访问不等于未加密"));
+        let block = check_volume_safety(&accessible).unwrap();
+        assert_eq!(block.kind, SafetyBlockKind::EncryptedAccessible);
+        assert!(block.message.contains("可访问不等于未加密"));
 
         let unknown = VolumeInfo::unknown(id('E'), RuntimeEnv::Desktop, "读取失败");
-        let d = check_deploy_preflight(&target, &[unknown]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::Unknown);
+        assert_eq!(
+            check_volume_safety(&unknown).unwrap().kind,
+            SafetyBlockKind::Unknown
+        );
 
         let no_api = VolumeInfo::component_unavailable(id('E'), RuntimeEnv::WinPe, "缺少组件");
-        let d = check_deploy_preflight(&target, &[no_api]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::ComponentUnavailable);
+        assert_eq!(
+            check_volume_safety(&no_api).unwrap().kind,
+            SafetyBlockKind::ComponentUnavailable
+        );
 
         let decrypting = VolumeInfo {
             status: VolumeStatus::Decrypting { percent: Some(50) },
             ..VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop)
         };
-        let d = check_deploy_preflight(&target, &[decrypting]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::Converting);
-
-        // 目标卷自己 unknown / locked 也必须阻止
-        let bad_target = VolumeInfo::locked(id('C'), RuntimeEnv::Desktop, ProtectorSet::empty());
-        assert!(!check_deploy_preflight(&bad_target, &[ok.clone()]).allowed);
+        assert_eq!(
+            check_volume_safety(&decrypting).unwrap().kind,
+            SafetyBlockKind::Converting
+        );
 
         // 字段矛盾：status=NotEncrypted 但 protection_on=true 仍然阻止
         let contradictory = VolumeInfo {
             protection_on: Some(true),
             ..VolumeInfo::not_encrypted(id('E'), RuntimeEnv::Desktop)
         };
-        let d = check_deploy_preflight(&target, &[contradictory]);
-        assert!(!d.allowed);
-        assert_eq!(d.blocks[0].kind, SafetyBlockKind::ProtectionOn);
-
-        assert!(check_deploy_preflight_all(&[target, ok]).allowed);
+        assert_eq!(
+            check_volume_safety(&contradictory).unwrap().kind,
+            SafetyBlockKind::ProtectionOn
+        );
     }
 
     #[test]
@@ -3555,10 +3371,6 @@ mod tests {
             other => panic!("unexpected plan: {other:?}"),
         }
 
-        // 部分失败后重试：只处理剩余 G:
-        let remaining = remaining_unlock_targets(&[e_ok.clone(), g_locked]);
-        assert_eq!(remaining, vec![id('G')]);
-
         // 可访问但仍加密必须处理，不能跳过
         let c_accessible = VolumeInfo::encrypted_accessible(
             id('C'),
@@ -3579,7 +3391,7 @@ mod tests {
         }
 
         // 全部未加密 → 无事可做
-        match plan_disk_unlock(&[e_ok.clone()], RuntimeEnv::Desktop) {
+        match plan_disk_unlock(std::slice::from_ref(&e_ok), RuntimeEnv::Desktop) {
             DiskUnlockPlanResult::AlreadyDecrypted { skipped } => {
                 assert_eq!(skipped, vec![id('E')]);
             }
@@ -3638,9 +3450,15 @@ mod tests {
             RuntimeEnv::Desktop,
             ProtectorSet::new([ProtectorKind::RecoveryPassword]),
         );
-        assert_eq!(classify_disk_state(&[ok.clone()]), DiskState::NotEncrypted);
+        assert_eq!(
+            classify_disk_state(std::slice::from_ref(&ok)),
+            DiskState::NotEncrypted
+        );
         assert_eq!(classify_disk_state(&[]), DiskState::Unknown);
-        assert_eq!(classify_disk_state(&[locked.clone()]), DiskState::Locked);
+        assert_eq!(
+            classify_disk_state(std::slice::from_ref(&locked)),
+            DiskState::Locked
+        );
         assert_eq!(
             classify_disk_state(&[ok.clone(), locked.clone()]),
             DiskState::PartialLocked
@@ -3672,8 +3490,13 @@ mod tests {
         let tpm_only = ProtectorSet::new([ProtectorKind::Tpm, ProtectorKind::TpmPin]);
         assert!(tpm_only.is_tpm_only());
         assert!(tpm_only.has_tpm());
-        assert!(!tpm_only.has_credential_protector());
-        assert!(tpm_only.available_credential_kinds().is_empty());
+        for kind in [
+            CredentialKind::RecoveryPassword,
+            CredentialKind::BitLockerPassword,
+            CredentialKind::ExternalKey,
+        ] {
+            assert!(!tpm_only.supports_credential(kind));
+        }
 
         let all = ProtectorSet::new([
             ProtectorKind::Tpm,
@@ -3684,14 +3507,13 @@ mod tests {
         ]);
         assert!(!all.is_tpm_only());
         assert_eq!(all.kinds().len(), 4);
-        assert_eq!(
-            all.available_credential_kinds(),
-            vec![
-                CredentialKind::RecoveryPassword,
-                CredentialKind::BitLockerPassword,
-                CredentialKind::ExternalKey
-            ]
-        );
+        for kind in [
+            CredentialKind::RecoveryPassword,
+            CredentialKind::BitLockerPassword,
+            CredentialKind::ExternalKey,
+        ] {
+            assert!(all.supports_credential(kind));
+        }
 
         // TPM-only → 0x80310035
         assert_eq!(

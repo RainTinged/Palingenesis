@@ -1115,7 +1115,6 @@ pub struct BitLockerUi {
     pub modal_rect: Option<RECT>,
     pub modal_elem_start: Option<usize>,
     pub modal_scroll_rect: Option<RECT>,
-    pub last_refresh: Option<Instant>,
 }
 
 impl BitLockerUi {
@@ -1149,7 +1148,6 @@ impl BitLockerUi {
             modal_rect: None,
             modal_elem_start: None,
             modal_scroll_rect: None,
-            last_refresh: None,
         }
     }
 }
@@ -1173,13 +1171,34 @@ fn letter_of(id: &VolumeId) -> Option<char> {
     id.drive_letter.map(|c| c.to_ascii_uppercase())
 }
 
-fn labels_for_ids(_disk: &BlDisk, ids: &[VolumeId]) -> Vec<String> {
+fn labels_for_ids(ids: &[VolumeId]) -> Vec<String> {
     ids.iter()
         .map(|id| match letter_of(id) {
             Some(c) => format!("{c}:"),
             None => id.display_name(),
         })
         .collect()
+}
+
+/// 汇总本次跳过分区的说明，并返回其中是否包含已解锁 / 未加密分区。
+fn settled_keep_desc(skipped: &[VolumeId], unlocked_vols: &[char]) -> (bool, bool, String) {
+    let mut unlocked = Vec::new();
+    let mut plain = Vec::new();
+    for c in skipped.iter().filter_map(letter_of) {
+        if unlocked_vols.contains(&c) {
+            unlocked.push(format!("{c}:"));
+        } else {
+            plain.push(format!("{c}:"));
+        }
+    }
+    let mut parts = Vec::new();
+    if !unlocked.is_empty() {
+        parts.push(format!("{} 已解锁（BitLocker 已关闭）", unlocked.join("、")));
+    }
+    if !plain.is_empty() {
+        parts.push(format!("{} 未加密", plain.join("、")));
+    }
+    (!unlocked.is_empty(), !plain.is_empty(), parts.join("、"))
 }
 
 fn protected_vols(disk: &BlDisk) -> Vec<&VolumeInfo> {
@@ -1383,36 +1402,10 @@ pub fn detail_info(
                     Vec::new(),
                 ),
             };
-            let act = labels_for_ids(disk, &affected).join("、");
-            let settled = labels_for_ids(disk, &skipped).join("、");
-            let unlocked_vols_set: Vec<String> = skipped
-                .iter()
-                .filter_map(|id| letter_of(id))
-                .filter(|c| unlocked_vols.contains(c))
-                .map(|c| format!("{c}:"))
-                .collect();
-            let plain_vols_set: Vec<String> = skipped
-                .iter()
-                .filter_map(|id| letter_of(id))
-                .filter(|c| !unlocked_vols.contains(c))
-                .map(|c| format!("{c}:"))
-                .collect();
-            let keep_desc = [
-                if !unlocked_vols_set.is_empty() {
-                    format!("{} 已解锁（BitLocker 已关闭）", unlocked_vols_set.join("、"))
-                } else {
-                    String::new()
-                },
-                if !plain_vols_set.is_empty() {
-                    format!("{} 未加密", plain_vols_set.join("、"))
-                } else {
-                    String::new()
-                },
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("、");
+            let act = labels_for_ids(&affected).join("、");
+            let settled = labels_for_ids(&skipped).join("、");
+            let (has_unlocked_vols, has_plain_vols, keep_desc) =
+                settled_keep_desc(&skipped, unlocked_vols);
             let affected_vols: Vec<&VolumeInfo> = disk
                 .parts
                 .iter()
@@ -1467,7 +1460,7 @@ pub fn detail_info(
                 )
             } else if !settled.is_empty() {
                 (
-                    if !plain_vols_set.is_empty() && unlocked_vols_set.is_empty() {
+                    if has_plain_vols && !has_unlocked_vols {
                         "磁盘部分锁定：未加密的分区不受影响".to_string()
                     } else {
                         "磁盘部分锁定：只解锁还锁着的分区".to_string()
@@ -1523,9 +1516,7 @@ pub fn detail_info(
                         "这块磁盘只启用了 TPM 保护，没有其他解锁凭证".to_string()
                     },
                     if env == RuntimeEnv::WinPe {
-                        format!(
-                            "WinPE 不能使用 TPM，这块磁盘也没有恢复密码、BitLocker 密码或 .bek 外部密钥可用。提交任何凭证都会返回错误 0x80310035。请回到 Windows 为磁盘添加恢复密码或外部密钥，或者把镜像和驱动改放到 D:。"
-                        )
+                        "WinPE 不能使用 TPM，这块磁盘也没有恢复密码、BitLocker 密码或 .bek 外部密钥可用。提交任何凭证都会返回错误 0x80310035。请回到 Windows 为磁盘添加恢复密码或外部密钥，或者把镜像和驱动改放到 D:。".to_string()
                     } else {
                         "这块磁盘只启用了 TPM 保护，没有设置恢复密码、BitLocker 密码或 .bek 外部密钥。在桌面 Windows 中可以直接解锁，不需要输入凭证，解锁后会关闭 BitLocker 保护并完整解密，重启或进入 WinPE 仍保持未加密。但进入 WinPE 后无法用 TPM 解锁。".to_string()
                     },
@@ -1669,42 +1660,15 @@ pub fn modal_subtitle(
     };
     let parts = disk.enc_parts_labels(unlocked_vols);
     let act_l = {
-        let l = labels_for_ids(disk, &targets).join("、");
+        let l = labels_for_ids(&targets).join("、");
         if l.is_empty() {
             parts.clone()
         } else {
             l
         }
     };
-    let settled_l = labels_for_ids(disk, &skipped).join("、");
-    let unlocked: Vec<String> = skipped
-        .iter()
-        .filter_map(|id| letter_of(id))
-        .filter(|c| unlocked_vols.contains(c))
-        .map(|c| format!("{c}:"))
-        .collect();
-    let plain: Vec<String> = skipped
-        .iter()
-        .filter_map(|id| letter_of(id))
-        .filter(|c| !unlocked_vols.contains(c))
-        .map(|c| format!("{c}:"))
-        .collect();
-    let keep_desc = [
-        if !unlocked.is_empty() {
-            format!("{} 已解锁（BitLocker 已关闭）", unlocked.join("、"))
-        } else {
-            String::new()
-        },
-        if !plain.is_empty() {
-            format!("{} 未加密", plain.join("、"))
-        } else {
-            String::new()
-        },
-    ]
-    .into_iter()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join("、");
+    let settled_l = labels_for_ids(&skipped).join("、");
+    let (_, _, keep_desc) = settled_keep_desc(&skipped, unlocked_vols);
 
     if env == RuntimeEnv::Desktop {
         if !settled_l.is_empty() && !targets.is_empty() {
@@ -1866,15 +1830,15 @@ pub fn run_unlock_operation(
     // 凭证模式下任何校验失败都直接回到弹窗错误，绝不先解密可访问分区。
     let mut pre_errors: Vec<(String, BlErrorView)> = Vec::new();
     let mut ready: Vec<usize> = Vec::new();
-    for i in 0..runs.len() {
+    for (i, run) in runs.iter_mut().enumerate() {
         live_update(live, |g| {
             g.phase = 0;
             g.pct = (4 * i as u32 / n) as u8;
         });
-        let id = runs[i].0.clone();
+        let id = run.0.clone();
         let before = backend.query_volume(env, &id);
         if before.is_confirmed_decrypted() {
-            runs[i].1 = RunState::Done;
+            run.1 = RunState::Done;
             continue;
         }
         if matches!(
@@ -1886,7 +1850,7 @@ pub fn run_unlock_operation(
                 .clone()
                 .unwrap_or_else(|| BitLockerError::local(BitLockerErrorCode::StatusUnknown));
             let view = BlErrorView::from_core(&err, cred_tab, env);
-            runs[i].1 = RunState::Failed(view.clone());
+            run.1 = RunState::Failed(view.clone());
             if is_direct {
                 pre_errors.push((id.display_name(), view));
                 continue;
@@ -1906,7 +1870,7 @@ pub fn run_unlock_operation(
                 Ok(_) => ready.push(i),
                 Err(e) => {
                     let view = BlErrorView::from_core(&e, cred_tab, env);
-                    runs[i].1 = RunState::Failed(view.clone());
+                    run.1 = RunState::Failed(view.clone());
                     pre_errors.push((id.display_name(), view));
                 }
             }
@@ -1923,7 +1887,7 @@ pub fn run_unlock_operation(
                 Ok(_) => ready.push(i),
                 Err(e) => {
                     let view = BlErrorView::from_core(&e, cred_tab, env);
-                    runs[i].1 = RunState::Failed(view.clone());
+                    run.1 = RunState::Failed(view.clone());
                     live_update(live, |g| {
                         g.modal_stage = false;
                         g.outcome = BlOpOutcome::CredRejected(view);
@@ -1988,24 +1952,24 @@ pub fn run_unlock_operation(
     // 阶段 2：完整解密（轮询 core 的真实进度，不猜完成）。
     loop {
         let mut percents: Vec<u8> = Vec::new();
-        for i in 0..runs.len() {
-            if !matches!(runs[i].1, RunState::Decrypting) {
+        for run in &mut runs {
+            if !matches!(run.1, RunState::Decrypting) {
                 continue;
             }
-            let id = runs[i].0.clone();
+            let id = run.0.clone();
             match backend.query_progress(env, &id) {
                 Ok(p) => {
                     if p.fully_decrypted {
-                        runs[i].1 = RunState::Done;
+                        run.1 = RunState::Done;
                     } else {
                         if let Some(x) = p.percent_complete {
                             percents.push(x);
                         }
-                        runs[i].1 = RunState::Decrypting;
+                        run.1 = RunState::Decrypting;
                     }
                 }
                 Err(e) => {
-                    runs[i].1 = RunState::Failed(BlErrorView::from_core(&e, cred_tab, env));
+                    run.1 = RunState::Failed(BlErrorView::from_core(&e, cred_tab, env));
                 }
             }
         }
@@ -2015,11 +1979,8 @@ pub fn run_unlock_operation(
         if !still {
             break;
         }
-        if let Some(avg) = if percents.is_empty() {
-            None
-        } else {
-            Some(percents.iter().map(|&x| x as u32).sum::<u32>() / percents.len() as u32)
-        } {
+        if !percents.is_empty() {
+            let avg = percents.iter().map(|&x| x as u32).sum::<u32>() / percents.len() as u32;
             live_update(live, |g| {
                 g.phase = 1;
                 g.pct = (8 + (avg * 80 / 100)).min(88) as u8;
@@ -2036,13 +1997,13 @@ pub fn run_unlock_operation(
         g.pct = 88;
         g.phase_done[1] = true;
     });
-    for i in 0..runs.len() {
-        if matches!(runs[i].1, RunState::Failed(_)) {
+    for run in &mut runs {
+        if matches!(run.1, RunState::Failed(_)) {
             continue;
         }
-        let id = runs[i].0.clone();
+        let id = run.0.clone();
         if let Err(e) = backend.verify_decrypted(env, &id) {
-            runs[i].1 = RunState::Failed(BlErrorView::from_core(&e, cred_tab, env));
+            run.1 = RunState::Failed(BlErrorView::from_core(&e, cred_tab, env));
         }
     }
     live_update(live, |g| {
@@ -2125,7 +2086,7 @@ impl AppState {
             && self.bl.op.as_ref().is_some_and(|o| o.progress_open)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn bl_selected_disk(&self) -> Option<&BlDisk> {
         let sel = self.bl.selected?;
         self.bl.disks.iter().find(|d| d.index == sel)
@@ -2344,11 +2305,7 @@ impl AppState {
     }
 
     pub fn bl_dismiss_error(&mut self) -> bool {
-        if self.bl.direct_error.take().is_some() {
-            true
-        } else {
-            false
-        }
+        self.bl.direct_error.take().is_some()
     }
 
     pub fn bl_open_cred(&mut self, disk_index: u32) -> bool {
@@ -2708,7 +2665,6 @@ impl AppState {
         if let Some(out) = got {
             if out.gen == self.bl.load_gen {
                 self.bl.loading = false;
-                self.bl.last_refresh = Some(Instant::now());
                 self.bl.needs_admin = out.needs_admin;
                 self.bl.env_issue = if out.needs_admin { None } else { out.env_issue };
                 self.bl.disks = out.disks;
@@ -2971,7 +2927,7 @@ mod tests {
     }
 
     fn valid_recovery() -> ValidatedCredential {
-        bitlocker::validate_recovery_password(&"482913650724193846572019836451294705618392047561")
+        bitlocker::validate_recovery_password("482913650724193846572019836451294705618392047561")
             .unwrap()
     }
 
@@ -3525,7 +3481,10 @@ mod tests {
                 let gv = final_volumes.iter().find(|v| v.id.drive_letter == Some('G')).unwrap();
                 assert!(e.is_confirmed_decrypted());
                 assert!(!gv.is_confirmed_decrypted());
-                assert_eq!(bitlocker::remaining_unlock_targets(&final_volumes), vec![vid('G')]);
+                match bitlocker::plan_disk_unlock(&final_volumes, RuntimeEnv::Desktop) {
+                    DiskUnlockPlanResult::Ready(p) => assert_eq!(p.targets, vec![vid('G')]),
+                    other => panic!("expected remaining G:, got {other:?}"),
+                }
             }
             other => panic!("expected partial error, got {other:?}"),
         }
