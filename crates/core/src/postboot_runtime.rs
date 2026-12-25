@@ -59,13 +59,38 @@ fn active_user_local_dir() -> Option<PathBuf> {
     )
 }
 
-/// OOBE 默认临时账户（defaultuser0/defaultuser1… 或 Default）不算真正进入用户桌面。
+/// OOBE 默认临时账户（defaultuser0/defaultuser1…、Default 或系统服务 Profile）不算进入用户桌面。
 fn profile_name_is_oobe_default(name: &str) -> bool {
     let low = name.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
-    low == "default" || low.starts_with("defaultuser")
+    low == "default"
+        || low.starts_with("defaultuser")
+        || matches!(low.as_str(), "systemprofile" | "localservice" | "networkservice")
 }
 
-/// Windows Setup 映像状态：OOBE 未完成时不是 IMAGE_STATE_COMPLETE。
+/// 官方 OOBE 完成检测：kernel32!OOBEComplete（Win10+ 存在；Win7 动态取不到返回 None）。
+fn oobe_is_complete() -> Option<bool> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::s;
+        use windows::Win32::Foundation::BOOL;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let k = GetModuleHandleW(windows::core::w!("kernel32.dll")).ok()?;
+        let p = GetProcAddress(k, s!("OOBEComplete"))?;
+        let f: unsafe extern "system" fn(*mut BOOL) -> BOOL = std::mem::transmute(p);
+        let mut done = BOOL(0);
+        if f(&mut done).as_bool() {
+            Some(done.as_bool())
+        } else {
+            None
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Windows Setup 映像状态：OOBE 未完成时不是 IMAGE_STATE_COMPLETE（OOBEComplete 不可用时的后备）。
 /// 注册表值不存在时按已完成处理（不阻塞非全新安装场景）。
 fn setup_image_state_complete() -> bool {
     match run_cmd(
@@ -1375,39 +1400,46 @@ fn start_ui_with_retry(
     last
 }
 
-/// 是否已进入可交互桌面：
-/// - 活动控制台会话已有真实登录用户（排除 SYSTEM/服务账户与 OOBE defaultuser0）；
-/// - Windows Setup 映像状态已完成（OOBE 已结束）；
-/// - 该会话里 explorer.exe 已运行（真正显示桌面）。
+/// 桌面尚未就绪的原因；None 表示真正进入用户桌面。
 ///
-/// 用于 specialize/开机提前启动 SYSTEM worker 时等待桌面就绪，避免在 OOBE/登录界面就执行收尾。
-fn active_desktop_ready() -> bool {
+/// `expect_oobe=true`（非无人值守）时额外要求官方 `OOBEComplete()==true`：
+/// 否则 Windows 11 OOBE 的“海内存知己 / 正在准备”阶段可能出现真实用户 Profile 与
+/// explorer.exe，从而被误判成桌面已就绪、提前收尾重启。
+fn desktop_ready_blocker(expect_oobe: bool) -> Option<&'static str> {
     let session = active_console_session();
     if session == u32::MAX {
-        return false;
+        return Some("没有活动控制台会话");
     }
     let Some(sid) = active_user_sid() else {
-        return false;
+        return Some("活动会话尚无交互登录用户");
     };
     let sid = sid.trim();
     if matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
-        return false;
+        return Some("活动会话仍是 SYSTEM/服务账户");
     }
-    if !setup_image_state_complete() {
-        return false;
+    if expect_oobe {
+        match oobe_is_complete() {
+            Some(false) => return Some("OOBE 尚未完成（OOBEComplete=false）"),
+            Some(true) => {}
+            None => {
+                if !setup_image_state_complete() {
+                    return Some("Windows Setup 映像状态尚未完成");
+                }
+            }
+        }
     }
     let Some(profile) = active_user_profile_dir() else {
-        return false;
+        return Some("尚未找到活动用户 Profile");
     };
     let profile_name = profile
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("");
     if profile_name_is_oobe_default(profile_name) {
-        return false;
+        return Some("活动 Profile 仍是 OOBE/系统临时账户");
     }
     let session_filter = format!("SESSION eq {session}");
-    run_cmd(
+    let explorer = run_cmd(
         "tasklist.exe",
         &[
             "/FI",
@@ -1418,21 +1450,57 @@ fn active_desktop_ready() -> bool {
         ],
     )
     .map(|out| out.to_ascii_lowercase().contains("explorer.exe"))
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if !explorer {
+        return Some("活动会话尚未启动 explorer.exe");
+    }
+    None
 }
 
-/// 等待交互桌面就绪（最多 max_wait；正常登录触发会立即返回）。
+/// 等待交互桌面真正就绪：连续 3 次（约 2 秒）校验通过才算稳定，避免 OOBE 壳/桌面切换瞬间误判。
 fn wait_for_interactive_desktop(
     paths: &mut RuntimePaths,
+    expect_oobe: bool,
     max_wait: std::time::Duration,
 ) -> bool {
     let deadline = std::time::Instant::now() + max_wait;
-    let mut logged_wait = false;
+    let mut ready_streak = 0u8;
+    let mut last_reason: Option<(std::time::Instant, &'static str)> = None;
+    write_log(
+        paths,
+        &format!(
+            "SYSTEM worker 已启动，等待交互桌面真正就绪（模式={}）…",
+            if expect_oobe {
+                "含 OOBE，必须 OOBEComplete=true"
+            } else {
+                "无人值守，直接等真实桌面"
+            }
+        ),
+    );
     loop {
-        if active_desktop_ready() {
-            paths.refresh_active_user_paths();
-            write_log(paths, "交互桌面已就绪（活动会话 explorer.exe 已运行），继续启动通知条并执行收尾");
-            return true;
+        match desktop_ready_blocker(expect_oobe) {
+            None => {
+                ready_streak = ready_streak.saturating_add(1);
+                if ready_streak >= 3 {
+                    paths.refresh_active_user_paths();
+                    write_log(
+                        paths,
+                        "交互桌面已稳定就绪（OOBE 已完成、真实用户 Profile + explorer.exe），继续启动通知条并执行收尾",
+                    );
+                    return true;
+                }
+            }
+            Some(reason) => {
+                ready_streak = 0;
+                let should_log = match last_reason {
+                    Some((t, r)) => r != reason || t.elapsed() >= std::time::Duration::from_secs(60),
+                    None => true,
+                };
+                if should_log {
+                    write_log(paths, &format!("等待桌面就绪：{reason}"));
+                    last_reason = Some((std::time::Instant::now(), reason));
+                }
+            }
         }
         let now = std::time::Instant::now();
         if now >= deadline {
@@ -1444,10 +1512,6 @@ fn wait_for_interactive_desktop(
                 ),
             );
             return false;
-        }
-        if !logged_wait {
-            write_log(paths, "SYSTEM worker 已启动，正在等待交互桌面就绪（explorer.exe）…");
-            logged_wait = true;
         }
         let sleep = std::time::Duration::from_millis(1000)
             .min(deadline.saturating_duration_since(now));
@@ -1500,7 +1564,12 @@ pub fn worker_main() -> i32 {
         ]) {
             write_log(&paths, &format!("启用收尾所需特权失败（继续尝试）：{e}"));
         }
-        if !wait_for_interactive_desktop(&mut paths, std::time::Duration::from_secs(6 * 60 * 60)) {
+        let expect_oobe = !state.plan.unattended;
+        if !wait_for_interactive_desktop(
+            &mut paths,
+            expect_oobe,
+            std::time::Duration::from_secs(6 * 60 * 60),
+        ) {
             return 0;
         }
     }
@@ -2381,6 +2450,9 @@ mod tests {
         assert!(profile_name_is_oobe_default("defaultuser0"));
         assert!(profile_name_is_oobe_default("DefaultUser1"));
         assert!(profile_name_is_oobe_default("Default"));
+        assert!(profile_name_is_oobe_default("systemprofile"));
+        assert!(profile_name_is_oobe_default("LocalService"));
+        assert!(profile_name_is_oobe_default("NetworkService"));
         assert!(!profile_name_is_oobe_default("Administrator"));
         assert!(!profile_name_is_oobe_default("RedemptionRain"));
     }
