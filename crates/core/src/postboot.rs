@@ -243,7 +243,8 @@ impl PostbootPlan {
             hook_f3: hook_f3 && !advanced_cancelled && task.hook_f3_registered,
             unattended: opt.unattended && !advanced_cancelled,
             pe_rescue: (opt.pe_rescue || task.pe_rescue_enabled) && !advanced_cancelled,
-            g9: opt.clear_other_disks && !advanced_cancelled,
+            // 全盘护航已包含统一清盘，G9 让位，避免先清掉软件所在盘。
+            g9: opt.clear_other_disks && !opt.full_disk_wipe && !advanced_cancelled,
             merge_d: opt.single_c_plan2 && !advanced_cancelled,
             escort: opt.full_disk_wipe && !advanced_cancelled,
             g9_disk_ids: opt.g9_disk_ids.clone(),
@@ -1927,14 +1928,16 @@ mod tests {
         });
         let plan = PostbootPlan::from_task(&task_with(opts));
         assert!(!plan.is_zero_options());
+        // 全开冲突：全盘护航统一清盘，G9 让位，避免先清掉软件所在盘。
+        assert!(plan.escort && !plan.g9);
         let kinds: Vec<TaskKind> = plan.tasks().iter().map(|t| t.kind).collect();
+        assert!(!kinds.contains(&TaskKind::G9ClearDisks));
         let pos = |k: TaskKind| kinds.iter().position(|x| *x == k).unwrap();
         assert!(pos(TaskKind::HookF2) < pos(TaskKind::HookF3));
         assert!(pos(TaskKind::HookF3) < pos(TaskKind::AutoLogonClean));
         assert!(pos(TaskKind::AutoLogonClean) < pos(TaskKind::PeRescueClean));
         assert!(pos(TaskKind::PeRescueClean) < pos(TaskKind::LogArchive));
-        assert!(pos(TaskKind::LogArchive) < pos(TaskKind::G9ClearDisks));
-        assert!(pos(TaskKind::G9ClearDisks) < pos(TaskKind::MergeD));
+        assert!(pos(TaskKind::LogArchive) < pos(TaskKind::MergeD));
         assert!(pos(TaskKind::MergeD) < pos(TaskKind::EscortCopy));
         assert!(pos(TaskKind::EscortCopy) < pos(TaskKind::EscortWipe));
         assert!(pos(TaskKind::EscortWipe) < pos(TaskKind::EscortRestore));
@@ -2082,27 +2085,38 @@ mod tests {
 
     #[test]
     fn resume_normalizes_running_and_never_rewipes_after_wipe_started() {
+        // 全盘护航与 G9 同时开启时 G9 让位，因此这里单独覆盖 G9 与方案②的续跑归一化。
         let opts = InstallOptions {
             clear_other_disks: true,
             single_c_plan2: true,
-            full_disk_wipe: true,
             ..Default::default()
         };
         let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(opts)));
         st.set_task(TaskKind::LogArchive, TaskStatus::Running, "", None);
         st.g9_stage = StagePhase::WipeStarted;
         st.merge_stage = StagePhase::WipeStarted;
-        st.escort_stage = StagePhase::WipeStarted;
         assert!(st.normalize_for_resume());
         assert_eq!(st.task_status(TaskKind::LogArchive), Some(TaskStatus::Pending));
         assert_eq!(st.g9_stage, StagePhase::Interrupted);
         assert_eq!(st.merge_stage, StagePhase::Interrupted);
-        assert_eq!(st.escort_stage, StagePhase::Interrupted);
         assert_eq!(st.task_status(TaskKind::G9ClearDisks), Some(TaskStatus::Failed));
         assert!(st.task(TaskKind::G9ClearDisks).unwrap().result.contains("不盲目二次清盘"));
         // 幂等
         assert!(!st.normalize_for_resume());
-        // wipe_done 之后可续跑恢复，不重复清盘
+        // 全盘护航：wipe_started 中断不盲目二次清盘；wipe_done 之后可续跑恢复。
+        let mut escort_st = PostbootState::new(PostbootPlan::from_task(&task_with(
+            InstallOptions {
+                full_disk_wipe: true,
+                ..Default::default()
+            },
+        )));
+        escort_st.escort_stage = StagePhase::WipeStarted;
+        assert!(escort_st.normalize_for_resume());
+        assert_eq!(escort_st.escort_stage, StagePhase::Interrupted);
+        assert_eq!(
+            escort_st.task_status(TaskKind::EscortWipe),
+            Some(TaskStatus::Failed)
+        );
         let mut st2 = PostbootState::new(PostbootPlan::from_task(&task_with(InstallOptions {
             full_disk_wipe: true,
             ..Default::default()

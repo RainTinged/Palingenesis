@@ -29,8 +29,8 @@ pub struct RuntimePaths {
     pub f3_result: Option<PathBuf>,
 }
 
-/// 当前交互用户（而非 SYSTEM）的 `%LOCALAPPDATA%`：通过活动用户 SID 查 ProfileList。
-fn active_user_local_appdata() -> Option<PathBuf> {
+/// 当前交互用户（而非 SYSTEM）的 `%LOCALAPPDATA%` 目录：通过活动用户 SID 查 ProfileList。
+fn active_user_local_dir() -> Option<PathBuf> {
     let sid = active_user_sid()?;
     let key = format!(
         r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"
@@ -47,10 +47,13 @@ fn active_user_local_appdata() -> Option<PathBuf> {
     if profile.is_empty() {
         return None;
     }
+    Some(PathBuf::from(profile).join("AppData").join("Local"))
+}
+
+/// 当前交互用户（而非 SYSTEM）的 `%LOCALAPPDATA%\Palingenesis\logs`。
+fn active_user_local_appdata() -> Option<PathBuf> {
     Some(
-        PathBuf::from(profile)
-            .join("AppData")
-            .join("Local")
+        active_user_local_dir()?
             .join("Palingenesis")
             .join("logs"),
     )
@@ -62,14 +65,27 @@ impl RuntimePaths {
         let env_local = std::env::var("LOCALAPPDATA")
             .ok()
             .filter(|s| !s.trim().is_empty());
-        // 新建交互用户的 %LOCALAPPDATA%\Palingenesis\logs（若 profile 存在）；
+        // 新建交互用户的 %LOCALAPPDATA% 目录（若 profile 存在）；
         // worker 是 SYSTEM，不能拿 SYSTEM 的 LOCALAPPDATA 冒充交互用户目录。
+        let active_local = active_user_local_dir();
         let user_logs = active_user_local_appdata().or_else(|| {
             env_local.as_ref().map(|b| {
                 PathBuf::from(format!("{}\\Palingenesis\\logs", b.trim_end_matches('\\')))
             })
         });
-        let local = env_local;
+        // F3 包装脚本写到交互用户的 %LOCALAPPDATA%\Palingenesis-first-logon.log；
+        // SYSTEM worker 的 env_local 是 systemprofile，绝不能用来找 F3 结果。
+        let f3_result = active_local
+            .as_ref()
+            .map(|d| d.join("Palingenesis-first-logon.log"))
+            .or_else(|| {
+                env_local.as_ref().map(|b| {
+                    PathBuf::from(format!(
+                        "{}\\Palingenesis-first-logon.log",
+                        b.trim_end_matches('\\')
+                    ))
+                })
+            });
         Self {
             program_data: target_root.join("ProgramData").join("Palingenesis"),
             state_file: target_root
@@ -98,12 +114,7 @@ impl RuntimePaths {
                     .join("ipc"),
             ),
             f2_result: Some(PathBuf::from(r"C:\Palingenesis-hook.log")),
-            f3_result: local.as_ref().map(|b| {
-                PathBuf::from(format!(
-                    "{}\\Palingenesis-first-logon.log",
-                    b.trim_end_matches('\\')
-                ))
-            }),
+            f3_result,
         }
     }
 
@@ -821,8 +832,11 @@ pub fn evaluate_hook_f2(paths: &RuntimePaths) -> (TaskStatus, String, Option<Str
 
 /// 读取 F3 结果文件并解析退出码标记（只读，不等待）。
 fn read_f3_exit_code(paths: &RuntimePaths) -> Option<i32> {
-    let p = paths.f3_result.as_ref()?;
-    let bytes = std::fs::read(p).ok()?;
+    let p = match paths.f3_result.as_ref() {
+        Some(p) => p.clone(),
+        None => active_user_local_dir()?.join("Palingenesis-first-logon.log"),
+    };
+    let bytes = std::fs::read(&p).ok()?;
     parse_exit_code_marker(&String::from_utf8_lossy(&bytes))
 }
 

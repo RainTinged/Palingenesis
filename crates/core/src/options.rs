@@ -2514,7 +2514,14 @@ pub fn build_advanced_plan(task: &crate::deploy::Task) -> Vec<AdvItem> {
             AdvPhase::Postboot,
             "待进入新系统后执行 · 系统端重新校验保护盘",
         );
-        it.status = AdvStatus::Waiting;
+        if opt.full_disk_wipe {
+            // 全开冲突消解：全盘清理软件护航会先护航再统一清盘，G9 不再重复清盘，
+            // 否则 G9 会先清掉软件所在盘导致护航复制失败。
+            it.status = AdvStatus::Skipped;
+            it.detail = "跳过 · 已选择全盘清理软件护航（由护航统一清盘）".into();
+        } else {
+            it.status = AdvStatus::Waiting;
+        }
         it.irreversible = true;
         push(it);
     }
@@ -4482,11 +4489,15 @@ mod tests {
         let pos = |id: &str| items.iter().position(|i| i.id == id).unwrap();
         assert!(pos("hook_f2") < pos("hook_f3"));
         assert!(pos("hook_f3") < pos("auto_logon_clean"));
-        for id in ["clear_disks", "merge_d", "escort"] {
+        for id in ["merge_d", "escort"] {
             let it = items.iter().find(|i| i.id == id).unwrap();
             assert_eq!(it.phase, AdvPhase::Postboot);
             assert_eq!(it.status, AdvStatus::Waiting);
         }
+        let clear_disks = items.iter().find(|i| i.id == "clear_disks").unwrap();
+        assert_eq!(clear_disks.phase, AdvPhase::Postboot);
+        assert_eq!(clear_disks.status, AdvStatus::Skipped);
+        assert!(clear_disks.detail.contains("全盘清理软件护航"));
         for id in [
             "unattended",
             "desktop_icon",
