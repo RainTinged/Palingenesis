@@ -1218,7 +1218,7 @@ pub fn retry_bootstrap_if_needed() -> bool {
     if !failed.is_file() || !bootstrap.is_file() {
         return false;
     }
-    if !crate::is_admin() {
+    if !is_privileged_worker() {
         let mut launcher = |script: &Path| shell_execute_runas_cmd(script);
         match launch_retry_admin_helper_with(&mut launcher) {
             Ok(_) => return true,
@@ -1335,7 +1335,7 @@ pub fn worker_main() -> i32 {
             }
         }
     }
-    let privileged = crate::is_admin();
+    let privileged = is_privileged_worker();
     // SYSTEM/管理员 worker 接管权限不足留下的状态时恢复被跳过的任务。
     if privileged && !state.privileged_available {
         state.reset_for_admin_retry();
@@ -1496,6 +1496,17 @@ fn poll_validated_command(
     validate_ui_command(&cmd, &sid, session, state.attempt)?;
     clear_ui_command(dir);
     Ok(Some(cmd))
+}
+
+/// LocalSystem 账户 SID：SYSTEM 计划任务下 `IsUserAnAdmin()` 在部分 Windows 上返回 false，
+/// 但 worker 实际拥有 SYSTEM 全部权限，不能因此误判为权限不足降级收尾。
+fn sid_is_local_system(sid: &str) -> bool {
+    sid.trim().eq_ignore_ascii_case("S-1-5-18")
+}
+
+/// 收尾 worker 是否具备特权：管理员令牌或 LocalSystem（S-1-5-18）。
+pub fn is_privileged_worker() -> bool {
+    crate::is_admin() || current_user_sid().as_deref().is_some_and(sid_is_local_system)
 }
 
 /// 当前进程用户的 SID（通知条 UI 写入指令时携带，worker 校验）。
@@ -2142,5 +2153,13 @@ mod tests {
         assert_eq!(code, 0);
         assert!(countdown_called);
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn local_system_sid_is_recognized_as_privileged_worker() {
+        assert!(sid_is_local_system("S-1-5-18"));
+        assert!(sid_is_local_system(" s-1-5-18 "));
+        assert!(!sid_is_local_system("S-1-5-19"));
+        assert!(!sid_is_local_system(""));
     }
 }
