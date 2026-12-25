@@ -851,6 +851,12 @@ impl Canvas {
         old
     }
 
+    /// 当前滚动/内容原点。`_f` 系列按设备像素绘制（不叠加原点），
+    /// 内容坐标调用者需自行加上它；`arc` 等常规图元会自动叠加。
+    pub fn origin(&self) -> (i32, i32) {
+        (self.ox.get(), self.oy.get())
+    }
+
     pub fn clip(&self, rc: &RECT) -> Clip {
         let (x, y, w, h) = self.rect_f(rc);
         let pm = self.pm.borrow();

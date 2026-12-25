@@ -67,10 +67,17 @@ const IC_INFO: u8 = 11;
 const IC_REFRESH: u8 = 12;
 const IC_CHECK: u8 = 13;
 
+pub(super) unsafe fn bl_lock_icon(c: &Canvas, x: i32, y: i32, s: i32, color: u32) {
+    bl_icon(c, IC_LOCK, x, y, s, color);
+}
+
 unsafe fn bl_icon(c: &Canvas, kind: u8, x: i32, y: i32, s: i32, color: u32) {
     let k = s as f32 / 24.0;
-    let gx = |v: f32| x as f32 + v * k;
-    let gy = |v: f32| y as f32 + v * k;
+    // `_f` 图元按设备像素绘制，不会自动叠加滚动原点；这里统一补上，
+    // 而 `arc` 会自动叠加原点，所以下面仍传内容坐标 x/y。
+    let (ox, oy) = c.origin();
+    let gx = |v: f32| x as f32 + ox as f32 + v * k;
+    let gy = |v: f32| y as f32 + oy as f32 + v * k;
     let w = (1.8 * k).max(1.0);
     match kind {
         IC_LOCK | IC_UNLOCK => {

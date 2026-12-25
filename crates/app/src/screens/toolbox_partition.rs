@@ -409,28 +409,10 @@ unsafe fn toolbox_home(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
     );
     c.round_rect(&bl_tile_rc, t.accent_soft, t.accent_line, t.px(10));
     {
-        // 锁图标（24 网格）
+        // 锁图标（24 网格，复用 BitLocker 页同一套绘制并自动处理滚动原点）
         let bx = bl_tile_rc.left + (tile - isz) / 2;
         let by = bl_tile_rc.top + (tile - isz) / 2;
-        let k = isz as f32 / 24.0;
-        let gx = |v: f32| bx as f32 + v * k;
-        let gy = |v: f32| by as f32 + v * k;
-        let lw = (1.8 * k).max(1.0);
-        c.round_stroke_f(gx(5.0), gy(10.5), 14.0 * k, 9.5 * k, 2.0 * k, t.accent, lw);
-        c.polyline_f(
-            &[
-                (gx(8.2), gy(10.5)),
-                (gx(8.2), gy(8.0)),
-                (gx(9.1), gy(5.5)),
-                (gx(12.0), gy(4.2)),
-                (gx(14.9), gy(5.5)),
-                (gx(15.8), gy(8.0)),
-                (gx(15.8), gy(10.5)),
-            ],
-            t.accent,
-            lw,
-        );
-        c.dot_f(gx(12.0), gy(15.2), 2.4 * k, t.accent);
+        super::toolbox_bitlocker::bl_lock_icon(c, bx, by, isz, t.accent);
     }
     c.text(
         text_x,
