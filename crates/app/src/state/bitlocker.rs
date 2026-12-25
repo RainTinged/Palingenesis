@@ -364,7 +364,15 @@ impl BlDisk {
             .parts
             .iter()
             .filter(|p| p.letter.is_some())
-            .map(|p| format!("{} {}", p.display_letter(), p.name()))
+            .map(|p| {
+                let letter = p.display_letter();
+                let name = p.name();
+                if name == letter {
+                    letter
+                } else {
+                    format!("{letter} {name}")
+                }
+            })
             .collect();
         if list.is_empty() {
             "没有可识别的分区".to_string()
@@ -819,6 +827,10 @@ pub trait BlBackend: Send + Sync {
     fn components_available(&self, env: RuntimeEnv) -> Result<(), BitLockerError>;
     fn enumerate_volumes(&self, env: RuntimeEnv) -> Result<Vec<VolumeInfo>, BitLockerError>;
     fn probe_disks(&self) -> Vec<DiskInfo>;
+    /// 当前进程是否具备读取物理磁盘所需权限。测试默认放行。
+    fn has_disk_access(&self) -> bool {
+        true
+    }
     fn query_volume(&self, env: RuntimeEnv, id: &VolumeId) -> VolumeInfo;
     fn unlock_direct(&self, env: RuntimeEnv, id: &VolumeId) -> Result<VolumeInfo, BitLockerError>;
     fn unlock_with_credential(
@@ -855,6 +867,9 @@ impl BlBackend for CoreBlBackend {
     }
     fn probe_disks(&self) -> Vec<DiskInfo> {
         palingenesis_core::hw::probe_disks_only().0
+    }
+    fn has_disk_access(&self) -> bool {
+        palingenesis_core::is_admin()
     }
     fn query_volume(&self, env: RuntimeEnv, id: &VolumeId) -> VolumeInfo {
         bitlocker::query_volume(env, id)
@@ -1072,6 +1087,7 @@ pub struct BlLoadOut {
     pub gen: u32,
     pub disks: Vec<BlDisk>,
     pub env_issue: Option<String>,
+    pub needs_admin: bool,
 }
 
 pub struct BitLockerUi {
@@ -1084,6 +1100,7 @@ pub struct BitLockerUi {
     pub disks: Vec<BlDisk>,
     pub selected: Option<u32>,
     pub env_issue: Option<String>,
+    pub needs_admin: bool,
     pub unlocked_disks: Vec<u32>,
     pub unlocked_vols: Vec<char>,
     pub modal: Option<BlModal>,
@@ -1117,6 +1134,7 @@ impl BitLockerUi {
             disks: Vec::new(),
             selected: None,
             env_issue: None,
+            needs_admin: false,
             unlocked_disks: Vec::new(),
             unlocked_vols: Vec::new(),
             modal: None,
@@ -2156,6 +2174,7 @@ impl AppState {
         self.bl.disks.clear();
         self.bl.selected = None;
         self.bl.env_issue = None;
+        self.bl.needs_admin = false;
         self.bl.loading = false;
         self.scroll = 0;
         self.pt_reset_leave();
@@ -2177,6 +2196,7 @@ impl AppState {
         self.bl.modal = None;
         self.bl.tab_scroll = 0;
         self.bl.direct_error = None;
+        self.bl.needs_admin = false;
         self.scroll = 0;
         true
     }
@@ -2196,6 +2216,7 @@ impl AppState {
         self.bl.op = None;
         self.bl.tab_scroll = 0;
         self.bl.direct_error = None;
+        self.bl.needs_admin = false;
     }
 
     pub fn bl_refresh_async(&mut self, manual: bool) -> bool {
@@ -2221,6 +2242,23 @@ impl AppState {
         let gen_arc = Arc::clone(&self.bl.load_gen_atomic);
         std::thread::spawn(move || {
             let hw_disks = backend.probe_disks();
+            // 桌面非管理员读不到物理磁盘布局：不要用不完整卷列表拼出一块假磁盘。
+            if env == RuntimeEnv::Desktop && hw_disks.is_empty() && !backend.has_disk_access() {
+                if gen_arc.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if let Ok(mut g) = out.lock() {
+                    if gen_arc.load(Ordering::SeqCst) == gen {
+                        *g = Some(BlLoadOut {
+                            gen,
+                            disks: Vec::new(),
+                            env_issue: None,
+                            needs_admin: true,
+                        });
+                    }
+                }
+                return;
+            }
             let (built, issue) = match backend
                 .components_available(env)
                 .and_then(|_| backend.enumerate_volumes(env))
@@ -2264,6 +2302,7 @@ impl AppState {
                         gen,
                         disks: built,
                         env_issue: issue,
+                        needs_admin: false,
                     });
                 }
             }
@@ -2272,7 +2311,7 @@ impl AppState {
     }
 
     pub fn bl_auto_refresh_now(&mut self) -> bool {
-        if !self.bl.open || self.bl_busy() || self.bl.modal.is_some() {
+        if !self.bl.open || self.bl_busy() || self.bl.modal.is_some() || self.bl.needs_admin {
             return false;
         }
         self.bl_refresh_async(false)
@@ -2670,7 +2709,8 @@ impl AppState {
             if out.gen == self.bl.load_gen {
                 self.bl.loading = false;
                 self.bl.last_refresh = Some(Instant::now());
-                self.bl.env_issue = out.env_issue;
+                self.bl.needs_admin = out.needs_admin;
+                self.bl.env_issue = if out.needs_admin { None } else { out.env_issue };
                 self.bl.disks = out.disks;
                 self.bl_fix_selection();
                 changed = true;
@@ -3836,5 +3876,16 @@ mod tests {
         assert!(!s.bl_auto_refresh_now());
         s.bl.loading = false;
         assert!(s.bl_auto_refresh_now());
+    }
+
+    #[test]
+    fn unlabeled_partition_never_repeats_its_letter_in_copy() {
+        let d = disk_info(0, vec![part('D', "", 1, 0, false)]);
+        let disks = build_disks(vec![d], vec![plain('D')], RuntimeEnv::Desktop, None);
+        let disk = &disks[0];
+        assert_eq!(disk.all_parts_labels(), "D:");
+        let info = detail_info(disk, RuntimeEnv::Desktop, BlDiskUiState::NotEncrypted, &[], None);
+        assert!(!info.note_body.contains("D: D:"));
+        assert!(!info.rows.iter().any(|(_, v)| v.contains("D: D:")));
     }
 }

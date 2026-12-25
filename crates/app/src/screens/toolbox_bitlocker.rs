@@ -489,6 +489,80 @@ unsafe fn bl_note_with_icon(
     h
 }
 
+/// 普通权限下的说明卡：不展示不可信的部分磁盘数据，提供真正的提权入口。
+unsafe fn bl_permission_card(
+    app: &mut AppState,
+    c: &Canvas,
+    t: &Theme,
+    x: i32,
+    y: i32,
+    w: i32,
+) -> i32 {
+    let pad_x = t.px(16);
+    let pad_y = t.px(16);
+    let ico_box = t.px(36);
+    let tx = x + pad_x + ico_box + t.px(12);
+    let text_w = (x + w - pad_x - tx).max(1);
+    let title = "需要管理员权限才能读取磁盘";
+    let body = "当前以普通权限运行，无法读取物理磁盘布局和 BitLocker 保护状态，也不能执行解锁。请点击「以管理员身份重启」，在系统提示中允许管理员权限后，重新进入这个页面。";
+    let title_size = t.px(14);
+    let body_size = t.px(12);
+    let title_lh = bl_line_h(c, title_size, W_STRONG);
+    let body_lh = t.px(19);
+    let body_lines = bl_wrap(c, body, body_size, W_BODY, text_w);
+    let text_h = title_lh + t.px(5) + body_lines.len() as i32 * body_lh;
+    let btn_label = "以管理员身份重启";
+    let btn_h = t.px(32);
+    let btn_size = if btn_h >= t.px(32) {
+        t.px(13)
+    } else {
+        t.px(12)
+    };
+    let btn_w = c.measure(btn_label, btn_size, W_STRONG).cx + t.px(24);
+    let top_h = ico_box.max(text_h);
+    let gap_btn = t.px(14);
+    let h = pad_y * 2 + top_h + gap_btn + btn_h;
+    let r = rc(x, y, w, h);
+    c.round_rect(&r, t.warn_soft, t.warn_line, t.px(8));
+
+    let ico_rc = rc(x + pad_x, y + pad_y, ico_box, ico_box);
+    c.round_rect(&ico_rc, t.card, t.warn_line, t.px(8));
+    bl_icon(
+        c,
+        IC_SHIELD,
+        ico_rc.left + t.px(9),
+        ico_rc.top + t.px(9),
+        t.px(18),
+        t.warn,
+    );
+
+    let mut ty = y + pad_y;
+    c.text(tx, ty, title, t.warn, title_size, W_STRONG);
+    ty += title_lh + t.px(5);
+    for line in &body_lines {
+        c.text(tx, ty, line, t.ink2, body_size, W_BODY);
+        ty += body_lh;
+    }
+
+    let bx = x + w - pad_x - btn_w;
+    let by = y + h - pad_y - btn_h;
+    let _ = bl_button(
+        app,
+        c,
+        t,
+        bx,
+        by,
+        Some(btn_w),
+        btn_h,
+        btn_label,
+        1,
+        true,
+        Action::StElevate,
+        true,
+    );
+    h
+}
+
 // ---------------------------------------------------------------- 页面：列表 / 进度
 
 pub(crate) unsafe fn toolbox_bitlocker(
@@ -552,29 +626,43 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
     let lede_size = t.px(12);
     c.text(0, y, &lede, t.ink3, lede_size, W_BODY);
 
+    let show_refresh = !app.bl.needs_admin;
     let refresh_label = if loading { "刷新中…" } else { "刷新" };
     let rw = c.measure(refresh_label, t.px(12), W_STRONG).cx + t.px(26);
     let rx = w - rw;
     let row_y = y - t.px(24);
-    let _ = bl_button(
-        app,
-        c,
-        t,
-        rx,
-        row_y,
-        Some(rw),
-        t.px(30),
-        refresh_label,
-        0,
-        !busy && !loading,
-        Action::BlRefresh,
-        true,
-    );
+    if show_refresh {
+        let _ = bl_button(
+            app,
+            c,
+            t,
+            rx,
+            row_y,
+            Some(rw),
+            t.px(30),
+            refresh_label,
+            0,
+            !busy && !loading,
+            Action::BlRefresh,
+            true,
+        );
+    }
     let env_label = if pe { "WinPE 环境" } else { "桌面环境" };
     let ew = bl_tag_w(c, t, env_label);
-    let ex = rx - t.px(8) - ew;
+    let ex = if show_refresh {
+        rx - t.px(8) - ew
+    } else {
+        w - ew
+    };
     let _ = bl_tag(c, t, ex, row_y + (t.px(30) - t.px(20)) / 2, env_label, if pe { 2 } else { 0 });
     y += bl_line_h(c, lede_size, W_BODY) + t.px(8);
+
+    // 普通权限：不显示拼凑出来的假磁盘数据，直接给出提权入口。
+    if app.bl.needs_admin {
+        y += bl_permission_card(app, c, t, 0, y, w);
+        app.bl.sub_elem_range = Some((elem_start, app.elems.len()));
+        return y + t.px(24);
+    }
 
     // 环境不支持（WinPE 缺少组件 / 桌面组件不可用）
     if let Some(issue) = app.bl.env_issue.clone() {
@@ -824,6 +912,9 @@ unsafe fn bl_cap_strip(
 }
 
 unsafe fn bl_counts_text(app: &AppState) -> String {
+    if app.bl.needs_admin {
+        return "当前以普通权限运行".to_string();
+    }
     let disk_count = app.bl.disks.len();
     let vol_count: usize = app.bl.disks.iter().map(|d| d.lettered_parts().len()).sum();
     let base = format!("{disk_count} 块磁盘 · {vol_count} 个卷");
