@@ -154,6 +154,18 @@ pub(crate) unsafe fn reboot_or_report(hwnd: HWND, context: &str) -> bool {
     }
 }
 
+/// PE 部署页「立即重启」门控：部署已进入终态（done/failed）必须放行，
+/// 运行中（尚未完成且无错误）才静默拦截；没有进度对象且 worker 已退出也放行。
+pub(crate) fn should_force_reboot_pe(app: &AppState) -> bool {
+    if app.qa_sim {
+        return false;
+    }
+    if app.pe_prog_terminal() {
+        return true;
+    }
+    app.pe_prog.is_none() && !app.pe_deploy_running()
+}
+
 pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) {
     match a {
         Action::CancelPeRestart => {
@@ -174,14 +186,35 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
                 palingenesis_core::log::info("qa", "模拟环境：忽略真实重启");
                 return;
             }
+            let is_pe_task = app.is_pe_task();
+            let is_pe_fresh_deploy = app.ctx == Ctx::PeFresh
+                && app.page == state::PAGE_INSTALL
+                && app.step == state::STEP_DEPLOY;
+            if is_pe_task || is_pe_fresh_deploy {
+                // PE 部署页（续跑屏 / WinPE 全新安装）：成功完成或失败后都必须能手动重启；
+                // 只有仍在部署（未完成且无错误）时才拦截，且失败绝不能被静默吞掉。
+                if !should_force_reboot_pe(app) {
+                    palingenesis_core::log::warn("reboot", "PE 部署仍在进行，忽略「立即重启」点击");
+                    return;
+                }
+                // 手动重启：清掉自动重启截止时刻，避免倒计时/定时器重复触发。
+                if let Some(p) = &app.pe_prog {
+                    if let Ok(mut g) = p.lock() {
+                        g.reboot_at = None;
+                    }
+                }
+                let failed = app.pe_prog_view().map(|v| v.failed()).unwrap_or(false);
+                let context = match (is_pe_task, failed) {
+                    (_, true) => "立即重启（不安装）",
+                    (true, false) => "PE 部署完成后的立即重启",
+                    (false, false) => "WinPE 全新安装完成后的立即重启",
+                };
+                let _ = reboot_or_report(hwnd, context);
+                return;
+            }
             // 真实 PE 部署尚未结束时，任何“重启”入口都不允许绕过锁；必须先在界面取消并等 worker 退出。
             // 但 done 且无错后即使 worker 还有收尾，也不能再挡住重启（否则会静默无响应）。
             if app.pe_deploy_running() && !app.pe_prog_done_ok() {
-                return;
-            }
-            if app.is_pe_task() {
-                // PE 部署页：直接重启（成功是自动重启，这里给手动兜底 / 失败退出）
-                let _ = reboot_or_report(hwnd, "PE 部署完成后的立即重启");
                 return;
             }
             // 制作启动盘完成页的「立即重启」：这里不是安装准备流程，
@@ -571,5 +604,66 @@ pub(crate) fn nav_target(kind: Option<state::ElemKind>) -> Option<usize> {
         state::ElemKind::Act(Action::GoPage(i)) => Some(i),
         state::ElemKind::Act(Action::GoDownload) => Some(state::PAGE_DOWNLOAD),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_force_reboot_pe;
+    use crate::state::{AppState, PAGE_INSTALL, STEP_DEPLOY};
+    use palingenesis_core::deploy::PeProgress;
+    use palingenesis_core::mock::Ctx;
+    use std::sync::{Arc, Mutex};
+
+    fn app_with(ctx: Ctx, phase: u8, done: bool, err: Option<&str>) -> AppState {
+        let mut s = AppState::new(ctx);
+        if ctx == Ctx::PeFresh {
+            s.page = PAGE_INSTALL;
+            s.step = STEP_DEPLOY;
+        }
+        s.pe_prog = Some(Arc::new(Mutex::new(PeProgress {
+            phase,
+            done,
+            err: err.map(str::to_string),
+            ..Default::default()
+        })));
+        s
+    }
+
+    #[test]
+    fn pe_restart_gate_allows_done_and_failed_but_blocks_running() {
+        for (ctx, tag) in [(Ctx::PeTask, "PeTask"), (Ctx::PeFresh, "PeFresh")] {
+            assert!(
+                should_force_reboot_pe(&app_with(ctx, 3, true, None)),
+                "完成态 {tag} 必须放行立即重启"
+            );
+            assert!(
+                should_force_reboot_pe(&app_with(ctx, 1, false, Some("部署失败"))),
+                "失败态 {tag} 必须放行重启（不安装）"
+            );
+            assert!(
+                !should_force_reboot_pe(&app_with(ctx, 1, false, None)),
+                "运行中 {tag} 必须拦住重启"
+            );
+        }
+    }
+
+    #[test]
+    fn pe_restart_gate_allows_done_even_when_worker_still_finishing() {
+        let mut s = app_with(Ctx::PeTask, 3, true, None);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        s.pe_task_worker = Some(std::thread::spawn(move || {
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }));
+        assert!(s.pe_deploy_running());
+        assert!(
+            should_force_reboot_pe(&s),
+            "done 后即使 worker 还在收尾也不能挡住立即重启"
+        );
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.pe_task_worker.take().unwrap().join().unwrap();
     }
 }

@@ -220,6 +220,46 @@ mod pefresh_deploy_lock_tests {
     }
 
     #[test]
+    fn pe_done_and_failed_footer_restart_is_enabled_for_pe_task_and_pefresh() {
+        for (ctx, tag) in [(Ctx::PeTask, "PeTask"), (Ctx::PeFresh, "PeFresh")] {
+            let mut s = AppState::new(ctx);
+            if ctx == Ctx::PeFresh {
+                s.page = PAGE_INSTALL;
+                s.step = STEP_DEPLOY;
+            }
+            set_progress(&mut s, 3, true, None);
+            let m = footer_model(&s);
+            let done = m
+                .buttons
+                .iter()
+                .find(|(_, _, _, a)| matches!(a, Action::RestartNow))
+                .unwrap_or_else(|| panic!("{tag} 完成态应有立即重启按钮"));
+            assert_eq!(done.0, "立即重启");
+            assert!(done.2, "{tag} 完成态立即重启必须可点击");
+
+            set_progress(&mut s, 1, false, Some("应用映像失败"));
+            let m = footer_model(&s);
+            let failed = m
+                .buttons
+                .iter()
+                .find(|(_, _, _, a)| matches!(a, Action::RestartNow))
+                .unwrap_or_else(|| panic!("{tag} 失败态应有重启（不安装）按钮"));
+            assert_eq!(failed.0, "重启（不安装）");
+            assert!(failed.2, "{tag} 失败态重启必须可点击");
+
+            set_progress(&mut s, 1, false, None);
+            let m = footer_model(&s);
+            let running = m
+                .buttons
+                .iter()
+                .find(|(_, _, _, a)| matches!(a, Action::RestartNow))
+                .unwrap();
+            assert_eq!(running.0, "完成后重启");
+            assert!(!running.2, "{tag} 运行中完成后重启必须禁用");
+        }
+    }
+
+    #[test]
     fn pe_task_footer_is_locked_while_deploying() {
         // “一键流程”重启进入 PE 后走的是 Ctx::PeTask：部署开始后窗口锁定，不提供取消部署。
         let mut s = AppState::new(Ctx::PeTask);

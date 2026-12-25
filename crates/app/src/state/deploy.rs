@@ -352,6 +352,14 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    /// 部署已进入终态（成功完成或失败）：此时手动「立即重启」必须放行，不能静默忽略。
+    pub fn pe_prog_terminal(&self) -> bool {
+        self.pe_prog
+            .as_ref()
+            .and_then(|p| p.lock().ok().map(|g| g.done || g.err.is_some()))
+            .unwrap_or(false)
+    }
+
     /// 是否仍处于不能关机/重启的 PE 部署阶段（成功完成后即放行）。
     pub fn pe_deploy_blocks_shutdown(&self) -> bool {
         self.pe_deploy_running() && !self.pe_prog_done_ok()
@@ -464,6 +472,10 @@ impl AppState {
                 image_name: g.image_name.clone(),
                 target: g.target.clone(),
                 store: g.store.clone(),
+                edition_name: g.edition_name.clone(),
+                release_label: g.release_label.clone(),
+                target_disk: g.target_disk,
+                target_vol: g.target_vol.clone(),
                 adv_items: g.adv_items.clone(),
                 adv_state: g.adv_state,
                 adv_confirm_at: g.adv_confirm_at,

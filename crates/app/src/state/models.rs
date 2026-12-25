@@ -642,9 +642,16 @@ pub struct PeProgView {
     pub err: Option<String>,
     pub done: bool,
     pub reboot_at: Option<std::time::Instant>,
+    #[allow(dead_code)]
     pub image_name: String,
+    #[allow(dead_code)]
     pub target: String,
+    #[allow(dead_code)]
     pub store: String,
+    pub edition_name: String,
+    pub release_label: String,
+    pub target_disk: u32,
+    pub target_vol: String,
     pub adv_items: Vec<palingenesis_core::options::AdvItem>,
     pub adv_state: palingenesis_core::deploy::AdvFlowState,
     pub adv_confirm_at: Option<std::time::Instant>,

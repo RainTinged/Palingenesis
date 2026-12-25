@@ -661,42 +661,125 @@ pub fn reboot_delayed(secs: u32) {
     let _ = c.args(["/r", "/t", &secs.to_string(), "/f"]).spawn();
 }
 
-/// 立即强制重启。优先原生 ExitWindowsEx（不经子进程），失败时依次回退 shutdown.exe、WinPE 的 wpeutil reboot。
-/// 只有启动重启成功才返回 Ok；错误包含每一步的原因，供界面提示与日志排查。
+/// 立即强制重启的尝试步骤（按平台取不同顺序，便于单测核对策略）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RebootStep {
+    /// WinPE 下优先异步启动 wpeutil reboot：spawn 成功即视为已发起。
+    WpeutilSpawn,
+    /// 异步启动 shutdown.exe /r /t 0 /f。
+    ShutdownSpawn,
+    /// 原生 ExitWindowsEx。
+    Native,
+    /// 阻塞式等待 wpeutil reboot 返回。
+    WpeutilWait,
+    /// 阻塞式等待 shutdown.exe 返回。
+    ShutdownWait,
+}
+
+fn reboot_steps(is_winpe: bool) -> &'static [RebootStep] {
+    // WinPE 里 ExitWindowsEx 可能返回成功但实际不重启，必须优先 wpeutil reboot（异步）。
+    const WINPE: &[RebootStep] = &[
+        RebootStep::WpeutilSpawn,
+        RebootStep::ShutdownSpawn,
+        RebootStep::Native,
+        RebootStep::WpeutilWait,
+        RebootStep::ShutdownWait,
+    ];
+    // 普通 Windows 保持原生 ExitWindowsEx → shutdown.exe 顺序。
+    const DESKTOP: &[RebootStep] = &[RebootStep::Native, RebootStep::ShutdownWait];
+    if is_winpe {
+        WINPE
+    } else {
+        DESKTOP
+    }
+}
+
+/// 异步启动一个外部工具：spawn 成功即返回 Ok（不等待子进程结束）。
+fn spawn_tool(program: &str, args: &[&str]) -> Result<(), String> {
+    use std::process::Command;
+    let exe = crate::resolve_tool(program);
+    let mut c = Command::new(&exe);
+    crate::hide_console(&mut c);
+    match c.args(args).spawn() {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("启动 {program} 失败：{e}")),
+    }
+}
+
+/// 立即强制重启。WinPE 下优先异步 `wpeutil reboot`（spawn 成功即返回），失败再依次回退
+/// shutdown.exe spawn、ExitWindowsEx、阻塞式 wpeutil/shutdown；普通 Windows 保持
+/// ExitWindowsEx → shutdown.exe。只有发起成功才返回 Ok；错误包含每一步的原因，供界面提示与日志排查。
 pub fn force_reboot_now() -> Result<&'static str, String> {
     let mut errors: Vec<String> = Vec::new();
+    let steps = reboot_steps(crate::env::is_winpe());
 
-    #[cfg(windows)]
-    match force_reboot_native() {
-        Ok(()) => {
-            crate::log::info("reboot", "立即重启：ExitWindowsEx 成功");
-            return Ok("ExitWindowsEx");
-        }
-        Err(e) => {
-            crate::log::warn("reboot", &format!("立即重启：ExitWindowsEx 失败：{e}"));
-            errors.push(e);
-        }
-    }
-
-    match crate::run_tool("shutdown.exe", &["/r", "/t", "0", "/f"]) {
-        Ok(_) => {
-            crate::log::info("reboot", "立即重启：shutdown.exe 成功");
-            return Ok("shutdown.exe");
-        }
-        Err(e) => errors.push(format!("shutdown.exe：{e}")),
-    }
-
-    if crate::env::is_winpe() {
-        match crate::run_tool("wpeutil.exe", &["reboot"]) {
-            Ok(_) => {
-                crate::log::info("reboot", "立即重启：wpeutil reboot 成功");
-                return Ok("wpeutil reboot");
+    for step in steps {
+        match step {
+            RebootStep::WpeutilSpawn => match spawn_tool("wpeutil.exe", &["reboot"]) {
+                Ok(()) => {
+                    crate::log::info("reboot", "立即重启：已启动 wpeutil reboot");
+                    return Ok("wpeutil reboot");
+                }
+                Err(e) => {
+                    let msg = format!("wpeutil（spawn）：{e}");
+                    crate::log::warn("reboot", &format!("立即重启：{msg}"));
+                    errors.push(msg);
+                }
+            },
+            RebootStep::ShutdownSpawn => match spawn_tool("shutdown.exe", &["/r", "/t", "0", "/f"]) {
+                Ok(()) => {
+                    crate::log::info("reboot", "立即重启：已启动 shutdown.exe");
+                    return Ok("shutdown.exe");
+                }
+                Err(e) => {
+                    let msg = format!("shutdown.exe（spawn）：{e}");
+                    crate::log::warn("reboot", &format!("立即重启：{msg}"));
+                    errors.push(msg);
+                }
+            },
+            RebootStep::Native => {
+                #[cfg(windows)]
+                match force_reboot_native() {
+                    Ok(()) => {
+                        crate::log::info("reboot", "立即重启：ExitWindowsEx 成功");
+                        return Ok("ExitWindowsEx");
+                    }
+                    Err(e) => {
+                        crate::log::warn("reboot", &format!("立即重启：ExitWindowsEx 失败：{e}"));
+                        errors.push(e);
+                    }
+                }
             }
-            Err(e) => errors.push(format!("wpeutil：{e}")),
+            RebootStep::WpeutilWait => match crate::run_tool("wpeutil.exe", &["reboot"]) {
+                Ok(_) => {
+                    crate::log::info("reboot", "立即重启：wpeutil reboot 成功");
+                    return Ok("wpeutil reboot");
+                }
+                Err(e) => {
+                    let msg = format!("wpeutil：{e}");
+                    crate::log::warn("reboot", &format!("立即重启：{msg}"));
+                    errors.push(msg);
+                }
+            },
+            RebootStep::ShutdownWait => match crate::run_tool("shutdown.exe", &["/r", "/t", "0", "/f"]) {
+                Ok(_) => {
+                    crate::log::info("reboot", "立即重启：shutdown.exe 成功");
+                    return Ok("shutdown.exe");
+                }
+                Err(e) => {
+                    let msg = format!("shutdown.exe：{e}");
+                    crate::log::warn("reboot", &format!("立即重启：{msg}"));
+                    errors.push(msg);
+                }
+            },
         }
     }
 
-    let e = errors.join("；");
+    let e = if errors.is_empty() {
+        "没有可用的重启方式".to_string()
+    } else {
+        errors.join("；")
+    };
     crate::log::error("reboot", &format!("立即重启全部失败：{e}"));
     Err(e)
 }
@@ -759,6 +842,14 @@ pub struct PeProgress {
     pub image_name: String,
     pub target: String,
     pub store: String,
+    /// 版本显示名（如「Windows 11 专业版」），来自 task.edition；空值回退「Windows」
+    pub edition_name: String,
+    /// 版本号标签（如「23H2」），按 task.target_os_build 映射
+    pub release_label: String,
+    /// 目标磁盘号（PhysicalDriveN）
+    pub target_disk: u32,
+    /// 目标卷（如「C:」），空值回退「C:」
+    pub target_vol: String,
     /// 本次部署日志的完整路径（界面「查看完整日志」用）
     pub log_path: String,
     /// 第 3 张卡动态高级选项计划与逐项结果（PE 内 + 进入系统后等待项）
@@ -770,6 +861,50 @@ pub struct PeProgress {
     pub rescue_effective: bool,
     /// 进入系统后等待任务摘要（不占 PE 进度、不阻塞重启）
     pub postboot_wait: Vec<String>,
+}
+
+/// 把任务里的版本/目标盘信息写入 PE 进度（界面 meta 行使用）。
+fn apply_task_identity(g: &mut PeProgress, task: &Task) {
+    let edition = task.edition.trim();
+    g.edition_name = if edition.is_empty() {
+        "Windows".to_string()
+    } else {
+        edition.to_string()
+    };
+    g.release_label = release_label_for_build(task.target_os_build);
+    g.target_disk = task.target_disk;
+    let vol = task.target_vol.trim();
+    g.target_vol = if vol.is_empty() {
+        "C:".to_string()
+    } else {
+        vol.to_string()
+    };
+}
+
+/// 按目标镜像 build 号映射 Windows 版本标签（未知返回 `build N`，0 返回空串）。
+pub fn release_label_for_build(build: u32) -> String {
+    match build {
+        10240 => "1507".into(),
+        10586 => "1511".into(),
+        14393 => "1607".into(),
+        15063 => "1703".into(),
+        16299 => "1709".into(),
+        17134 => "1803".into(),
+        17763 => "1809".into(),
+        18362 => "1903".into(),
+        18363 => "1909".into(),
+        19041 => "2004".into(),
+        19042 => "20H2".into(),
+        19043 => "21H1".into(),
+        19044 | 19045 => "22H2".into(),
+        22000 => "21H2".into(),
+        22621 => "22H2".into(),
+        22631 => "23H2".into(),
+        26100 => "24H2".into(),
+        26200 => "25H2".into(),
+        0 => String::new(),
+        n => format!("build {n}"),
+    }
 }
 
 /// 给部署失败原因补上真实日志路径；已含「详细日志见」时不重复拼接。
@@ -906,6 +1041,7 @@ pub fn run_direct(
             }
         );
         g.store = format!("{store}:");
+        apply_task_identity(&mut g, task);
         g.done = false;
         g.err = None;
         g.reboot_at = None;
@@ -974,6 +1110,7 @@ fn pe_run(prog: Option<std::sync::Arc<std::sync::Mutex<PeProgress>>>) -> i32 {
                 }
             );
             g.store = format!("{store}:");
+            apply_task_identity(&mut g, &task);
         }
     }
     let logs = format!("{store}:\\Palingenesis\\logs");
@@ -3194,5 +3331,60 @@ mod tests {
         .unwrap();
         assert!(skipped.is_empty());
         assert!(!called.get());
+    }
+
+    #[test]
+    fn release_label_maps_known_builds_and_unknown_fallback() {
+        assert_eq!(release_label_for_build(22000), "21H2");
+        assert_eq!(release_label_for_build(22621), "22H2");
+        assert_eq!(release_label_for_build(22631), "23H2");
+        assert_eq!(release_label_for_build(26100), "24H2");
+        assert_eq!(release_label_for_build(26200), "25H2");
+        assert_eq!(release_label_for_build(19044), "22H2");
+        assert_eq!(release_label_for_build(19045), "22H2");
+        assert_eq!(release_label_for_build(0), "");
+        assert_eq!(release_label_for_build(99999), "build 99999");
+    }
+
+    #[test]
+    fn winpe_reboot_prefers_wpeutil_spawn_before_native() {
+        let pe = reboot_steps(true);
+        assert_eq!(pe[0], RebootStep::WpeutilSpawn);
+        assert_eq!(pe[1], RebootStep::ShutdownSpawn);
+        assert_eq!(pe[2], RebootStep::Native);
+        assert_eq!(pe[3], RebootStep::WpeutilWait);
+        assert_eq!(pe[4], RebootStep::ShutdownWait);
+        let desktop = reboot_steps(false);
+        assert_eq!(desktop, &[RebootStep::Native, RebootStep::ShutdownWait]);
+    }
+
+    #[test]
+    fn task_identity_fills_edition_release_disk_and_volume() {
+        let mut g = PeProgress::default();
+        let task = Task {
+            edition: "Windows 11 专业版".into(),
+            target_os_build: 22631,
+            target_disk: 2,
+            target_vol: "D:".into(),
+            ..Default::default()
+        };
+        apply_task_identity(&mut g, &task);
+        assert_eq!(g.edition_name, "Windows 11 专业版");
+        assert_eq!(g.release_label, "23H2");
+        assert_eq!(g.target_disk, 2);
+        assert_eq!(g.target_vol, "D:");
+
+        let fallback = Task {
+            edition: "   ".into(),
+            target_os_build: 0,
+            target_disk: 0,
+            target_vol: "".into(),
+            ..Default::default()
+        };
+        let mut g2 = PeProgress::default();
+        apply_task_identity(&mut g2, &fallback);
+        assert_eq!(g2.edition_name, "Windows");
+        assert_eq!(g2.release_label, "");
+        assert_eq!(g2.target_vol, "C:");
     }
 }

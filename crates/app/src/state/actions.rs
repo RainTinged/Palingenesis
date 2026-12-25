@@ -661,6 +661,10 @@ impl AppState {
                 if self.pe_adv_open {
                     self.scroll = 0;
                     self.pe_log_open = false;
+                    // 高级选项面板复用 log_view 的滚动状态：展开时从顶部开始。
+                    self.log_view.scroll = 0;
+                    self.log_view.max = 0;
+                    self.log_view.active = false;
                 }
             }
             Action::StVerToggle => {
