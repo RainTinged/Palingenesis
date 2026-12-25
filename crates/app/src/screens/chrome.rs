@@ -692,6 +692,104 @@ pub unsafe fn draw_content(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
     h
 }
 
+/// PE 部署页（S5c 续跑屏 / S5b WinPE 全新安装）底栏模型：提示 + 按钮。
+fn pe_deploy_footer(
+    app: &AppState,
+    fresh: bool,
+    modal: bool,
+    buttons: &mut Vec<(String, BtnVariant, bool, Action)>,
+    hint: &mut Option<String>,
+    hint_danger: &mut bool,
+) {
+    // 重启倒计时 / 高级选项最后确认弹窗打开时，底栏不重复放按钮或提示。
+    if modal {
+        return;
+    }
+    let p = app.pe_prog_view();
+    let done = p.as_ref().map(|g| g.done).unwrap_or(false);
+    let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
+    if failed {
+        let phase = p.as_ref().map(|g| g.phase).unwrap_or(0);
+        *hint_danger = true;
+        *hint = Some(match (fresh, phase) {
+            (false, 0) => "未写入映像、未修改引导，可安全重启；排除占用或写保护后重新部署".into(),
+            (false, 1) => "未修改引导，不会进入新系统；请检查镜像后重新部署".into(),
+            (true, 0) => "未写入任何数据，可安全返回重选目标；不会重启进入不完整系统".into(),
+            (true, 1) => "引导未修改，但目标分区可能写了一半，请不要重启；可重试部署".into(),
+            (_, 2) => "尚未重建引导，禁止重启进入新系统；第 3 步高级选项结果已保留记录".into(),
+            _ => "核心引导未就绪，禁止重启进入新系统；第 3 步高级选项结果已保留记录".into(),
+        });
+        buttons.push((
+            "查看日志".to_string(),
+            BtnVariant::Ghost,
+            true,
+            Action::PeLogToggle,
+        ));
+        buttons.push((
+            "重新部署".to_string(),
+            BtnVariant::Primary,
+            true,
+            Action::RetryPeDeploy,
+        ));
+        return;
+    }
+    if done {
+        // 自动倒计时中由弹窗覆盖（modal = true 已在上方返回）；这里只剩取消倒计时后的手动态。
+        let counting = p.as_ref().is_some_and(|g| g.reboot_at.is_some());
+        if counting {
+            return;
+        }
+        *hint_danger = false;
+        *hint = Some(if fresh {
+            "自动重启已取消 · 可随时手动重启进入新系统".into()
+        } else {
+            "自动重启已取消 · 部署已完成，可随时手动重启进入新系统".into()
+        });
+        buttons.push((
+            "关闭".to_string(),
+            BtnVariant::Ghost,
+            true,
+            Action::CloseWindow,
+        ));
+        buttons.push((
+            "立即重启".to_string(),
+            BtnVariant::Primary,
+            true,
+            Action::RestartNow,
+        ));
+        return;
+    }
+    // 运行中 / 待确认：部署开始后窗口锁定，不提供「取消部署」入口。
+    let phase = p.as_ref().map(|g| g.phase).unwrap_or(0);
+    let confirm = p.as_ref().is_some_and(|g| {
+        g.phase == 2 && g.adv_state == palingenesis_core::deploy::AdvFlowState::Confirm
+    });
+    if phase <= 1 {
+        *hint_danger = true;
+        *hint = Some(if fresh {
+            "部署开始后窗口已锁定，不能取消；请勿关闭软件、断电或强制关机".into()
+        } else {
+            "部署已锁定，不能取消部署；请勿关闭软件、断电或强制关机".into()
+        });
+    } else if phase == 2 {
+        *hint_danger = false;
+        *hint = Some(if confirm {
+            "映像已应用，高级选项尚未开始 · 60 秒倒计时结束后自动执行，也可在弹窗中取消高级选项；取消后仍会重建引导".into()
+        } else {
+            "正在执行第 3 张「高级选项进度」，不能取消；PE 内任务终态后继续重建引导，系统端任务不阻塞重启".into()
+        });
+    } else {
+        *hint_danger = false;
+        *hint = Some("正在重建引导，不能取消；请等待部署完成".into());
+    }
+    buttons.push((
+        "完成后重启".to_string(),
+        BtnVariant::Primary,
+        false,
+        Action::RestartNow,
+    ));
+}
+
 /// 底栏：无操作按钮的页面整块不渲染。返回底栏高度。
 pub fn footer_model(app: &AppState) -> FooterModel {
     let mut buttons: Vec<(String, BtnVariant, bool, Action)> = Vec::new();
@@ -700,34 +798,14 @@ pub fn footer_model(app: &AppState) -> FooterModel {
     // 重启弹窗 / 高级选项最后确认弹窗打开时，倒计时/按钮都在弹窗里；底栏不再重复放主按钮。
     let modal = app.restart_prompt().is_some() || app.adv_confirm_prompt().is_some();
     if app.ctx == Ctx::PeTask {
-        let p = app.pe_prog_view();
-        let done = p.as_ref().map(|g| g.done).unwrap_or(false);
-        let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
-        // 日志统一在卡片内「展开日志 / 收起日志」查看，底栏只保留单 primary（三态）。
-        if !modal {
-            // 规则：部署一旦开始窗口即锁定，不提供「取消部署」入口；只有第 2 步后的
-            // 60 秒最后确认可取消高级选项、完成后的重启倒计时可取消自动重启。
-            let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
-            if running {
-                hint = Some(if p.as_ref().is_some_and(|g| g.phase <= 1) {
-                    "部署已锁定，不能取消部署；请勿关闭软件、断电或强制关机".to_string()
-                } else if p.as_ref().is_some_and(|g| g.phase == 2) {
-                    "第 3 步高级选项进度：失败只记录本项，不影响重装结果与重启".to_string()
-                } else {
-                    "正在重建引导，不能取消；请等待部署完成".to_string()
-                });
-                hint_danger = p.as_ref().is_some_and(|g| g.phase <= 1);
-            }
-            // 失败也能重启（回到原系统）；倒计时在弹窗里，这里只放手动兜底。
-            let (label, enabled) = if failed {
-                ("重启（不安装）".to_string(), true)
-            } else if done {
-                ("立即重启".to_string(), true)
-            } else {
-                ("完成后重启".to_string(), false)
-            };
-            buttons.push((label, BtnVariant::Primary, enabled, Action::RestartNow));
-        }
+        pe_deploy_footer(
+            app,
+            false,
+            modal,
+            &mut buttons,
+            &mut hint,
+            &mut hint_danger,
+        );
     } else if app.adv_open && app.page == PAGE_INSTALL {
         let blocked = app.adv_confirmation_blocked();
         if let Some(err) = app.adv_validation_error() {
@@ -827,31 +905,14 @@ pub fn footer_model(app: &AppState) -> FooterModel {
             }
             _ => {
                 if app.ctx == Ctx::PeFresh {
-                    if !modal {
-                        let p = app.pe_prog_view();
-                        let done = p.as_ref().map(|g| g.done).unwrap_or(false);
-                        let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
-                        // 部署开始后窗口锁定，不提供「取消部署」入口。
-                        let running = p.as_ref().is_some_and(|g| !g.done && g.err.is_none());
-                        if running {
-                            hint = Some(if p.as_ref().is_some_and(|g| g.phase <= 1) {
-                                "部署已锁定，不能取消部署；请勿关闭软件、断电或强制关机".into()
-                            } else if p.as_ref().is_some_and(|g| g.phase == 2) {
-                                "第 3 步高级选项进度：失败只记录本项，不影响重装结果与重启".into()
-                            } else {
-                                "正在重建引导，不能取消；请等待部署完成".into()
-                            });
-                            hint_danger = p.as_ref().is_some_and(|g| g.phase <= 1);
-                        }
-                        let (label, enabled) = if failed {
-                            ("重启（不安装）".to_string(), true)
-                        } else if done {
-                            ("立即重启".to_string(), true)
-                        } else {
-                            ("完成后重启".to_string(), false)
-                        };
-                        buttons.push((label, BtnVariant::Primary, enabled, Action::RestartNow));
-                    }
+                    pe_deploy_footer(
+                        app,
+                        true,
+                        modal,
+                        &mut buttons,
+                        &mut hint,
+                        &mut hint_danger,
+                    );
                 } else if app.prepare_mode() {
                     let setup = app
                         .pe_setup
@@ -1057,7 +1118,12 @@ pub(super) fn restart_modal_body(is_pe: bool) -> &'static str {
     }
 }
 
-/// 重启提示弹窗：居中、半透明遮罩；左「取消自动重启」，右「立即重启（NN 秒）」。
+/// 重启弹窗主按钮文案：与预览 `restartModal(60)` 一致，不补零。
+pub(super) fn restart_modal_button_label(secs: u32) -> String {
+    format!("立即重启（{secs} 秒）")
+}
+
+/// 重启提示弹窗：居中、半透明遮罩；左「取消自动重启」，右「立即重启（N 秒）」。
 /// 弹窗打开时底栏不重复放主按钮；取消后弹窗消失，底部恢复手动按钮。
 pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RECT) {
     let Some((secs, is_pe)) = app.restart_prompt() else {
@@ -1074,10 +1140,12 @@ pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RE
         "PE 部署准备完成，需要重启"
     };
     let body = restart_modal_body(is_pe);
-    let title_size = t.font_title * 3 / 4;
+    let title_size = px(18);
     let lh_t = c.measure("汉", title_size, 700).cy;
-    let lines = widgets::wrap_lines(c, body, t.font_body, W_BODY, card_w - pad * 2);
-    let lh_b = c.measure("汉", t.font_body, W_BODY).cy;
+    let body_size = px(14);
+    let body_w = (card_w - pad * 2).max(1);
+    let lines = widgets::wrap_lines(c, body, body_size, W_BODY, body_w);
+    let lh_b = px(23).max(c.measure("汉", body_size, W_BODY).cy);
     let btn_h = t.btn_h;
     let gap_y = px(18);
     let card_h = pad * 2 + lh_t + px(10) + lines.len() as i32 * lh_b + gap_y + btn_h;
@@ -1089,6 +1157,7 @@ pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RE
     // 先铺全屏遮罩（吞点击），再画卡片与按钮；按钮后注册，命中优先级更高。
     app.push(ElemKind::Blank, *area, true, false);
     c.sprite(SpriteId::Bar, &card);
+    c.round_stroke(&card, t.line, px(10), 1);
 
     c.text(
         card.left + pad,
@@ -1100,7 +1169,7 @@ pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RE
     );
     let mut ty = card.top + pad + lh_t + px(10);
     for line in &lines {
-        c.text(card.left + pad, ty, line, t.ink2, t.font_body, W_BODY);
+        c.text(card.left + pad, ty, line, t.ink2, body_size, W_BODY);
         ty += lh_b;
     }
 
@@ -1131,7 +1200,7 @@ pub unsafe fn restart_modal(app: &mut AppState, c: &Canvas, t: &Theme, area: &RE
     app.push(ElemKind::Act(cancel_action), cancel, true, false);
 
     let id2 = app.elems.len();
-    let label = format!("立即重启（{secs:02} 秒）");
+    let label = restart_modal_button_label(secs);
     widgets::button(
         c,
         t,

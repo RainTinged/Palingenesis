@@ -105,6 +105,26 @@ pub(crate) fn window_title_suffix(ctx: Ctx) -> &'static str {
         Ctx::Desktop => "- Windows 系统重装工具 · 桌面环境",
     }
 }
+
+/// 窗口标题后缀：PeTask 随部署状态动态变化（预览：正在部署 / 等待确认 / 部署完成 / 部署失败）。
+pub(crate) fn pe_task_window_suffix(app: &AppState) -> String {
+    if app.ctx != Ctx::PeTask {
+        return window_title_suffix(app.ctx).to_string();
+    }
+    let Some(p) = app.pe_prog_view() else {
+        return window_title_suffix(Ctx::PeTask).to_string();
+    };
+    let text = if p.done {
+        "- 部署完成 · WinPE 环境"
+    } else if p.failed() {
+        "- 部署失败 · WinPE 环境"
+    } else if p.phase == 2 && p.adv_state == palingenesis_core::deploy::AdvFlowState::Confirm {
+        "- 等待确认 · WinPE 环境"
+    } else {
+        "- 正在部署 · WinPE 环境"
+    };
+    text.to_string()
+}
 /// 第 3 步就绪后自动进入确认页的倒计时秒数。
 pub const PEGET_COUNTDOWN_SECS: u32 = 30;
 /// 第 5 步就绪后自动重启的倒计时秒数。
@@ -2392,7 +2412,7 @@ mod tests {
 
 #[cfg(test)]
 mod window_env_title_tests {
-    use super::window_title_suffix;
+    use super::{pe_task_window_suffix, window_title_suffix, AppState};
     use palingenesis_core::mock::Ctx;
 
     #[test]
@@ -2410,6 +2430,29 @@ mod window_env_title_tests {
             window_title_suffix(Ctx::Desktop),
             window_title_suffix(Ctx::PeFresh)
         );
+    }
+
+    #[test]
+    fn pe_task_window_suffix_tracks_deploy_state() {
+        let mut s = AppState::new(Ctx::PeTask);
+        assert_eq!(pe_task_window_suffix(&s), "- 正在部署 · WinPE 环境");
+        let set = |s: &mut AppState, f: &dyn Fn(&mut palingenesis_core::deploy::PeProgress)| {
+            let prog = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+            f(&mut prog.lock().unwrap());
+            s.pe_prog = Some(prog);
+        };
+        set(&mut s, &|g| {
+            g.phase = 2;
+            g.adv_state = palingenesis_core::deploy::AdvFlowState::Confirm;
+        });
+        assert_eq!(pe_task_window_suffix(&s), "- 等待确认 · WinPE 环境");
+        set(&mut s, &|g| g.done = true);
+        assert_eq!(pe_task_window_suffix(&s), "- 部署完成 · WinPE 环境");
+        set(&mut s, &|g| g.err = Some("bcdboot 失败".into()));
+        assert_eq!(pe_task_window_suffix(&s), "- 部署失败 · WinPE 环境");
+
+        let d = AppState::new(Ctx::Desktop);
+        assert_eq!(pe_task_window_suffix(&d), window_title_suffix(Ctx::Desktop));
     }
 }
 

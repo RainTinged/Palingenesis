@@ -104,6 +104,10 @@ pub enum Action {
     OpenPeLog,
     /// PE 部署页：展开 / 收起卡内实时日志（默认收起）
     PeLogToggle,
+    /// 部署完成且取消自动重启后：关闭窗口（平台层 PostMessageW(WM_CLOSE)）
+    CloseWindow,
+    /// PE 部署失败页：重新部署（PeTask 重启部署线程；PeFresh 重新直接部署）
+    RetryPeDeploy,
     /// PE 部署页：展开 / 收起第 3 张卡高级选项进度面板（与日志互斥）
     PeAdvToggle,
     /// 第 3 步：重新检查环境

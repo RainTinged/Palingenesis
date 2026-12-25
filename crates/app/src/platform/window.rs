@@ -2286,11 +2286,11 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     );
     let nw = c.measure(name, t.font_caption, W_STRONG).cx;
     // 标题栏保留原工具名，只在末尾追加运行环境；后缀由当前 ctx 统一给出（启动时实时检测）。
-    let sub = crate::state::window_title_suffix(app.ctx);
+    let sub = crate::state::pe_task_window_suffix(app);
     c.text(
         lx + lg + 9 + nw + 6,
-        (tb_h - c.measure(sub, t.font_caption, W_BODY).cy) / 2,
-        sub,
+        (tb_h - c.measure(&sub, t.font_caption, W_BODY).cy) / 2,
+        &sub,
         t.ink3,
         t.font_caption,
         W_BODY,

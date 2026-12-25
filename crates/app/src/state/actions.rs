@@ -654,6 +654,12 @@ impl AppState {
                     self.scroll = 0;
                     self.log_view.scroll = i32::MAX;
                     self.pe_adv_open = false;
+                    self.sbar_log = None;
+                } else {
+                    // 收起日志：清理滚动激活与滑块，避免隐藏区域继续拦截滚轮/残留滑块。
+                    self.log_view.scroll = 0;
+                    self.log_view.active = false;
+                    self.sbar_log = None;
                 }
             }
             Action::PeAdvToggle => {
@@ -665,6 +671,35 @@ impl AppState {
                     self.log_view.scroll = 0;
                     self.log_view.max = 0;
                     self.log_view.active = false;
+                    self.sbar_log = None;
+                } else {
+                    self.log_view.scroll = 0;
+                    self.log_view.max = 0;
+                    self.log_view.active = false;
+                    self.sbar_log = None;
+                }
+            }
+            Action::CloseWindow => {
+                // 窗口关闭由平台层执行（PostMessageW WM_CLOSE）；状态层不做事。
+            }
+            Action::RetryPeDeploy => {
+                // 只有旧部署 worker 真正退出后才允许重新部署，避免两个 worker 同时写盘。
+                if !self.pe_deploy_running() {
+                    if let Some(h) = self.pe_task_worker.take() {
+                        let _ = h.join();
+                    }
+                    self.pe_reboot_due = false;
+                    self.pe_reboot_attempted = false;
+                    self.pe_log_open = false;
+                    self.pe_adv_open = false;
+                    self.log_view = ScrollArea::default();
+                    self.sbar_log = None;
+                    self.scroll = 0;
+                    if self.ctx == Ctx::PeTask {
+                        self.start_pe_task();
+                    } else if self.ctx == Ctx::PeFresh {
+                        self.start_pe_direct_deploy();
+                    }
                 }
             }
             Action::StVerToggle => {

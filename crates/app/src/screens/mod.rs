@@ -178,7 +178,7 @@ mod pefresh_deploy_lock_tests {
             .buttons
             .iter()
             .any(|(_, _, _, a)| matches!(a, Action::CancelPeTask)));
-        assert!(m2.hint.as_deref().unwrap_or("").contains("失败只记录本项"));
+        assert!(m2.hint.as_deref().unwrap_or("").contains("正在执行第 3 张"));
         set_progress(&mut s, 3, false, None);
         let m3 = footer_model(&s);
         assert!(!m3
@@ -239,13 +239,25 @@ mod pefresh_deploy_lock_tests {
 
             set_progress(&mut s, 1, false, Some("应用映像失败"));
             let m = footer_model(&s);
-            let failed = m
+            let log = m
                 .buttons
                 .iter()
-                .find(|(_, _, _, a)| matches!(a, Action::RestartNow))
-                .unwrap_or_else(|| panic!("{tag} 失败态应有重启（不安装）按钮"));
-            assert_eq!(failed.0, "重启（不安装）");
-            assert!(failed.2, "{tag} 失败态重启必须可点击");
+                .find(|(_, _, _, a)| matches!(a, Action::PeLogToggle))
+                .unwrap_or_else(|| panic!("{tag} 失败态应有查看日志按钮"));
+            assert_eq!(log.0, "查看日志");
+            assert!(log.2);
+            let retry = m
+                .buttons
+                .iter()
+                .find(|(_, _, _, a)| matches!(a, Action::RetryPeDeploy))
+                .unwrap_or_else(|| panic!("{tag} 失败态应有重新部署按钮"));
+            assert_eq!(retry.0, "重新部署");
+            assert!(retry.2, "{tag} 失败态重新部署必须可点击");
+            assert!(m.hint_danger, "{tag} 失败态提示为危险色");
+            assert!(!m
+                .buttons
+                .iter()
+                .any(|(_, _, _, a)| matches!(a, Action::RestartNow)));
 
             set_progress(&mut s, 1, false, None);
             let m = footer_model(&s);
@@ -344,6 +356,160 @@ mod pefresh_deploy_lock_tests {
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         s.pe_task_worker.take().unwrap().join().unwrap();
         assert!(!s.pe_deploy_running());
+    }
+}
+
+#[cfg(test)]
+mod pe_deploy_footer_states_tests {
+    use super::*;
+    use palingenesis_core::deploy::{AdvFlowState, PeProgress};
+    use std::sync::{Arc, Mutex};
+
+    fn app(ctx: Ctx) -> AppState {
+        let mut s = AppState::new(ctx);
+        if ctx == Ctx::PeFresh {
+            s.page = PAGE_INSTALL;
+            s.step = STEP_DEPLOY;
+        }
+        s
+    }
+
+    fn set(s: &mut AppState, phase: u8, done: bool, err: Option<&str>, adv: AdvFlowState) {
+        s.pe_prog = Some(Arc::new(Mutex::new(PeProgress {
+            phase,
+            pct: 40.0,
+            msg: "测试部署".into(),
+            done,
+            err: err.map(str::to_string),
+            adv_state: adv,
+            ..Default::default()
+        })));
+    }
+
+    fn set_reboot(s: &mut AppState, secs: Option<u64>) {
+        if let Some(p) = &s.pe_prog {
+            if let Ok(mut g) = p.lock() {
+                g.reboot_at = secs.map(|n| std::time::Instant::now() + std::time::Duration::from_secs(n));
+            }
+        }
+    }
+
+    #[test]
+    fn footer_running_and_confirm_hints_and_disabled_button() {
+        for (ctx, fresh) in [(Ctx::PeTask, false), (Ctx::PeFresh, true)] {
+            let mut s = app(ctx);
+            set(&mut s, 0, false, None, AdvFlowState::None);
+            let m = footer_model(&s);
+            assert!(m.hint_danger);
+            assert!(m.hint.as_deref().unwrap().contains("锁定"));
+            if fresh {
+                assert!(m.hint.as_deref().unwrap().contains("部署开始后窗口已锁定"));
+            } else {
+                assert!(m.hint.as_deref().unwrap().contains("部署已锁定，不能取消部署"));
+            }
+            assert_eq!(m.buttons.len(), 1);
+            assert_eq!(m.buttons[0].0, "完成后重启");
+            assert!(!m.buttons[0].2);
+
+            set(&mut s, 2, false, None, AdvFlowState::Running);
+            let m = footer_model(&s);
+            assert!(!m.hint_danger);
+            assert!(m.hint.as_deref().unwrap().contains("正在执行第 3 张"));
+            assert_eq!(m.buttons[0].0, "完成后重启");
+            assert!(!m.buttons[0].2);
+
+            // confirm 但尚未拿到倒计时时刻（例如锁竞争瞬时）：仍给出非危险提示。
+            set(&mut s, 2, false, None, AdvFlowState::Confirm);
+            let m = footer_model(&s);
+            assert!(!m.hint_danger);
+            assert!(m.hint.as_deref().unwrap().contains("60 秒倒计时结束后自动执行"));
+            assert_eq!(m.buttons[0].0, "完成后重启");
+            assert!(!m.buttons[0].2);
+
+            set(&mut s, 3, false, None, AdvFlowState::Running);
+            let m = footer_model(&s);
+            assert!(!m.hint_danger);
+            assert!(m.hint.as_deref().unwrap().contains("正在重建引导"));
+            assert_eq!(m.buttons[0].0, "完成后重启");
+            assert!(!m.buttons[0].2);
+        }
+    }
+
+    #[test]
+    fn footer_failed_has_log_and_retry_with_phase_specific_hint() {
+        for (ctx, fresh) in [(Ctx::PeTask, false), (Ctx::PeFresh, true)] {
+            let mut s = app(ctx);
+            set(&mut s, 0, false, Some("格式化失败"), AdvFlowState::None);
+            let m = footer_model(&s);
+            assert!(m.hint_danger);
+            assert!(m.hint.as_deref().unwrap().contains("安全"));
+            let acts: Vec<Action> = m.buttons.iter().map(|b| b.3).collect();
+            assert!(matches!(
+                acts.as_slice(),
+                [Action::PeLogToggle, Action::RetryPeDeploy]
+            ));
+            assert!(matches!(m.buttons[0].1, BtnVariant::Ghost));
+            assert!(matches!(m.buttons[1].1, BtnVariant::Primary));
+            assert_eq!(m.buttons[0].0, "查看日志");
+            assert_eq!(m.buttons[1].0, "重新部署");
+
+            set(&mut s, 1, false, Some("应用映像失败"), AdvFlowState::None);
+            let m = footer_model(&s);
+            assert!(m.hint_danger);
+            if fresh {
+                assert!(m.hint.as_deref().unwrap().contains("目标分区可能写了一半"));
+            } else {
+                assert!(m.hint.as_deref().unwrap().contains("未修改引导"));
+            }
+
+            set(&mut s, 3, false, Some("bcdboot 失败"), AdvFlowState::Done);
+            let m = footer_model(&s);
+            assert!(m.hint_danger);
+            assert!(m
+                .hint
+                .as_deref()
+                .unwrap()
+                .contains("核心引导未就绪，禁止重启进入新系统"));
+            assert!(m
+                .buttons
+                .iter()
+                .any(|b| matches!(b.3, Action::RetryPeDeploy)));
+        }
+    }
+
+    #[test]
+    fn footer_done_canceled_shows_close_and_restart_and_countdown_is_empty() {
+        for (ctx, fresh) in [(Ctx::PeTask, false), (Ctx::PeFresh, true)] {
+            let mut s = app(ctx);
+            set(&mut s, 3, true, None, AdvFlowState::Done);
+            set_reboot(&mut s, None);
+            let m = footer_model(&s);
+            assert!(!m.hint_danger);
+            assert!(m.hint.as_deref().unwrap().contains("自动重启已取消"));
+            let acts: Vec<Action> = m.buttons.iter().map(|b| b.3).collect();
+            assert!(matches!(
+                acts.as_slice(),
+                [Action::CloseWindow, Action::RestartNow]
+            ));
+            assert_eq!(m.buttons[0].0, "关闭");
+            assert!(matches!(m.buttons[0].1, BtnVariant::Ghost));
+            assert_eq!(m.buttons[1].0, "立即重启");
+            assert!(matches!(m.buttons[1].1, BtnVariant::Primary));
+            let _ = fresh;
+
+            // 自动倒计时中：弹窗覆盖，底栏按钮与提示为空。
+            set_reboot(&mut s, Some(60));
+            assert!(s.restart_prompt().is_some());
+            let m = footer_model(&s);
+            assert!(m.buttons.is_empty());
+            assert!(m.hint.is_none());
+        }
+    }
+
+    #[test]
+    fn restart_modal_button_label_has_no_zero_padding() {
+        assert_eq!(chrome::restart_modal_button_label(60), "立即重启（60 秒）");
+        assert_eq!(chrome::restart_modal_button_label(5), "立即重启（5 秒）");
     }
 }
 

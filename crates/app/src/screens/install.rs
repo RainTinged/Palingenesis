@@ -10,7 +10,7 @@ pub(crate) unsafe fn install(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) 
     // 环境名（桌面环境 / WinPE）已经移到窗口标题栏末尾；横幅只描述接下来的动作，不再重复环境名。
     if app.ctx == Ctx::PeFresh {
         let r = rc(0, y, w, 0);
-        y += widgets::envbanner(c, t, &r, "选镜像后直接部署，完成后重启进入新系统") + t.sp3;
+        y += super::peflow::info_banner(c, t, &r, "选镜像后直接部署，完成后重启进入新系统") + t.sp3;
     } else if app.ctx == Ctx::Desktop {
         let r = rc(0, y, w, 0);
         y += widgets::envbanner(c, t, &r, "装当前系统盘会重启进独立 PE，自动完成部署") + t.sp3;
@@ -41,7 +41,7 @@ pub(crate) unsafe fn install(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) 
         4 => format!("第 {step_no} 步 · 最后确认，以下操作不可逆"),
         _ => {
             if app.ctx == Ctx::PeFresh {
-                format!("第 {step_no} 步 · 正在安装系统，完成后重启进入新系统。")
+                format!("第 {step_no} 步 · 正在安装系统，完成后重启进入新系统")
             } else if app.prepare_mode() {
                 format!("第 {step_no} 步 · 写入负载并注册一次性引导，重启后自动完成部署。")
             } else {

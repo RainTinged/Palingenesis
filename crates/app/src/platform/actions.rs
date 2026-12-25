@@ -180,6 +180,10 @@ pub(crate) unsafe fn platform_action(hwnd: HWND, app: &mut AppState, a: Action) 
             }
             palingenesis_core::log::info("reboot", "已取消 PE 完成页自动重启倒计时");
         }
+        Action::CloseWindow => {
+            // 部署完成且取消自动重启后的「关闭」：走标准 WM_CLOSE，安全收尾由窗口过程负责。
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
         Action::RestartNow => {
             // QA 视觉模拟只显示状态，绝不调用真实重启 API。
             if app.qa_sim {
