@@ -522,20 +522,23 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
         t.accent
     };
     let back_icon = t.px(14);
+    // 图标在 24 网格内自带约 8/24 的左边距；向左补偿，让箭头视觉左缘与标题左缘对齐。
+    let back_icon_x = -t.px(4);
     bl_icon(
         c,
         IC_BACK,
-        0,
+        back_icon_x,
         y + (t.px(20) - back_icon) / 2,
         back_icon,
         back_color,
     );
     let back_tw = c.measure(back_label, back_size, W_STRONG).cx;
     let back_ty = c.vcenter_y(y, t.px(20), back_size, W_STRONG, false);
-    c.text(t.px(19), back_ty, back_label, back_color, back_size, W_STRONG);
+    let back_text_x = t.px(10);
+    c.text(back_text_x, back_ty, back_label, back_color, back_size, W_STRONG);
     app.push(
         ElemKind::Act(Action::BlBack),
-        rc(0, y, t.px(19) + back_tw + t.px(6), t.px(20)),
+        rc(0, y, back_text_x + back_tw + t.px(6), t.px(20)),
         !busy,
         true,
     );
@@ -631,6 +634,8 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
         let fit_w = (w - gap * (n - 1).max(0)) / n.max(1);
         let tab_w = fit_w.max(min_w);
         let total_w = tab_w * n + gap * (n - 1).max(0);
+        // 等分后的 1~2px 余数补到末张卡，保证行末与下方卡片右缘严格对齐。
+        let last_extra = if total_w <= w { w - total_w } else { 0 };
         let max_scroll = (total_w - w).max(0);
         app.bl.tabs_max = max_scroll;
         app.bl.tab_scroll = app.bl.tab_scroll.clamp(0, max_scroll);
@@ -641,12 +646,17 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
         let clip = c.clip(&tabs_rc);
         for (i, d) in disks.iter().enumerate() {
             let tx = i as i32 * (tab_w + gap) - scroll;
-            if tx + tab_w <= 0 || tx >= w {
+            let card_w = if i as i32 + 1 == n {
+                tab_w + last_extra
+            } else {
+                tab_w
+            };
+            if tx + card_w <= 0 || tx >= w {
                 continue;
             }
             let selected = app.bl.selected == Some(d.index);
             let ui = disk_ui_state(d, unlocked_disks.contains(&d.index));
-            let r = rc(tx, y, tab_w, tab_h);
+            let r = rc(tx, y, card_w, tab_h);
             let id = app.elems.len();
             let hover = app.hover == Some(id);
             let bg = if selected { t.accent_soft } else { t.card };
@@ -672,7 +682,7 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
             let _ = bl_tag(
                 c,
                 t,
-                tx + tab_w - pad - tw,
+                tx + card_w - pad - tw,
                 y + t.px(6),
                 tag,
                 ui.kind(),
@@ -697,7 +707,7 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
                 &rc(
                     tx + pad,
                     y + t.px(27),
-                    (tab_w - pad * 2).max(1),
+                    (card_w - pad * 2).max(1),
                     t.px(16),
                 ),
                 &meta,
@@ -707,12 +717,12 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
                 false,
             );
             // 容量条：按分区大小比例着色
-            let bar = rc(tx + pad, y + tab_h - t.px(12), (tab_w - pad * 2).max(1), t.px(4));
+            let bar = rc(tx + pad, y + tab_h - t.px(12), (card_w - pad * 2).max(1), t.px(4));
             c.round_rect(&bar, t.line, t.line, t.px(2));
             bl_cap_strip(c, t, &bar, d, ui, env, &unlocked_vols);
             // 命中区（只登记可视部分）
             let vis_l = tx.max(0);
-            let vis_r = (tx + tab_w).min(w);
+            let vis_r = (tx + card_w).min(w);
             if vis_r > vis_l {
                 app.push(
                     ElemKind::Act(Action::BlSelectDisk(d.index)),
@@ -916,6 +926,14 @@ unsafe fn bl_note_box(
     h
 }
 
+/// 信息栏单列宽度：1px 分隔线之外把余数分给左侧列，保证最右列贴齐外框。
+fn bl_info_col_w(inner_w: i32, cols: i32, ci: i32) -> i32 {
+    let usable = (inner_w - (cols - 1)).max(cols);
+    let base = usable / cols;
+    let rem = usable - base * cols;
+    base + if ci < rem { 1 } else { 0 }
+}
+
 unsafe fn bl_info_grid_measure(
     c: &Canvas,
     t: &Theme,
@@ -926,7 +944,6 @@ unsafe fn bl_info_grid_measure(
         return (1, Vec::new(), 0);
     }
     let cols = rows.len().min(3) as i32;
-    let cell_w = ((inner_w - (cols - 1)) / cols).max(1);
     let pad_x = t.px(10);
     let pad_y = t.px(7);
     let vs = t.px(11);
@@ -934,7 +951,8 @@ unsafe fn bl_info_grid_measure(
     let mut total = 0;
     for chunk in rows.chunks(cols as usize) {
         let mut max_lines = 1;
-        for (_, v) in chunk {
+        for (ci, (_, v)) in chunk.iter().enumerate() {
+            let cell_w = bl_info_col_w(inner_w, cols, ci as i32);
             let lines = bl_wrap(c, v, vs, W_STRONG, (cell_w - pad_x * 2).max(1)).len() as i32;
             max_lines = max_lines.max(lines);
         }
@@ -957,7 +975,6 @@ unsafe fn bl_info_grid(
         return 0;
     }
     let (cols, heights, total) = bl_info_grid_measure(c, t, inner_w, rows);
-    let cell_w = ((inner_w - (cols - 1)) / cols).max(1);
     let pad_x = t.px(10);
     let pad_y = t.px(7);
     let vs = t.px(11);
@@ -970,8 +987,9 @@ unsafe fn bl_info_grid(
     let mut cy = y;
     for (ri, chunk) in rows.chunks(cols as usize).enumerate() {
         let rh = heights[ri];
+        let mut cx = x;
         for (ci, (k, v)) in chunk.iter().enumerate() {
-            let cx = x + ci as i32 * (cell_w + 1);
+            let cell_w = bl_info_col_w(inner_w, cols, ci as i32);
             if ci > 0 {
                 c.fill(&rc(cx - 1, cy, 1, rh), t.line);
             }
@@ -981,6 +999,7 @@ unsafe fn bl_info_grid(
                 c.text(cx + pad_x, ty, &line, t.ink, vs, W_STRONG);
                 ty += t.px(16);
             }
+            cx += cell_w + 1;
         }
         if ri + 1 < heights.len() {
             c.fill(&rc(x, cy + rh - 1, inner_w, 1), t.line);
@@ -1176,7 +1195,9 @@ unsafe fn bl_detail_card(
     } else {
         max_cols.min(part_count.max(1))
     };
-    let part_cell_w = ((inner_w - parts_gap * (part_cols - 1)) / part_cols).max(1);
+    let parts_total_gap = parts_gap * (part_cols - 1).max(0);
+    let part_cell_w = ((inner_w - parts_total_gap) / part_cols).max(1);
+    let part_last_extra = (inner_w - parts_total_gap - part_cell_w * part_cols).max(0);
     let part_cell_h = t.px(48);
     let part_rows = if disk.parts.is_empty() {
         1
@@ -1229,7 +1250,12 @@ unsafe fn bl_detail_card(
             (IC_UNLOCK, t.accent, t.accent_soft, t.accent_line)
         }
     };
-    let ico_rc = rc(x + pad_x, cy, ico_box, ico_box);
+    let ico_rc = rc(
+        x + pad_x,
+        cy + (header_h - ico_box) / 2,
+        ico_box,
+        ico_box,
+    );
     c.round_rect(&ico_rc, ico_bg, ico_bd, t.px(8));
     bl_icon(
         c,
@@ -1343,7 +1369,13 @@ unsafe fn bl_detail_card(
             let col = i as i32 % part_cols;
             let px = x + pad_x + col * (part_cell_w + parts_gap);
             let py = cy + row * (part_cell_h + parts_gap);
-            let r = rc(px, py, part_cell_w, part_cell_h);
+            let cell_w = part_cell_w
+                + if col + 1 == part_cols {
+                    part_last_extra
+                } else {
+                    0
+                };
+            let r = rc(px, py, cell_w, part_cell_h);
             c.round_rect(&r, t.surface, t.line, t.px(6));
             let cell_pad = t.px(10);
             let letter = p
@@ -1371,7 +1403,7 @@ unsafe fn bl_detail_card(
             let name_x = tile.right + t.px(8);
             let tag = pst.tag();
             let tw = bl_mini_tag_w(c, t, tag);
-            let name_w = (px + part_cell_w - cell_pad - tw - t.px(8) - name_x).max(1);
+            let name_w = (px + cell_w - cell_pad - tw - t.px(8) - name_x).max(1);
             let name_size = t.px(13);
             let sub_size = t.px(10);
             let name_lh = bl_line_h(c, name_size, W_STRONG);
@@ -1412,7 +1444,7 @@ unsafe fn bl_detail_card(
             let _ = bl_mini_tag(
                 c,
                 t,
-                px + part_cell_w - cell_pad - tw,
+                px + cell_w - cell_pad - tw,
                 py + (part_cell_h - tag_h) / 2,
                 tag,
                 pst.kind(),
