@@ -6,6 +6,10 @@
 use crate::hw::{PartInfo, PartKind, PartStyle, Snapshot};
 use crate::mock::{Check, Ctx, OsVer};
 
+/// `PartInfo::bitlocker == None`（状态读取失败 / 组件不可用）时的状态标记。
+/// 不新增结构字段，避免破坏既有 `Part` 构造点；只用于区分「未知」与「已加密」文案。
+const BITLOCKER_UNKNOWN_STATUS: &str = "BitLocker 状态未知";
+
 #[derive(Debug, Clone)]
 pub struct Part {
     /// `C:` 或 `未分配盘符`
@@ -40,6 +44,14 @@ pub struct Part {
     pub removable: bool,
 }
 
+impl Part {
+    /// BitLocker 状态是否为未知（hw 探测返回 `None`）。
+    /// 安全规则：未知必须按未确认未加密处理，禁止当作可安装。
+    pub fn bitlocker_unknown(&self) -> bool {
+        self.encrypted && self.status == BITLOCKER_UNKNOWN_STATUS
+    }
+}
+
 /// 从硬件快照派生目标分区（按磁盘号 → 偏移排序）。
 /// PE 环境下额外探测「原 Windows」：分区根下有 `\Windows\System32\config\SYSTEM` 即认为装有旧系统。
 pub fn from_snapshot(s: &Snapshot, ctx: Ctx) -> Vec<Part> {
@@ -58,7 +70,10 @@ pub fn from_snapshot(s: &Snapshot, ctx: Ctx) -> Vec<Part> {
             let mut part = make(d.index, PartStyle::Gpt == d.style, has_esp, d.dynamic, p);
             if probe_old && !part.current && has_windows(part.letter) {
                 part.old_system = true;
-                part.status = "原系统".to_string();
+                // 保留「BitLocker 状态未知」标记，不能被「原系统」覆盖成可安装。
+                if !part.bitlocker_unknown() {
+                    part.status = "原系统".to_string();
+                }
             }
             out.push(part);
         }
@@ -87,6 +102,10 @@ fn make(disk_index: u32, gpt: bool, has_esp: bool, dynamic: bool, p: &PartInfo) 
         .free
         .map(|b| b.div_ceil(1u64 << 30).min(u32::MAX as u64) as u32)
         .unwrap_or(0);
+    // fail-closed：只有明确探测到「未加密 / 已完整解密」（Some(false) 且未锁定）
+    // 才算未加密；Some(true) 与 None（状态未知 / 读取失败 / 组件不可用）一律按已加密阻止。
+    let bl_unknown = p.bitlocker.is_none() && !p.locked;
+    let encrypted = p.bitlocker != Some(false) || p.locked;
     Part {
         vol: p
             .letter
@@ -109,9 +128,11 @@ fn make(disk_index: u32, gpt: bool, has_esp: bool, dynamic: bool, p: &PartInfo) 
         fs: p.fs.clone(),
         gpt,
         disk_has_esp: has_esp,
-        encrypted: p.bitlocker == Some(true),
+        encrypted,
         locked: p.locked,
-        status: if p.current {
+        status: if bl_unknown {
+            BITLOCKER_UNKNOWN_STATUS.to_string()
+        } else if p.current {
             "当前系统".to_string()
         } else if p.locked {
             "已锁定".to_string()
@@ -145,7 +166,13 @@ pub fn row_lock(
     firm: Option<crate::hw::FirmKind>,
 ) -> Option<&'static str> {
     if p.encrypted {
-        return Some("BitLocker 加密 · 需先解锁");
+        if p.bitlocker_unknown() {
+            return Some("BitLocker 状态未知 · 无法确认未加密/已解密，已阻止");
+        }
+        return Some("BitLocker 加密 · 需先解锁并完整解密");
+    }
+    if p.locked {
+        return Some("BitLocker 已锁定 · 需先解锁并完整解密");
     }
     if p.dynamic {
         return Some("动态磁盘 / 存储池不支持安装");
@@ -234,6 +261,8 @@ pub fn move_candidates(parts: &[Part], target: usize) -> Vec<(usize, String)> {
             *i != target
                 && p.letter.is_some()
                 && p.disk_index != t.disk_index
+                && !p.encrypted
+                && !p.locked
                 && p.free_bytes.unwrap_or((p.free_gb as u64) << 30) >= 20u64 << 30
         })
         .take(3)
@@ -368,7 +397,89 @@ mod tests {
     #[test]
     fn bitlocker_always_blocks() {
         let enc = p(true, true, true, true);
-        assert!(row_lock(&enc, OsVer::Win11, Ctx::PeFresh, Some(FirmKind::Uefi)).is_some());
+        let r = row_lock(&enc, OsVer::Win11, Ctx::PeFresh, Some(FirmKind::Uefi)).unwrap();
+        assert!(r.contains("BitLocker") && r.contains("完整解密"), "{r}");
+    }
+
+    #[test]
+    fn bitlocker_unknown_blocks_fail_closed() {
+        let mut u = p(true, true, true, true);
+        u.status = "BitLocker 状态未知".into();
+        assert!(u.bitlocker_unknown());
+        let r = row_lock(&u, OsVer::Win11, Ctx::PeFresh, Some(FirmKind::Uefi)).unwrap();
+        assert!(r.contains("状态未知") && r.contains("无法确认"), "{r}");
+        assert_eq!(
+            first_unlocked(&[u], OsVer::Win11, Ctx::PeFresh, Some(FirmKind::Uefi)),
+            None
+        );
+    }
+
+    fn snapshot_with_bitlocker(bl: Option<bool>, locked: bool) -> Snapshot {
+        use crate::hw::{DiskInfo, PartInfo, PartKind, PartStyle};
+        let target = PartInfo {
+            offset: 1024,
+            size: 100 << 30,
+            kind: PartKind::System,
+            number: 2,
+            primary: true,
+            active: false,
+            letter: Some('C'),
+            label: Some("系统".into()),
+            fs: Some("NTFS".into()),
+            free: Some(50 << 30),
+            total: Some(100 << 30),
+            bitlocker: bl,
+            locked,
+            current: true,
+        };
+        let esp = PartInfo {
+            offset: 0,
+            size: 100 << 20,
+            kind: PartKind::Esp,
+            number: 1,
+            primary: true,
+            letter: None,
+            fs: Some("FAT32".into()),
+            bitlocker: Some(false),
+            ..Default::default()
+        };
+        Snapshot {
+            disks: vec![DiskInfo {
+                index: 0,
+                style: PartStyle::Gpt,
+                parts: vec![esp, target],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn from_snapshot_treats_none_and_true_as_blocked_and_only_false_as_installable() {
+        let unknown = from_snapshot(&snapshot_with_bitlocker(None, false), Ctx::Desktop);
+        assert_eq!(unknown.len(), 1);
+        assert!(unknown[0].encrypted);
+        assert!(unknown[0].bitlocker_unknown());
+        let r = row_lock(&unknown[0], OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)).unwrap();
+        assert!(r.contains("状态未知"), "{r}");
+
+        let enc = from_snapshot(&snapshot_with_bitlocker(Some(true), false), Ctx::Desktop);
+        assert!(enc[0].encrypted);
+        assert!(!enc[0].bitlocker_unknown(), "可访问但仍加密不能当成未知或未加密");
+        let r = row_lock(&enc[0], OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)).unwrap();
+        assert!(r.contains("完整解密"), "{r}");
+
+        let locked = from_snapshot(&snapshot_with_bitlocker(Some(true), true), Ctx::Desktop);
+        assert!(locked[0].encrypted && locked[0].locked);
+        assert!(row_lock(&locked[0], OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)).is_some());
+
+        let clear = from_snapshot(&snapshot_with_bitlocker(Some(false), false), Ctx::Desktop);
+        assert!(!clear[0].encrypted);
+        assert!(!clear[0].bitlocker_unknown());
+        assert_eq!(
+            row_lock(&clear[0], OsVer::Win11, Ctx::Desktop, Some(FirmKind::Uefi)),
+            None
+        );
     }
 
     #[test]

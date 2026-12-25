@@ -880,7 +880,9 @@ pub(crate) unsafe fn edition_list(
 
 /// 行内锁定标签：把完整原因压成 2–6 个字（详情卡里仍显示完整原因）。
 pub(crate) fn lock_short(reason: &str) -> &'static str {
-    if reason.contains("BitLocker") {
+    if reason.contains("状态未知") {
+        "状态未知"
+    } else if reason.contains("BitLocker") {
         "已加密"
     } else if reason.contains("动态磁盘") {
         "动态磁盘"
@@ -1074,8 +1076,10 @@ pub(crate) unsafe fn step2(app: &mut AppState, c: &Canvas, t: &Theme, w: i32, mu
             p.label,
             fs,
             if p.gpt { "GPT" } else { "MBR" },
-            if p.encrypted {
-                "BitLocker 已加密"
+            if p.bitlocker_unknown() {
+                "BitLocker 状态未知"
+            } else if p.encrypted {
+                "BitLocker 已加密（需完整解密）"
             } else {
                 "未加密"
             }

@@ -45,8 +45,10 @@ pub(crate) fn stage_cells(p: &PeProgView) -> [StageCell; 5] {
     for i in 0..5 {
         let state;
         let right;
-        // 第 3 张卡的特殊状态（无需执行 / 已取消）优先于普通完成/等待。
-        if i == 2 {
+        // 第 3 张卡的特殊状态（无需执行 / 已取消）在完成态仍要保留；
+        // 但检查/应用阶段失败（cur < 2）时第 3/4/5 张必须保持「等待」，
+        // 不能被残留的旧高级选项状态覆盖。
+        if i == 2 && !(failed && cur < 2) {
             match p.adv_state {
                 AdvFlowState::NoOptions => {
                     state = "skipped";
@@ -336,13 +338,25 @@ pub(crate) fn deploy_banner(p: &PeProgView, fresh: bool) -> (BannerKind, String)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "未知错误".into());
     if p.failed() {
+        if p.phase == 0 {
+            let vol = {
+                let v = p.target_vol.trim();
+                if v.is_empty() {
+                    "C:".to_string()
+                } else if v.ends_with(':') {
+                    v.to_ascii_uppercase()
+                } else {
+                    format!("{}:", v.to_ascii_uppercase())
+                }
+            };
+            return (
+                BannerKind::Danger,
+                format!(
+                    "部署失败：{err} · 未格式化 {vol}、未写入映像、未修改引导，可安全重启回到原系统"
+                ),
+            );
+        }
         if fresh {
-            if p.phase == 0 {
-                return (
-                    BannerKind::Danger,
-                    format!("部署失败：{err} · 未写入系统数据、未修改引导，可安全重启"),
-                );
-            }
             return (
                 BannerKind::Danger,
                 format!("部署失败：{err} · 目标分区可能只写了一半，请不要重启"),
@@ -1077,10 +1091,15 @@ fn task_msg(p: &PeProgView) -> String {
         return done_summary(p);
     }
     if p.failed() {
+        // 失败卡片优先显示真实失败原因（如 BitLocker 检查未通过 / 状态未知），
+        // 不能被失败前的阶段提示（“核对目标磁盘与分区身份…”）盖住。
+        if let Some(e) = p.err.as_deref().filter(|s| !s.trim().is_empty()) {
+            return e.to_string();
+        }
         if !p.msg.trim().is_empty() {
             return p.msg.clone();
         }
-        return p.err.clone().unwrap_or_default();
+        return "部署失败".into();
     }
     if is_confirm(p) {
         return CONFIRM_MSG.into();
@@ -3185,6 +3204,43 @@ mod tests {
         f.phase = 0;
         let (_, txt) = deploy_banner(&f, true);
         assert!(txt.contains("可安全重启"));
+    }
+
+    #[test]
+    fn failed_check_stage_shows_bitlocker_reason_and_keeps_later_stages_waiting() {
+        let mut p = full_view();
+        p.phase = 0;
+        p.msg = "核对目标磁盘与分区身份…".into();
+        p.err = Some(
+            "先检查后格式化：BitLocker 检查未通过（C: 仍处于加密状态），已立即停止，未格式化 C:、未写入映像、未修改引导，可安全重启回到原系统"
+                .into(),
+        );
+        // 即使残留旧高级选项状态，检查阶段失败时第 3/4/5 张也必须等待。
+        p.adv_state = AdvFlowState::NoOptions;
+        let cells = stage_cells(&p);
+        assert_eq!(cells[0].state, "failed");
+        assert_eq!(cells[0].right, "失败");
+        assert!(cells[1..].iter().all(|c| c.state == "waiting"), "{cells:?}");
+        let msg = task_msg(&p);
+        assert!(msg.contains("BitLocker 检查未通过"), "{msg}");
+        assert!(!msg.contains("核对目标磁盘"), "失败卡片不能被旧阶段提示盖住：{msg}");
+        assert!(fresh_msg(&p).contains("BitLocker 检查未通过"));
+        let (k, txt) = deploy_banner(&p, false);
+        assert_eq!(k, BannerKind::Danger);
+        assert!(txt.contains("未格式化 C:"), "{txt}");
+        assert!(txt.contains("未写入映像"), "{txt}");
+        assert!(txt.contains("未修改引导"), "{txt}");
+        assert!(txt.contains("可安全重启回到原系统"), "{txt}");
+        let (_, fresh_txt) = deploy_banner(&p, true);
+        assert!(fresh_txt.contains("未写入映像") && fresh_txt.contains("可安全重启"), "{fresh_txt}");
+
+        // 完成态的「无需执行」仍要保留，不能被上面的失败保护误伤。
+        let mut done = full_view();
+        done.done = true;
+        done.phase = 3;
+        done.adv_state = AdvFlowState::NoOptions;
+        let cells = stage_cells(&done);
+        assert_eq!(cells[2].state, "skipped");
     }
 
     #[test]

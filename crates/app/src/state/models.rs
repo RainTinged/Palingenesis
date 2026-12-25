@@ -106,7 +106,8 @@ pub enum Action {
     PeLogToggle,
     /// 部署完成且取消自动重启后：关闭窗口（平台层 PostMessageW(WM_CLOSE)）
     CloseWindow,
-    /// PE 部署失败页：重新部署（PeTask 重启部署线程；PeFresh 重新直接部署）
+    /// PE 部署失败页：重新部署（保留动作兼容；失败页当前只提供查看日志与直接重启系统）
+    #[allow(dead_code)]
     RetryPeDeploy,
     /// PE 部署页：展开 / 收起第 3 张卡高级选项进度面板（与日志互斥）
     PeAdvToggle,
