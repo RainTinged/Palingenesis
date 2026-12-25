@@ -1280,11 +1280,14 @@ fn build_unattend_winntsetup(target_arch: &str, opt: &InstallOptions) -> Option<
     oobe.push_str(&first_logon_commands(&cmds));
     let arch = arch_name(target_arch);
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n");
+    xml.push_str("  <settings pass=\"specialize\">\n");
     if !specialize.is_empty() {
         xml.push_str(&format!(
-            "  <settings pass=\"specialize\">\n    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"{arch}\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n{specialize}    </component>\n  </settings>\n"
+            "    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"{arch}\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n{specialize}    </component>\n"
         ));
     }
+    xml.push_str(&postboot_bootstrap_component(arch));
+    xml.push_str("  </settings>\n");
     xml.push_str(&format!(
         "  <settings pass=\"oobeSystem\">\n    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"{arch}\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n{oobe}    </component>\n  </settings>\n"
     ));
@@ -1298,6 +1301,189 @@ fn arch_name(target_arch: &str) -> &'static str {
         "arm" => "arm",
         "arm64" => "arm64",
         _ => "amd64",
+    }
+}
+
+/// 标记：unattend.xml 里已经写入过 Palingenesis SYSTEM 收尾引导入口。
+pub const POSTBOOT_UNATTEND_MARKER: &str = "PALINGENESIS-POSTBOOT-BOOTSTRAP";
+
+/// specialize 阶段以 SYSTEM 身份运行的引导命令：调用 bootstrap.cmd 注册并触发收尾任务。
+fn postboot_run_synchronous_command(order: u32) -> String {
+    format!(
+        "            <RunSynchronousCommand wcm:action=\"add\">\n              <Order>{order}</Order>\n              <Path>cmd.exe /c if exist \"{bootstrap}\" call \"{bootstrap}\"</Path>\n              <Description>Palingenesis postboot SYSTEM worker bootstrap</Description>\n            </RunSynchronousCommand>\n",
+        bootstrap = crate::postboot::BOOTSTRAP_CMD,
+    )
+}
+
+/// Microsoft-Windows-Deployment 的 specialize/RunSynchronous 组件；
+/// 不依赖 SetupComplete.cmd（OEM key 会被 Windows 跳过），也不改变 OOBE/账户行为。
+pub fn postboot_bootstrap_component(arch: &str) -> String {
+    format!(
+        "    <!-- {marker} -->\n    <component name=\"Microsoft-Windows-Deployment\" processorArchitecture=\"{arch}\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n      <RunSynchronous>\n{cmd}      </RunSynchronous>\n    </component>\n",
+        marker = POSTBOOT_UNATTEND_MARKER,
+        arch = arch,
+        cmd = postboot_run_synchronous_command(1),
+    )
+}
+
+fn find_specialize_settings_range(xml: &str) -> Option<(usize, usize, usize)> {
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find("<settings") {
+        let start = pos + rel;
+        let gt = start + xml[start..].find('>')?;
+        let tag = &xml[start..=gt];
+        if tag.contains("pass=\"specialize\"") || tag.contains("pass='specialize'") {
+            let close = gt + xml[gt..].find("</settings>")?;
+            return Some((start, gt, close));
+        }
+        pos = gt + 1;
+    }
+    None
+}
+
+fn max_orders_in(xml: &str) -> u32 {
+    let mut max = 0u32;
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find("<Order>") {
+        let start = pos + rel + "<Order>".len();
+        let Some(end_rel) = xml[start..].find("</Order>") else {
+            break;
+        };
+        if let Ok(n) = xml[start..start + end_rel].trim().parse::<u32>() {
+            max = max.max(n);
+        }
+        pos = start + end_rel + "</Order>".len();
+    }
+    max
+}
+
+/// 把 Palingenesis 的 SYSTEM 收尾入口合并进已有 unattend.xml（保留原内容与 OOBE 设置）。
+fn merge_postboot_component(xml: &str, component: &str) -> Result<String, String> {
+    if !xml.contains("</unattend>") {
+        return Err("已有 unattend.xml 缺少 </unattend>，拒绝修改".into());
+    }
+    if let Some((_start, gt, close)) = find_specialize_settings_range(xml) {
+        let content = &xml[gt + 1..close];
+        let mut cpos = 0usize;
+        let mut deployment: Option<(usize, usize)> = None;
+        while let Some(rel) = content[cpos..].find("<component") {
+            let cs = cpos + rel;
+            let Some(gt_rel) = content[cs..].find('>') else {
+                break;
+            };
+            let cgt = cs + gt_rel;
+            let tag = &content[cs..=cgt];
+            if tag.contains("name=\"Microsoft-Windows-Deployment\"")
+                || tag.contains("name='Microsoft-Windows-Deployment'")
+            {
+                if let Some(close_rel) = content[cgt..].find("</component>") {
+                    deployment = Some((cs, cgt + close_rel));
+                }
+                break;
+            }
+            cpos = cgt + 1;
+        }
+        if let Some((cs_rel, close_rel)) = deployment {
+            let comp_start = gt + 1 + cs_rel;
+            let comp_end = gt + 1 + close_rel;
+            let comp = &xml[comp_start..comp_end];
+            let insert_at;
+            let insertion;
+            if let Some(rs_open_rel) = comp.find("<RunSynchronous>") {
+                let rs_close_rel = rs_open_rel
+                    + comp[rs_open_rel..]
+                        .find("</RunSynchronous>")
+                        .ok_or_else(|| "已有 Microsoft-Windows-Deployment/RunSynchronous 未闭合".to_string())?;
+                let order = max_orders_in(&comp[rs_open_rel..rs_close_rel]).saturating_add(1);
+                insert_at = comp_start + rs_close_rel;
+                insertion = format!(
+                    "            <!-- {marker} -->\n{cmd}",
+                    marker = POSTBOOT_UNATTEND_MARKER,
+                    cmd = postboot_run_synchronous_command(order),
+                );
+            } else {
+                insert_at = comp_end;
+                insertion = format!(
+                    "      <!-- {marker} -->\n      <RunSynchronous>\n{cmd}      </RunSynchronous>\n",
+                    marker = POSTBOOT_UNATTEND_MARKER,
+                    cmd = postboot_run_synchronous_command(1),
+                );
+            }
+            let mut out = String::with_capacity(xml.len() + insertion.len());
+            out.push_str(&xml[..insert_at]);
+            out.push_str(&insertion);
+            out.push_str(&xml[insert_at..]);
+            return Ok(out);
+        }
+        let mut out = String::with_capacity(xml.len() + component.len());
+        out.push_str(&xml[..close]);
+        out.push_str(component);
+        out.push_str(&xml[close..]);
+        return Ok(out);
+    }
+    let close = xml
+        .find("</unattend>")
+        .ok_or_else(|| "已有 unattend.xml 缺少 </unattend>，拒绝修改".to_string())?;
+    let block = format!("  <settings pass=\"specialize\">\n{component}  </settings>\n");
+    let mut out = String::with_capacity(xml.len() + block.len());
+    out.push_str(&xml[..close]);
+    out.push_str(&block);
+    out.push_str(&xml[close..]);
+    Ok(out)
+}
+
+/// 确保目标系统的 unattend.xml 在 specialize 阶段以 SYSTEM 调用 bootstrap.cmd：
+/// - 不存在：写入只含该 specialize 组件的最简 unattend.xml，OOBE 行为保持原样；
+/// - 已存在（例如无人值守生成的完整 unattend）：合并进去，保留已有设置；
+/// - 已包含标记：幂等返回 Ok(false)。
+///
+/// 返回值表示本次是否写入/修改了文件。
+pub fn ensure_postboot_unattend(
+    target_root: &Path,
+    target_arch: &str,
+    log: &mut dyn FnMut(&str),
+) -> Result<bool, String> {
+    let path = target_root
+        .join("Windows")
+        .join("Panther")
+        .join("unattend.xml");
+    let arch = arch_name(target_arch);
+    let component = postboot_bootstrap_component(arch);
+    match std::fs::read_to_string(&path) {
+        Ok(existing) => {
+            if existing.contains(POSTBOOT_UNATTEND_MARKER) {
+                return Ok(false);
+            }
+            let merged = merge_postboot_component(&existing, &component)?;
+            let bak = path.with_file_name("unattend.xml.palingenesis-bak");
+            if !bak.exists() {
+                let _ = std::fs::copy(&path, &bak);
+            }
+            std::fs::write(&path, merged.as_bytes())
+                .map_err(|e| format!("合并写入 {} 失败：{e}", path.display()))?;
+            log(&format!(
+                "SYSTEM 收尾入口已合并进已有 unattend.xml（specialize/RunSynchronous）：{}",
+                path.display()
+            ));
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建 {} 失败：{e}", parent.display()))?;
+            }
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n  <settings pass=\"specialize\">\n{component}  </settings>\n</unattend>\n"
+            );
+            std::fs::write(&path, xml.as_bytes())
+                .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+            log(&format!(
+                "SYSTEM 收尾入口已写入最小 unattend.xml（specialize/RunSynchronous，不改变 OOBE）：{}",
+                path.display()
+            ));
+            Ok(true)
+        }
+        Err(e) => Err(format!("读取 {} 失败：{e}", path.display())),
     }
 }
 
@@ -4275,6 +4461,10 @@ mod tests {
         assert!(!xml.contains("<LogonCount>0</LogonCount>"));
         assert!(!xml.contains("<PlainText>false</PlainText>"));
         assert!(xml.contains("<FirstLogonCommands>"));
+        assert!(xml.contains(POSTBOOT_UNATTEND_MARKER));
+        assert!(xml.contains("Microsoft-Windows-Deployment"));
+        assert!(xml.contains("RunSynchronousCommand"));
+        assert!(xml.contains("bootstrap.cmd"));
         assert!(xml.contains("net accounts /maxpwage:unlimited"));
         assert!(xml.contains("清除自动登录"));
         assert!(xml.contains("unattend.xml"));
@@ -4568,5 +4758,108 @@ mod tests {
             body.contains("echo [PalingenesisExitCode=%errorlevel%] >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\""),
             "F3 包装脚本必须写入真实退出码标记：{body}"
         );
+    }
+
+    #[test]
+    fn ensure_postboot_unattend_creates_minimal_without_changing_oobe() {
+        let root = std::env::temp_dir().join(format!(
+            "pal-options-postboot-unattend-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut logs = Vec::new();
+        let changed = ensure_postboot_unattend(&root, "amd64", &mut |s| logs.push(s.to_string()))
+            .unwrap();
+        assert!(changed);
+        let path = root.join("Windows/Panther/unattend.xml");
+        let xml = std::fs::read_to_string(&path).unwrap();
+        assert!(xml.contains(POSTBOOT_UNATTEND_MARKER));
+        assert!(xml.contains("Microsoft-Windows-Deployment"));
+        assert!(xml.contains("RunSynchronousCommand"));
+        assert!(xml.contains("bootstrap.cmd"));
+        assert!(!xml.contains("<OOBE>"), "不能替用户开启/改动 OOBE 设置");
+        assert!(!xml.contains("<UserAccounts>"));
+        let again = ensure_postboot_unattend(&root, "amd64", &mut |_| {}).unwrap();
+        assert!(!again);
+        assert_eq!(logs.len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ensure_postboot_unattend_merges_into_existing_without_losing_settings() {
+        let root = std::env::temp_dir().join(format!(
+            "pal-options-postboot-merge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("Windows/Panther");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unattend.xml");
+        let existing = r#"<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <ComputerName>KEEP-ME</ComputerName>
+    </component>
+  </settings>
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <OOBE><HideEULAPage>true</HideEULAPage></OOBE>
+    </component>
+  </settings>
+</unattend>
+"#;
+        std::fs::write(&path, existing).unwrap();
+        let changed = ensure_postboot_unattend(&root, "amd64", &mut |_| {}).unwrap();
+        assert!(changed);
+        let merged = std::fs::read_to_string(&path).unwrap();
+        assert!(merged.contains("<ComputerName>KEEP-ME</ComputerName>"));
+        assert!(merged.contains("<HideEULAPage>true</HideEULAPage>"));
+        assert!(merged.contains(POSTBOOT_UNATTEND_MARKER));
+        assert!(merged.contains("bootstrap.cmd"));
+        assert!(dir.join("unattend.xml.palingenesis-bak").is_file());
+        let again = ensure_postboot_unattend(&root, "amd64", &mut |_| {}).unwrap();
+        assert!(!again);
+        assert_eq!(merged.matches(POSTBOOT_UNATTEND_MARKER).count(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ensure_postboot_unattend_appends_order_into_existing_deployment_component() {
+        let root = std::env::temp_dir().join(format!(
+            "pal-options-postboot-deploy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("Windows/Panther");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unattend.xml");
+        let existing = r#"<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>cmd.exe /c echo keep</Path></RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+</unattend>
+"#;
+        std::fs::write(&path, existing).unwrap();
+        assert!(ensure_postboot_unattend(&root, "amd64", &mut |_| {}).unwrap());
+        let merged = std::fs::read_to_string(&path).unwrap();
+        assert!(merged.contains("echo keep"));
+        assert!(merged.contains("<Order>2</Order>"));
+        assert_eq!(merged.matches("name=\"Microsoft-Windows-Deployment\"").count(), 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

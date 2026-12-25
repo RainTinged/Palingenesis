@@ -2288,6 +2288,17 @@ fn deploy_inner(
         }
     }
 
+    // 8.5 确保 unattend.xml 的 specialize 阶段以 SYSTEM 调 bootstrap.cmd：
+    // 主入口不再依赖 SetupComplete.cmd（OEM key 非 Enterprise 会被 Windows 整段跳过），
+    // 既覆盖无人值守直进桌面，也覆盖手动 OOBE 首次登录；SetupComplete 仅保留作兜底。
+    match crate::options::ensure_postboot_unattend(&root, &task.target_arch, log) {
+        Ok(true) => log("SYSTEM 收尾引导已挂到 unattend.xml specialize（开机/首次登录前即注册并触发 worker）"),
+        Ok(false) => log("unattend.xml 已包含 SYSTEM 收尾引导入口"),
+        Err(e) => log(&format!(
+            "[!] 写入 unattend.xml 收尾入口失败（仍由 SetupComplete 兜底）：{e}"
+        )),
+    }
+
     // 9. 写部署报告（失败降级为仅日志，不影响重装结果与重启）。
     let report = build_deploy_report(&task, &adv_items, &plan, &task.bcd_guid);
     let report_target = root.join("Palingenesis").join("advanced-report.txt");

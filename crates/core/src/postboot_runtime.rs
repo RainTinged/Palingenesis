@@ -29,8 +29,8 @@ pub struct RuntimePaths {
     pub f3_result: Option<PathBuf>,
 }
 
-/// 当前交互用户（而非 SYSTEM）的 `%LOCALAPPDATA%` 目录：通过活动用户 SID 查 ProfileList。
-fn active_user_local_dir() -> Option<PathBuf> {
+/// 当前交互用户的 Profile 根目录：通过活动用户 SID 查 ProfileList。
+fn active_user_profile_dir() -> Option<PathBuf> {
     let sid = active_user_sid()?;
     let key = format!(
         r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"
@@ -47,7 +47,39 @@ fn active_user_local_dir() -> Option<PathBuf> {
     if profile.is_empty() {
         return None;
     }
-    Some(PathBuf::from(profile).join("AppData").join("Local"))
+    Some(PathBuf::from(profile))
+}
+
+/// 当前交互用户（而非 SYSTEM）的 `%LOCALAPPDATA%` 目录。
+fn active_user_local_dir() -> Option<PathBuf> {
+    Some(
+        active_user_profile_dir()?
+            .join("AppData")
+            .join("Local"),
+    )
+}
+
+/// OOBE 默认临时账户（defaultuser0/defaultuser1… 或 Default）不算真正进入用户桌面。
+fn profile_name_is_oobe_default(name: &str) -> bool {
+    let low = name.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    low == "default" || low.starts_with("defaultuser")
+}
+
+/// Windows Setup 映像状态：OOBE 未完成时不是 IMAGE_STATE_COMPLETE。
+/// 注册表值不存在时按已完成处理（不阻塞非全新安装场景）。
+fn setup_image_state_complete() -> bool {
+    match run_cmd(
+        "reg.exe",
+        &[
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State",
+            "/v",
+            "ImageState",
+        ],
+    ) {
+        Ok(out) => out.contains("IMAGE_STATE_COMPLETE"),
+        Err(_) => true,
+    }
 }
 
 /// 当前交互用户（而非 SYSTEM）的 `%LOCALAPPDATA%\Palingenesis\logs`。
@@ -1343,14 +1375,35 @@ fn start_ui_with_retry(
     last
 }
 
-/// 是否已进入可交互桌面：活动控制台会话已有登录用户，且该会话里已有 explorer.exe。
-/// 用于 BootTrigger 提前启动 SYSTEM worker 时等待桌面就绪，避免在 OOBE/登录界面就执行收尾。
+/// 是否已进入可交互桌面：
+/// - 活动控制台会话已有真实登录用户（排除 SYSTEM/服务账户与 OOBE defaultuser0）；
+/// - Windows Setup 映像状态已完成（OOBE 已结束）；
+/// - 该会话里 explorer.exe 已运行（真正显示桌面）。
+///
+/// 用于 specialize/开机提前启动 SYSTEM worker 时等待桌面就绪，避免在 OOBE/登录界面就执行收尾。
 fn active_desktop_ready() -> bool {
     let session = active_console_session();
     if session == u32::MAX {
         return false;
     }
-    if active_user_sid().is_none() {
+    let Some(sid) = active_user_sid() else {
+        return false;
+    };
+    let sid = sid.trim();
+    if matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
+        return false;
+    }
+    if !setup_image_state_complete() {
+        return false;
+    }
+    let Some(profile) = active_user_profile_dir() else {
+        return false;
+    };
+    let profile_name = profile
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if profile_name_is_oobe_default(profile_name) {
         return false;
     }
     let session_filter = format!("SESSION eq {session}");
@@ -1386,18 +1439,17 @@ fn wait_for_interactive_desktop(
             write_log(
                 paths,
                 &format!(
-                    "等待交互桌面超时（{} 秒），继续尝试启动通知条/执行收尾",
+                    "等待交互桌面超时（{} 秒）；本次不执行收尾，退出等待登录触发重试",
                     max_wait.as_secs()
                 ),
             );
-            paths.refresh_active_user_paths();
             return false;
         }
         if !logged_wait {
             write_log(paths, "SYSTEM worker 已启动，正在等待交互桌面就绪（explorer.exe）…");
             logged_wait = true;
         }
-        let sleep = std::time::Duration::from_millis(500)
+        let sleep = std::time::Duration::from_millis(1000)
             .min(deadline.saturating_duration_since(now));
         std::thread::sleep(sleep);
     }
@@ -1448,7 +1500,9 @@ pub fn worker_main() -> i32 {
         ]) {
             write_log(&paths, &format!("启用收尾所需特权失败（继续尝试）：{e}"));
         }
-        wait_for_interactive_desktop(&mut paths, std::time::Duration::from_secs(30 * 60));
+        if !wait_for_interactive_desktop(&mut paths, std::time::Duration::from_secs(6 * 60 * 60)) {
+            return 0;
+        }
     }
     // SYSTEM/管理员 worker 接管权限不足留下的状态时恢复被跳过的任务。
     if privileged && !state.privileged_available {
@@ -2320,5 +2374,14 @@ mod tests {
     fn current_user_sid_reads_real_process_token() {
         let sid = current_user_sid().expect("读取当前进程令牌 SID 失败");
         assert!(sid.starts_with("S-1-"), "SID 格式异常：{sid}");
+    }
+
+    #[test]
+    fn oobe_default_profile_is_not_treated_as_desktop_ready() {
+        assert!(profile_name_is_oobe_default("defaultuser0"));
+        assert!(profile_name_is_oobe_default("DefaultUser1"));
+        assert!(profile_name_is_oobe_default("Default"));
+        assert!(!profile_name_is_oobe_default("Administrator"));
+        assert!(!profile_name_is_oobe_default("RedemptionRain"));
     }
 }

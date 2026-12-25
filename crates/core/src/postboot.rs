@@ -1345,7 +1345,8 @@ pub fn f2_marker_body(invocation: &str) -> String {
 /// Principal S-1-5-18 / HighestAvailable（SYSTEM 主体不写 LogonType——XML 枚举不接受
 /// ServiceAccount，写回导致 schtasks 报“值超出范围”；系统任务导出本身也省略该节点）；
 /// 双触发：系统启动后延迟 20 秒（worker 会等待交互桌面就绪）+ 任意用户登录后延迟 5 秒；
-/// 电池供电不停止/不阻止；StartWhenAvailable；IgnoreNew；失败最多重启 3 次；时限 2 小时。
+/// 电池供电不停止/不阻止；StartWhenAvailable；IgnoreNew；失败最多重启 3 次；时限 12 小时
+/// （需要覆盖手动 OOBE 较长时间的情况）。
 /// 注意：文件必须以 UTF-16LE + BOM 写入，声明 encoding="UTF-16"；schtasks /XML 在中文
 /// Windows 上拒收无 BOM 的 UTF-8 声明（“无法切换编码”）。
 pub fn postboot_task_xml() -> String {
@@ -1388,7 +1389,7 @@ pub fn postboot_task_xml() -> String {
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>
     <Priority>7</Priority>
     <RestartOnFailure>
       <Interval>PT1M</Interval>
@@ -1430,7 +1431,7 @@ pub fn validate_task_xml(xml: &str) -> Result<(), String> {
         ("<StartWhenAvailable>true</StartWhenAvailable>", "错过触发后应尽快启动"),
         ("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", "多实例 IgnoreNew"),
         ("<Count>3</Count>", "失败最多重启 3 次"),
-        ("<ExecutionTimeLimit>PT2H</ExecutionTimeLimit>", "执行时限 2 小时"),
+        ("<ExecutionTimeLimit>PT12H</ExecutionTimeLimit>", "执行时限 12 小时"),
         ("--worker", "worker 入口参数"),
         (WORKER_EXE, "worker 路径"),
     ];
@@ -1453,13 +1454,15 @@ pub fn bootstrap_cmd_content() -> String {
             "set \"LOG=%PD%\\bootstrap.log\"\r\n",
             "if not exist \"%PD%\" mkdir \"%PD%\" >nul 2>&1\r\n",
             "echo [%DATE% %TIME%] bootstrap start >> \"%LOG%\"\r\n",
+            "if exist \"{ready}\" goto existing_ready\r\n",
+            "net start Schedule >> \"%LOG%\" 2>&1\r\n",
             "set \"TRY=0\"\r\n",
             ":create_task\r\n",
             "set /a TRY+=1\r\n",
             "schtasks /Create /TN \"{task}\" /XML \"{xml}\" /F >> \"%LOG%\" 2>&1\r\n",
             "if not errorlevel 1 goto created_task\r\n",
-            "if %TRY% GEQ 3 goto create_task_cli\r\n",
-            "ping 127.0.0.1 -n 2 >nul\r\n",
+            "if %TRY% GEQ 10 goto create_task_cli\r\n",
+            "ping 127.0.0.1 -n 3 >nul\r\n",
             "goto create_task\r\n",
             ":create_task_cli\r\n",
             "echo [%DATE% %TIME%] XML create failed, fallback to schtasks CLI >> \"%LOG%\"\r\n",
@@ -1474,8 +1477,20 @@ pub fn bootstrap_cmd_content() -> String {
             "if errorlevel 1 goto fail\r\n",
             "> \"{ready}\" echo ready %DATE% %TIME%\r\n",
             "if exist \"{failed}\" del /f /q \"{failed}\" >nul 2>&1\r\n",
-            "echo [%DATE% %TIME%] bootstrap ready >> \"%LOG%\"\r\n",
+            "echo [%DATE% %TIME%] bootstrap ready, trigger worker now >> \"%LOG%\"\r\n",
+            "schtasks /Run /TN \"{task}\" >> \"%LOG%\" 2>&1\r\n",
             "exit /b 0\r\n",
+            ":existing_ready\r\n",
+            "schtasks /Query /TN \"{task}\" /XML | findstr /I \"S-1-5-18\" >nul 2>&1\r\n",
+            "if errorlevel 1 goto recreate\r\n",
+            "echo [%DATE% %TIME%] bootstrap ready already, trigger worker >> \"%LOG%\"\r\n",
+            "schtasks /Run /TN \"{task}\" >> \"%LOG%\" 2>&1\r\n",
+            "exit /b 0\r\n",
+            ":recreate\r\n",
+            "del /f /q \"{ready}\" >nul 2>&1\r\n",
+            "net start Schedule >> \"%LOG%\" 2>&1\r\n",
+            "set \"TRY=0\"\r\n",
+            "goto create_task\r\n",
             ":fail\r\n",
             "> \"{failed}\" echo bootstrap failed: task register/verify failed %DATE% %TIME%\r\n",
             "echo [%DATE% %TIME%] bootstrap failed >> \"%LOG%\"\r\n",
@@ -2236,7 +2251,10 @@ mod tests {
         assert!(boot.contains("schtasks /Create /TN \"\\PalingenesisPostBootWorker\""));
         assert!(boot.contains(":create_task"));
         assert!(boot.contains(":create_task_cli"));
+        assert!(boot.contains(":existing_ready"));
+        assert!(boot.contains("net start Schedule"));
         assert!(boot.contains("/SC ONLOGON /RU SYSTEM /RL HIGHEST /F"));
+        assert!(boot.contains("schtasks /Run /TN \"\\PalingenesisPostBootWorker\""));
         assert!(boot.contains("S-1-5-18"));
         assert!(boot.contains("bootstrap-failed.txt"));
         assert!(boot.contains("postboot-ready.txt"));
