@@ -11,6 +11,7 @@ pub mod images;
 pub mod log;
 pub mod mock;
 pub mod options;
+pub mod partition;
 pub mod peboot;
 pub mod target;
 pub mod usb;

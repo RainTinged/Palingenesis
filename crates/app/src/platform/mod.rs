@@ -173,14 +173,55 @@ pub(super) unsafe fn sync_timers(hwnd: HWND, app: &AppState) {
         ),
         // 系统备份页：环境快照（目录可写/剩余空间）过期才在 tick 中刷新，不再每帧探测磁盘
         (15, app.page == state::PAGE_BACKUP, 1000),
+        // 工具箱 · 磁盘分区：子页期间常驻静默自动刷新，同时承担后台探测 /
+        // 操作结果轮询与提示横幅计时。
+        (
+            21,
+            app.pt_needs_tick() || (app.page == state::PAGE_TOOLBOX && app.pt_sub),
+            120,
+        ),
     ];
-    for (id, on, ms) in wants {
-        if on {
-            SetTimer(hwnd, id, ms, None);
-        } else {
-            let _ = KillTimer(hwnd, id);
+    // 只对状态真正变化的定时器调用 SetTimer / KillTimer。每次 sync 都重新
+    // SetTimer 会把已运行定时器的倒计时清零——高频重绘定时器（如 80ms 的 13）
+    // 每帧触发 sync，会让 1s / 2s 的轮询定时器永远等不到超时。
+    let prev = app
+        .active_timers
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let (mut next, starts, stops) = timer_sync_plan(prev, &wants);
+    for (id, ms) in starts {
+        if SetTimer(hwnd, id, ms, None) == 0 {
+            // 创建失败不记为已激活，下次 sync 继续尝试。
+            next &= !(1u32 << id);
         }
     }
+    for id in stops {
+        let _ = KillTimer(hwnd, id);
+    }
+    app.active_timers
+        .store(next, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 计算定时器同步计划：(新位图, 需要 SetTimer 的项, 需要 KillTimer 的 id)。
+/// 已激活且仍需要的定时器不重复启动，保持原倒计时。
+fn timer_sync_plan(
+    prev: u32,
+    wants: &[(usize, bool, u32)],
+) -> (u32, Vec<(usize, u32)>, Vec<usize>) {
+    let mut next = 0u32;
+    let mut starts = Vec::new();
+    let mut stops = Vec::new();
+    for &(id, on, ms) in wants {
+        let bit = 1u32 << id;
+        if on {
+            next |= bit;
+            if prev & bit == 0 {
+                starts.push((id, ms));
+            }
+        } else if prev & bit != 0 {
+            stops.push(id);
+        }
+    }
+    (next, starts, stops)
 }
 
 /// 在资源管理器中选中某个镜像文件；文件已不存在则打开它所在目录。
@@ -639,4 +680,42 @@ pub(super) unsafe fn pick_folder_on_sta(hwnd: HWND, title: &str) -> Option<Strin
         windows::Win32::System::Com::CoUninitialize();
     }
     out
+}
+
+#[cfg(test)]
+mod timer_sync_tests {
+    use super::timer_sync_plan;
+
+    #[test]
+    fn timer_sync_plan_only_starts_and_stops_transitions() {
+        let wants = [(2usize, false, 240), (12, true, 1000), (13, true, 80)];
+        let (next, starts, stops) = timer_sync_plan(0, &wants);
+        assert_eq!(next, (1 << 12) | (1 << 13));
+        assert_eq!(starts, vec![(12, 1000), (13, 80)]);
+        assert!(stops.is_empty());
+
+        // 下一次同步（例如 13 每 80ms 的重绘）不得重启已在运行的 12 / 13。
+        let (next2, starts2, stops2) = timer_sync_plan(next, &wants);
+        assert_eq!(next2, next);
+        assert!(starts2.is_empty());
+        assert!(stops2.is_empty());
+
+        // 11 动画结束后 12 才进入激活态；13 仍在跑不影响 12 启动一次。
+        let after_anim = [(11usize, false, 33), (12, true, 1000), (13, true, 80)];
+        let (next3, starts3, stops3) = timer_sync_plan(next, &after_anim);
+        assert_eq!(next3, next);
+        assert!(starts3.is_empty());
+        assert!(stops3.is_empty());
+
+        // 关闭项只停止一次。
+        let off = [(12usize, false, 1000), (13, true, 80)];
+        let (next4, starts4, stops4) = timer_sync_plan(next, &off);
+        assert_eq!(next4, 1 << 13);
+        assert!(starts4.is_empty());
+        assert_eq!(stops4, vec![12]);
+        let (next5, starts5, stops5) = timer_sync_plan(next4, &off);
+        assert_eq!(next5, next4);
+        assert!(starts5.is_empty());
+        assert!(stops5.is_empty());
+    }
 }

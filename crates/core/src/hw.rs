@@ -192,7 +192,7 @@ pub struct MemoryInfo {
     pub is_vm: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PartInfo {
     pub offset: u64,
     pub size: u64,
@@ -215,7 +215,7 @@ pub struct PartInfo {
     pub current: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DiskInfo {
     pub index: u32,
     pub model: Option<String>,
@@ -1153,7 +1153,8 @@ fn read_installed_os(vol: &Vol, diag: &mut Vec<String>) -> (OsInfo, bool) {
 }
 
 /// 逻辑卷数量（盘符位图），一块盘都枚举不到时用于「按卷统计」。
-fn logical_volume_count() -> usize {
+/// 静默刷新磁盘布局时也用它检测卷数量变化。
+pub fn logical_volume_count() -> usize {
     let mask = unsafe { GetLogicalDrives() };
     mask.count_ones() as usize
 }

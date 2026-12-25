@@ -22,6 +22,9 @@ mod peget;
 
 mod driver;
 
+mod partition;
+pub(crate) use partition::*;
+
 mod init;
 
 mod image;
@@ -168,14 +171,6 @@ fn apply_live_memory(snapshot: &mut palingenesis_core::hw::Snapshot, available: 
     }
     snapshot.memory.available = Some(available);
     true
-}
-
-fn toggled_hw_pin(current: Option<u64>, part: u64) -> Option<u64> {
-    if current == Some(part) {
-        None
-    } else {
-        Some(part)
-    }
 }
 
 /// 第 3 步 PE 显示名：FirPE-V1.9.3.iso → "FirPE 1.9.3"；其它取去扩展名文件名。
@@ -1152,13 +1147,6 @@ mod tests {
             "相同采样不应触发重绘"
         );
         assert!(apply_live_memory(&mut snap, 7 << 30));
-    }
-
-    #[test]
-    fn pinned_part_toggles_and_switches() {
-        assert_eq!(toggled_hw_pin(None, 7), Some(7));
-        assert_eq!(toggled_hw_pin(Some(7), 7), None);
-        assert_eq!(toggled_hw_pin(Some(7), 8), Some(8));
     }
 
     #[test]
@@ -2467,5 +2455,220 @@ mod pe_setup_lock_tests {
             !pe.pe_setup_locks_close(),
             "该方法只针对桌面端准备态；WinPE 直接部署由 pe_deploy_running 管"
         );
+    }
+}
+
+#[cfg(test)]
+mod hw_auto_refresh_tests {
+    use super::*;
+    use palingenesis_core::hw::{DiskInfo, InstalledOs, OsInfo, PartInfo, PartKind, PartStyle, Snapshot};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    const GB: u64 = 1024 * 1024 * 1024;
+
+    fn disk(free_gb: u64) -> DiskInfo {
+        DiskInfo {
+            index: 0,
+            model: Some("Disk 0".into()),
+            size: 1000 * GB,
+            style: PartStyle::Gpt,
+            parts: vec![PartInfo {
+                number: 1,
+                offset: 0,
+                size: 1000 * GB,
+                kind: PartKind::Data,
+                letter: Some('D'),
+                free: Some(free_gb * GB),
+                total: Some(1000 * GB),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn snap(disks: Vec<DiskInfo>, unidentified: usize, volume_count: usize) -> Snapshot {
+        Snapshot {
+            disks,
+            unidentified,
+            volume_count,
+            ..Default::default()
+        }
+    }
+
+    fn hardware_state(snapshot: Snapshot) -> AppState {
+        let mut s = AppState::new(Ctx::Desktop);
+        s.page = PAGE_HARDWARE;
+        s.hw = Some(std::sync::Arc::new(snapshot));
+        s
+    }
+
+    #[test]
+    fn hw_auto_poll_merges_disks_and_preserves_view_state() {
+        let mut s = hardware_state(snap(vec![disk(100)], 0, 3));
+        let t0 = Instant::now() - Duration::from_secs(3);
+        s.hw_anim_t0 = Some(t0);
+        s.scroll = 42;
+        s.hw_hover = Some(7);
+        s.hw_hits = vec![HwHit { part: 7, rc: RECT::default() }];
+        assert!(s.hw_hits.len() == 1);
+        s.hw_auto_gen = 4;
+        s.hw_auto_gen_atomic.store(4, Ordering::SeqCst);
+        s.hw_auto_pending = true;
+        *s.hw_auto_out.lock().unwrap() = Some(HwAutoOut::Disks {
+            gen: 4,
+            disks: vec![disk(240)],
+            unidentified: 1,
+            volume_count: 5,
+        });
+
+        assert!(s.hw_auto_poll(), "磁盘可用空间 / 卷数变化必须被合并");
+        let hw = s.hw.as_ref().unwrap();
+        assert_eq!(hw.disks[0].parts[0].free, Some(240 * GB));
+        assert_eq!(hw.unidentified, 1);
+        assert_eq!(hw.volume_count, 5);
+        assert!(!s.hw_auto_pending);
+        assert!(s.hw_auto_out.lock().unwrap().is_none());
+        // 静默刷新：不闪骨架屏、不重置滚动 / 悬停 / 动效 / 命中区。
+        assert!(s.hw.is_some());
+        assert!(!s.hw_pending);
+        assert_eq!(s.scroll, 42);
+        assert_eq!(s.hw_hover, Some(7));
+        assert_eq!(s.hw_anim_t0, Some(t0));
+        assert_eq!(s.hw_hits.len(), 1);
+        assert!(!s.pt_loading);
+        assert!(!s.pt_auto_pending);
+    }
+
+    #[test]
+    fn hw_auto_poll_ignores_unchanged_layout_and_clears_pending() {
+        let mut s = hardware_state(snap(vec![disk(100)], 0, 3));
+        s.hw_auto_gen = 2;
+        s.hw_auto_gen_atomic.store(2, Ordering::SeqCst);
+        s.hw_auto_pending = true;
+        *s.hw_auto_out.lock().unwrap() = Some(HwAutoOut::Disks {
+            gen: 2,
+            disks: vec![disk(100)],
+            unidentified: 0,
+            volume_count: 3,
+        });
+        assert!(!s.hw_auto_poll(), "数据没变不重绘");
+        assert!(!s.hw_auto_pending);
+        assert!(s.hw_auto_out.lock().unwrap().is_none());
+        assert_eq!(s.hw.as_ref().unwrap().disks[0].parts[0].free, Some(100 * GB));
+    }
+
+    #[test]
+    fn hw_auto_poll_discards_stale_gen_and_cancel_clears_slot() {
+        let mut s = hardware_state(snap(vec![disk(100)], 0, 3));
+        s.hw_auto_gen = 9;
+        s.hw_auto_gen_atomic.store(9, Ordering::SeqCst);
+        s.hw_auto_pending = true;
+        // 旧代号结果（例如离开重进 / 重扫之前派发的线程）直接丢弃；
+        // 但保留 pending，因为新代号的探测仍在路上。
+        *s.hw_auto_out.lock().unwrap() = Some(HwAutoOut::Disks {
+            gen: 8,
+            disks: vec![disk(300)],
+            unidentified: 0,
+            volume_count: 3,
+        });
+        assert!(!s.hw_auto_poll());
+        assert_eq!(s.hw.as_ref().unwrap().disks[0].parts[0].free, Some(100 * GB));
+        assert!(s.hw_auto_out.lock().unwrap().is_none());
+        assert!(s.hw_auto_pending);
+
+        s.hw_auto_last = Some(Instant::now());
+        *s.hw_auto_out.lock().unwrap() = Some(HwAutoOut::Disks {
+            gen: 9,
+            disks: vec![disk(300)],
+            unidentified: 0,
+            volume_count: 3,
+        });
+        s.hw_auto_cancel();
+        assert_eq!(s.hw_auto_gen, 10);
+        assert!(!s.hw_auto_pending);
+        assert!(s.hw_auto_last.is_none());
+        assert!(s.hw_auto_out.lock().unwrap().is_none());
+        assert!(!s.hw_auto_poll());
+        assert_eq!(s.hw.as_ref().unwrap().disks[0].parts[0].free, Some(100 * GB));
+    }
+
+    #[test]
+    fn hw_auto_poll_full_merges_installed_os_and_os_info() {
+        let mut s = hardware_state(snap(vec![disk(100)], 0, 3));
+        s.hw_auto_gen = 6;
+        s.hw_auto_gen_atomic.store(6, Ordering::SeqCst);
+        s.hw_auto_pending = true;
+        let mut next = snap(vec![disk(180)], 2, 4);
+        next.installed = vec![InstalledOs::default()];
+        next.os = OsInfo {
+            product: Some("Windows 11".into()),
+            ..Default::default()
+        };
+        *s.hw_auto_out.lock().unwrap() = Some(HwAutoOut::Full {
+            gen: 6,
+            snapshot: Box::new(next),
+        });
+        assert!(s.hw_auto_poll());
+        let hw = s.hw.as_ref().unwrap();
+        assert_eq!(hw.disks[0].parts[0].free, Some(180 * GB));
+        assert_eq!(hw.unidentified, 2);
+        assert_eq!(hw.volume_count, 4);
+        assert_eq!(hw.installed.len(), 1);
+        assert_eq!(hw.os.product.as_deref(), Some("Windows 11"));
+
+        // 全量结果里关键字段没变时同样不触发重绘。
+        s.hw_auto_gen = 7;
+        s.hw_auto_gen_atomic.store(7, Ordering::SeqCst);
+        s.hw_auto_pending = true;
+        let mut same = (*s.hw.as_ref().unwrap().as_ref()).clone();
+        same.os.product = Some("Windows 12".into());
+        *s.hw_auto_out.lock().unwrap() = Some(HwAutoOut::Full {
+            gen: 7,
+            snapshot: Box::new(same),
+        });
+        assert!(!s.hw_auto_poll());
+        assert_eq!(s.hw.as_ref().unwrap().os.product.as_deref(), Some("Windows 11"));
+    }
+
+    #[test]
+    fn hw_auto_request_is_gated_while_busy_animating_or_modal() {
+        let mut s = hardware_state(snap(vec![disk(100)], 0, 3));
+        s.hw_auto_last = None;
+        s.hw_auto_gen = 0;
+        s.hw_auto_gen_atomic.store(0, Ordering::SeqCst);
+
+        // 扫描动效 / 模态 / 首次全量探测期间不得抢占，也不递增代号。
+        s.hw_anim_t0 = Some(Instant::now());
+        assert!(!s.hw_auto_request(true));
+        assert_eq!(s.hw_auto_gen, 0);
+        s.hw_anim_t0 = None;
+
+        s.hw_sys_open = true;
+        assert!(!s.hw_auto_request(true));
+        assert_eq!(s.hw_auto_gen, 0);
+        s.hw_sys_open = false;
+
+        s.hw_pending = true;
+        assert!(!s.hw_auto_request(true));
+        assert_eq!(s.hw_auto_gen, 0);
+        s.hw_pending = false;
+
+        s.hw_auto_pending = true;
+        assert!(!s.hw_auto_request(true));
+        assert_eq!(s.hw_auto_gen, 0);
+        s.hw_auto_pending = false;
+
+        // 非硬件页不派发；重新激活时的 refresh_now 会先取消再强制请求。
+        s.page = PAGE_TOOLBOX;
+        assert!(!s.hw_auto_refresh_now());
+        assert_eq!(s.hw_auto_gen, 1);
+        assert!(!s.hw_auto_pending);
+
+        // 硬件页在节流窗口内非强制请求直接跳过，不启动线程。
+        s.page = PAGE_HARDWARE;
+        s.hw_auto_last = Some(Instant::now());
+        assert!(!s.hw_auto_request(false));
+        assert_eq!(s.hw_auto_gen, 1);
     }
 }

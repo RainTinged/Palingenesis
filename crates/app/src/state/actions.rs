@@ -21,6 +21,9 @@ impl AppState {
     }
 
     fn do_action_inner(&mut self, a: Action) -> bool {
+        if self.pt_busy {
+            return false;
+        }
         if !matches!(a, Action::AdvField(_)) {
             self.adv_text_focus = None;
         }
@@ -886,10 +889,11 @@ impl AppState {
             }
             Action::HwRescan => {
                 if self.hw.is_some() && !self.hw_pending && self.hw_anim_t0.is_none() {
+                    self.hw_auto_cancel();
                     self.hw = None;
+                    self.hw_pending = false;
+                    self.hw_gen = self.hw_gen.wrapping_add(1);
                     self.hw_hover = None;
-                    self.hw_pinned = None;
-                    self.hw_press = None;
                     self.hw_hits.clear();
                     self.reset_hw_sys_state();
                 }
@@ -903,9 +907,8 @@ impl AppState {
                     self.hw_sys_max = 0;
                     self.hw_sys_reveal = true;
                     self.hw_sys_open = true;
+                    self.hw_auto_cancel();
                     self.hw_hover = None;
-                    self.hw_pinned = None;
-                    self.hw_press = None;
                     self.hw_hits.clear();
                     return true;
                 }
@@ -929,8 +932,6 @@ impl AppState {
                     self.hw_sys_sel = self.hw_sys_draft.min(n - 1);
                     self.clear_hw_sys_modal();
                     self.hw_hover = None;
-                    self.hw_pinned = None;
-                    self.hw_press = None;
                     return true;
                 }
                 return false;
@@ -1177,6 +1178,23 @@ impl AppState {
                     .first()
                     .map(|(i, _)| *i);
             }
+            Action::PtEnter => return self.pt_enter(),
+            Action::PtBack => return self.pt_back(),
+            Action::PtSelect(k) => return self.pt_select(k),
+            Action::PtRefresh => return self.pt_refresh(true),
+            Action::PtOpen(op, k) => return self.pt_open_modal(op, k),
+            Action::PtUnletterOpen => return self.pt_open_unletter(),
+            Action::PtCloseModal => return self.pt_close_modal(),
+            Action::PtModalBack => return self.pt_modal_back(),
+            Action::PtConfirm => return self.pt_confirm(),
+            Action::PtRun => return self.pt_run(),
+            Action::PtChoice(st) => return self.pt_choice(st),
+            Action::PtDdOpen(dd) => return self.pt_dd(dd),
+            Action::PtDdPick(dd, i) => return self.pt_dd_pick(dd, i),
+            Action::PtFocus(f) => return self.pt_focus(f),
+            Action::PtToggle(c) => return self.pt_toggle(c),
+            Action::PtBannerClose => return self.pt_banner_close(),
+            Action::PtBannerLog => return self.pt_banner_log(),
             _ if a.is_platform() => {
                 return false; // 平台层：MessageBox / ShellExecute / 文件夹选择器
             }

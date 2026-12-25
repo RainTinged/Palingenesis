@@ -1,6 +1,7 @@
 //! Win32 窗口过程与整帧绘制（wndproc/paint）——由 main.rs 拆出。
 
 use super::*;
+use crate::state::{create_block_reason, data_actions, PtKey, PtOpKind};
 
 pub(crate) unsafe extern "system" fn wndproc(
     hwnd: HWND,
@@ -47,6 +48,12 @@ pub(crate) unsafe extern "system" fn wndproc(
             let tb = t.px(TITLEBAR_H);
             let (lx, ly) = (x - wr.left, y - wr.top);
             let w = wr.right - wr.left;
+            // 工具箱模态 / 写盘锁定期间：整窗（含标题栏）回到客户区，禁止拖拽与系统菜单。
+            if let Some(app) = app_of(hwnd) {
+                if app.page == state::PAGE_TOOLBOX && (app.pt_modal.is_some() || app.pt_busy) {
+                    return LRESULT(HTCLIENT as isize);
+                }
+            }
             // 固定尺寸窗口：四周不再提供缩放命中（只保留标题栏拖拽/系统菜单）。
             if ly < tb {
                 // 标题栏按钮区交回客户区（自绘命中）。
@@ -77,25 +84,28 @@ pub(crate) unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         WM_APP_HW => {
-            // 探测线程回传快照
+            // 探测线程回传快照；旧代号结果（离开重进 / 重扫 / 设备变化）直接丢弃。
             if let Some(app) = app_of(hwnd) {
+                let gen = wparam.0 as u64;
                 let snap =
                     unsafe { *Box::from_raw(lparam.0 as *mut palingenesis_core::hw::Snapshot) };
+                if gen != app.hw_gen {
+                    return LRESULT(0);
+                }
                 #[cfg(debug_assertions)]
                 let snap = {
                     let mut snap = snap;
                     crate::debug_hooks::qa_hw_vm_fixture(&mut snap);
                     snap
                 };
-                app.hw = Some(std::sync::Arc::new(snap));
+                app.hw_auto_cancel();
                 app.hw_pending = false;
+                app.hw = Some(std::sync::Arc::new(snap));
                 app.hw_anim_t0 = Some(std::time::Instant::now());
                 if app.hw_orbit_t0.is_none() {
                     app.hw_orbit_t0 = Some(std::time::Instant::now());
                 }
                 app.hw_hover = None;
-                app.hw_pinned = None;
-                app.hw_press = None;
                 app.reset_hw_sys_state();
                 // QA：--hw-scroll N 在快照到达、内容高度已知后再定位滚动（避免被骨架高度夹紧）。
                 #[cfg(debug_assertions)]
@@ -105,16 +115,6 @@ pub(crate) unsafe extern "system" fn wndproc(
                         .and_then(|v| v.parse::<i32>().ok())
                     {
                         app.scroll = v.max(0);
-                    }
-                }
-                // QA：--hw-pointer X,Y 在强制悬停截图时模拟鼠标内容坐标，验证浮层锚定。
-                #[cfg(debug_assertions)]
-                if let Some(pos) = std::env::args().position(|a| a == "--hw-pointer") {
-                    if let Some((x, y)) = std::env::args().nth(pos + 1).and_then(|v| {
-                        let (a, b) = v.split_once(',')?;
-                        Some((a.parse::<i32>().ok()?, b.parse::<i32>().ok()?))
-                    }) {
-                        app.hw_pointer = (x, y);
                     }
                 }
                 app.refresh_parts();
@@ -492,18 +492,47 @@ pub(crate) unsafe extern "system" fn wndproc(
             }
             LRESULT(0)
         }
+        WM_ACTIVATE => {
+            // 窗口重新激活：两页都立即触发一次静默后台刷新（不闪骨架屏、不重置滚动）。
+            if (wparam.0 & 0xFFFF) != 0 {
+                if let Some(app) = app_of(hwnd) {
+                    if app.page == state::PAGE_HARDWARE {
+                        if app.hw.is_some() && !app.hw_pending {
+                            let _ = app.hw_auto_refresh_now();
+                        }
+                    } else if app.page == state::PAGE_TOOLBOX
+                        && app.pt_sub
+                        && !app.pt_busy
+                    {
+                        let _ = app.pt_auto_refresh_now();
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
         WM_DEVICECHANGE => {
-            // U 盘/磁盘插拔：清掉快照，下一次绘制重新探测
+            // 磁盘布局 / 卷变化：硬件页与分区页都立即触发静默刷新，并作废旧代号结果。
             if let Some(app) = app_of(hwnd) {
                 if app.page == state::PAGE_HARDWARE {
-                    app.hw = None;
-                    app.hw_anim_t0 = None;
-                    app.hw_hover = None;
-                    app.hw_pinned = None;
-                    app.hw_press = None;
-                    app.hw_hits.clear();
-                    app.reset_hw_sys_state();
+                    if app.hw.is_some() && !app.hw_pending {
+                        let _ = app.hw_auto_refresh_now();
+                    } else {
+                        // 没有可合并的快照：作废旧全量探测，下一次绘制重新派发。
+                        app.hw_gen = app.hw_gen.wrapping_add(1);
+                        app.hw_pending = false;
+                        app.hw = None;
+                        app.hw_anim_t0 = None;
+                        app.hw_hover = None;
+                        app.hw_hits.clear();
+                        app.reset_hw_sys_state();
+                    }
                     let _ = InvalidateRect(hwnd, None, false);
+                } else if app.page == state::PAGE_TOOLBOX
+                    && app.pt_sub
+                    && !app.pt_busy
+                {
+                    let _ = app.pt_auto_refresh_now();
                 }
             }
             LRESULT(0)
@@ -624,20 +653,62 @@ pub(crate) unsafe extern "system" fn wndproc(
                     app.tracking_mouse = true;
                 }
                 let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                    // 模态：只允许弹窗自己的控件悬停；底片 Blank 不显示 hover。
+                    let mut dirty = app.pt_hover.take().is_some();
+                    if app.pt_banner_hover {
+                        app.pt_set_banner_hover(false);
+                        dirty = true;
+                    }
+                    let hit = app.hit(x, y).filter(|id| {
+                        !matches!(
+                            app.elems.get(*id).map(|e| e.kind),
+                            Some(ElemKind::Blank)
+                        )
+                    });
+                    if app.hover != hit {
+                        app.hover = hit;
+                        dirty = true;
+                    }
+                    if dirty {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
+                if app.page == state::PAGE_TOOLBOX && app.pt_busy {
+                    let mut dirty = app.pt_hover.take().is_some();
+                    if app.hover.take().is_some() {
+                        dirty = true;
+                    }
+                    if app.pt_banner_hover {
+                        app.pt_set_banner_hover(false);
+                        dirty = true;
+                    }
+                    if dirty {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
+                if app.page == state::PAGE_TOOLBOX {
+                    let pt_hit = app.pt_part_at(x, y);
+                    if app.pt_hover != pt_hit {
+                        app.pt_hover = pt_hit;
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    let bh = app.pt_banner_hovered(x, y);
+                    if app.pt_banner_hover != bh {
+                        app.pt_set_banner_hover(bh);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
                 let hit = app.hit(x, y);
                 if app.hover != hit {
                     app.hover = hit;
                     let _ = InvalidateRect(hwnd, None, false);
                 }
                 let hw_hit = app.hw_part_at(x, y);
-                let ptr = (x - app.origin_x, y - app.origin_y);
-                let ptr_moved = app.hw_pointer != ptr;
-                app.hw_pointer = ptr;
                 if app.hw_hover != hw_hit {
                     app.hw_hover = hw_hit;
-                    let _ = InvalidateRect(hwnd, None, false);
-                } else if hw_hit.is_some() && ptr_moved {
-                    // 鼠标仍在同一条/同一行里移动：浮层要跟着走，重绘但不必换命中。
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -654,6 +725,13 @@ pub(crate) unsafe extern "system" fn wndproc(
                     app.hw_hover = None;
                     let _ = InvalidateRect(hwnd, None, false);
                 }
+                if app.pt_hover.take().is_some() {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                if app.pt_banner_hover {
+                    app.pt_set_banner_hover(false);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
             }
             LRESULT(0)
         }
@@ -662,15 +740,31 @@ pub(crate) unsafe extern "system" fn wndproc(
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
+                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                    let hand = app.hit(pt.x, pt.y).is_some_and(|id| {
+                        !matches!(
+                            app.elems.get(id).map(|e| e.kind),
+                            Some(ElemKind::Blank)
+                        )
+                    });
+                    if hand {
+                        SetCursor(LoadCursorW(None, IDC_HAND).unwrap());
+                        return LRESULT(1);
+                    }
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                if app.page == state::PAGE_TOOLBOX && app.pt_busy {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                if app.page == state::PAGE_TOOLBOX && app.pt_part_at(pt.x, pt.y).is_some() {
+                    SetCursor(LoadCursorW(None, IDC_HAND).unwrap());
+                    return LRESULT(1);
+                }
                 if app.sbar_at(pt.x, pt.y).is_some() {
                     SetCursor(LoadCursorW(None, IDC_SIZENS).unwrap());
                     return LRESULT(1);
                 }
                 if app.hit(pt.x, pt.y).is_some() {
-                    SetCursor(LoadCursorW(None, IDC_HAND).unwrap());
-                    return LRESULT(1);
-                }
-                if app.hw_part_at(pt.x, pt.y).is_some() {
                     SetCursor(LoadCursorW(None, IDC_HAND).unwrap());
                     return LRESULT(1);
                 }
@@ -680,23 +774,64 @@ pub(crate) unsafe extern "system" fn wndproc(
         WM_LBUTTONDOWN => {
             if let Some(app) = app_of(hwnd) {
                 let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
-                // 标题栏按钮。
-                let t = theme::LIGHT.scaled(ui_dpi(hwnd));
-                let (w, _) = client_size(hwnd);
-                let btns = titlebar_buttons(&t, w);
-                for (i, b) in btns.iter().enumerate() {
-                    if x >= b.left && x < b.right && y >= b.top && y < b.bottom {
-                        // 固定尺寸窗口：只有最小化 / 关闭。
-                        match i {
-                            0 => {
-                                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                // 标题栏按钮（模态打开或写盘锁定期间标题栏被遮罩覆盖，不再响应）。
+                let titlebar_locked = app.page == state::PAGE_TOOLBOX
+                    && (app.pt_modal.is_some() || app.pt_busy);
+                if !titlebar_locked {
+                    let t = theme::LIGHT.scaled(ui_dpi(hwnd));
+                    let (w, _) = client_size(hwnd);
+                    let btns = titlebar_buttons(&t, w);
+                    for (i, b) in btns.iter().enumerate() {
+                        if x >= b.left && x < b.right && y >= b.top && y < b.bottom {
+                            // 固定尺寸窗口：只有最小化 / 关闭。
+                            match i {
+                                0 => {
+                                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                                }
+                                _ => {
+                                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                                }
                             }
-                            _ => {
-                                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-                            }
+                            return LRESULT(0);
                         }
-                        return LRESULT(0);
                     }
+                }
+                // 工具箱 · 磁盘分区：模态优先，只允许命中弹窗自身控件（底片 Blank 吞掉其余点击）。
+                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                    let hit = app.hit(x, y);
+                    if app.pt_modal_dd.is_some() {
+                        let is_dd = hit.is_some_and(|id| {
+                            matches!(
+                                app.elems.get(id).map(|e| e.kind),
+                                Some(ElemKind::Act(
+                                    Action::PtDdOpen(_) | Action::PtDdPick(_, _)
+                                ))
+                            )
+                        });
+                        if !is_dd {
+                            let _ = app.pt_dd_close();
+                            app.pressed = None;
+                            let _ = InvalidateRect(hwnd, None, false);
+                            return LRESULT(0);
+                        }
+                    }
+                    if let Some(id) = hit {
+                        if !matches!(
+                            app.elems.get(id).map(|e| e.kind),
+                            Some(ElemKind::Blank)
+                        ) {
+                            app.pressed = Some(id);
+                            app.focus = Some(id);
+                            app.kbd = false;
+                            SetCapture(hwnd);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                // 分区操作执行中：窗口内所有点击都吞掉。
+                if app.page == state::PAGE_TOOLBOX && app.pt_busy {
+                    return LRESULT(0);
                 }
                 // 更新结果弹窗打开时，只允许点弹窗自己的按钮；不要命中后面的滚动条/硬件行。
                 if app.update_dialog.is_some() {
@@ -741,15 +876,17 @@ pub(crate) unsafe extern "system" fn wndproc(
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
-                // 硬件页分区条 / 明细行：可点击固定浮层（不走普通按钮元素，避免抢占 Tab 顺序）。
-                if let Some(part) = app.hw_part_at(x, y) {
-                    app.hw_press = Some(part);
-                    app.pressed = None;
-                    app.kbd = false;
-                    app.adv_text_focus = None;
-                    SetCapture(hwnd);
-                    let _ = InvalidateRect(hwnd, None, false);
-                    return LRESULT(0);
+                // 工具箱 · 磁盘分区：点分区条 / 明细行直接选中。
+                if app.page == state::PAGE_TOOLBOX {
+                    if let Some((k, _src)) = app.pt_part_at(x, y) {
+                        app.pressed = None;
+                        app.kbd = false;
+                        app.adv_text_focus = None;
+                        app.pt_hover = None;
+                        let _ = app.do_action(Action::PtSelect(k));
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
                 }
                 if let Some(id) = app.hit(x, y) {
                     // 点到输入框以外的任何元素都立即失焦。
@@ -783,14 +920,6 @@ pub(crate) unsafe extern "system" fn wndproc(
                         app.dd_open = None;
                         app.move_menu = false;
                         app.queue_open = false;
-                        // 取消点击固定的分区浮层；再次点击同一分区或点空白同样会取消。
-                        app.hw_pinned = None;
-                        app.hw_press = None;
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                    // 点分区之外的空白取消固定浮层（点在正常按钮上由按钮动作自行处理）。
-                    if app.hw_pinned.is_some() {
-                        app.hw_pinned = None;
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                 }
@@ -799,15 +928,6 @@ pub(crate) unsafe extern "system" fn wndproc(
         }
         WM_LBUTTONUP => {
             if let Some(app) = app_of(hwnd) {
-                if let Some(part) = app.hw_press.take() {
-                    let _ = ReleaseCapture();
-                    let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
-                    if app.hw_part_at(x, y) == Some(part) {
-                        app.toggle_hw_pin(part);
-                    }
-                    let _ = InvalidateRect(hwnd, None, false);
-                    return LRESULT(0);
-                }
                 if app.sbar_drag.take().is_some() {
                     let _ = ReleaseCapture();
                     let _ = InvalidateRect(hwnd, None, false);
@@ -853,6 +973,54 @@ pub(crate) unsafe extern "system" fn wndproc(
                 }
                 let delta = (wparam.0 >> 16) as i16 as i32;
                 let t = theme::LIGHT.scaled(ui_dpi(hwnd));
+                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                    if app.pt_modal_dd.is_some() {
+                        if app.pt_busy {
+                            return LRESULT(0);
+                        }
+                        let mut pt = POINT {
+                            x: lparam.0 as i16 as i32,
+                            y: (lparam.0 >> 16) as i16 as i32,
+                        };
+                        let _ = ScreenToClient(hwnd, &mut pt);
+                        let in_dd = app.pt_modal_dd_rect.is_some_and(|r| {
+                            pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+                        });
+                        if in_dd && app.pt_dd_scroll_max > 0 {
+                            let step = -delta.signum();
+                            if app.pt_dd_scroll_by(step) {
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            return LRESULT(0);
+                        }
+                        let _ = app.pt_dd_close();
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
+                    if app.pt_busy {
+                        return LRESULT(0);
+                    }
+                    let mut pt = POINT {
+                        x: lparam.0 as i16 as i32,
+                        y: (lparam.0 >> 16) as i16 as i32,
+                    };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    let inside = app.pt_modal_scroll_rect.is_some_and(|r| {
+                        pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+                    });
+                    if inside {
+                        let step = t.px(48);
+                        if let Some(m) = app.pt_modal.as_mut() {
+                            let max = m.max_scroll.max(0);
+                            m.scroll = (m.scroll - delta.signum() * step).clamp(0, max);
+                        }
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
+                }
+                if app.page == state::PAGE_TOOLBOX && app.pt_busy {
+                    return LRESULT(0);
+                }
                 if app.adv_confirm {
                     let step = t.px(48);
                     let max = app.adv_confirm_max.max(0);
@@ -883,6 +1051,19 @@ pub(crate) unsafe extern "system" fn wndproc(
                         && ly >= a.rect.top
                         && ly < a.rect.bottom
                 };
+                if app.page == state::PAGE_TOOLBOX {
+                    let log_hit = app.pt_banner_log_rect.is_some_and(|r| {
+                        pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+                    });
+                    if log_hit && app.pt_log_max > 0 {
+                        let step = t.px(28);
+                        app.pt_banner_log_scroll = (app.pt_banner_log_scroll
+                            - delta.signum() * step)
+                            .clamp(0, app.pt_log_max);
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
+                }
                 if app.queue_open {
                     let r = app.queue_rect;
                     if lx >= r.left && lx < r.right && ly >= r.top && ly < r.bottom {
@@ -920,6 +1101,9 @@ pub(crate) unsafe extern "system" fn wndproc(
                     app.scroll = (app.scroll - delta.signum() * step).clamp(0, max);
                 }
                 app.hw_hover = None;
+                if app.page == state::PAGE_TOOLBOX {
+                    app.pt_hover = None;
+                }
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -1010,6 +1194,168 @@ pub(crate) unsafe extern "system" fn wndproc(
                     }
                     return LRESULT(0);
                 }
+                // 工具箱 · 磁盘分区：模态优先（Tab 焦点锁在模态内 / Esc 关闭 / Enter 主按钮）。
+                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                    match key {
+                        VK_TAB => {
+                            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                            app.kbd = true;
+                            if let Some(start) = app.pt_modal_elem_start {
+                                app.cycle_focus_range(start, app.elems.len(), !shift);
+                                app.pt_sync_text_focus();
+                            }
+                        }
+                        VK_ESCAPE => {
+                            let _ = app.do_action(Action::PtCloseModal);
+                        }
+                        VK_RETURN => {
+                            let enabled = match (app.pt_modal.as_ref(), app.pt_view.as_ref()) {
+                                (Some(m), Some(v)) => !app.pt_busy && m.primary_enabled(v),
+                                _ => false,
+                            };
+                            if enabled {
+                                let level2 = app
+                                    .pt_modal
+                                    .as_ref()
+                                    .is_some_and(|m| m.level == 2);
+                                let act = if level2 {
+                                    Action::PtRun
+                                } else {
+                                    Action::PtConfirm
+                                };
+                                let _ = app.do_action(act);
+                            }
+                        }
+                        _ => {}
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+                if app.page == state::PAGE_TOOLBOX && app.pt_sub {
+                    if app.pt_busy {
+                        return LRESULT(0);
+                    }
+                    match key {
+                        VK_TAB => {
+                            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                            app.kbd = true;
+                            if let Some((start, end)) = app.pt_sub_elem_range {
+                                app.cycle_focus_range(start, end, !shift);
+                            } else {
+                                app.cycle_focus(!shift);
+                            }
+                        }
+                        VK_ESCAPE => {
+                            let _ = app.do_action(Action::PtBack);
+                        }
+                        VK_UP | VK_DOWN => {
+                            let keys: Vec<PtKey> = app
+                                .pt_view
+                                .as_ref()
+                                .map(|v| {
+                                    let mut out = Vec::new();
+                                    for d in &v.disks {
+                                        if d.removable || d.layout_failed || d.dynamic {
+                                            continue;
+                                        }
+                                        for p in &d.parts {
+                                            out.push(p.key);
+                                        }
+                                    }
+                                    out
+                                })
+                                .unwrap_or_default();
+                            if !keys.is_empty() {
+                                let cur = app
+                                    .pt_key
+                                    .and_then(|k| keys.iter().position(|x| *x == k));
+                                let next = match (cur, key) {
+                                    (Some(i), VK_DOWN) => (i + 1).min(keys.len() - 1),
+                                    (Some(i), _) => i.saturating_sub(1),
+                                    (None, VK_DOWN) => 0,
+                                    (None, _) => keys.len() - 1,
+                                };
+                                if cur != Some(next) {
+                                    let _ = app.do_action(Action::PtSelect(keys[next]));
+                                }
+                            }
+                        }
+                        VK_RETURN | VK_SPACE => {
+                            // 焦点在子页按钮 / 链接 / 分区行上时先按其语义处理；
+                            // 无焦点时回退到当前选中分区行（默认动作排除危险操作）。
+                            let focused = app.focus.and_then(|id| {
+                                let in_range = app
+                                    .pt_sub_elem_range
+                                    .is_some_and(|(s, e)| id >= s && id < e);
+                                if in_range && app.elems.get(id).is_some_and(|e| e.enabled) {
+                                    Some(id)
+                                } else {
+                                    None
+                                }
+                            });
+                            let mut generic_focus: Option<usize> = None;
+                            let mut row_key: Option<PtKey> = None;
+                            if let Some(id) = focused {
+                                let kind = app.elems.get(id).map(|e| e.kind);
+                                if let Some(ElemKind::Act(Action::PtSelect(k))) = kind {
+                                    // 键盘 Enter/Space 用于确认当前行，不做同项 toggle 取消固定。
+                                    if app.pt_key != Some(k) {
+                                        let _ = app.activate(id);
+                                    }
+                                    row_key = Some(k);
+                                } else {
+                                    generic_focus = Some(id);
+                                }
+                            } else {
+                                row_key = app.pt_key;
+                            }
+                            if let Some(id) = generic_focus {
+                                let kind = app.elems.get(id).map(|e| e.kind);
+                                if let Some(target) = nav_target(kind) {
+                                    if target != app.page && !confirm_leave(hwnd, app, target) {
+                                        return LRESULT(0);
+                                    }
+                                }
+                                if let Some(ElemKind::Act(a)) = kind {
+                                    if a.is_platform() {
+                                        platform_action(hwnd, app, a);
+                                    }
+                                }
+                                if app.activate(id) {
+                                    sync_timers(hwnd, app);
+                                    if let Some(ElemKind::Act(a)) = kind {
+                                        post_action(hwnd, app, a);
+                                    }
+                                }
+                            } else if let Some(k) = row_key {
+                                let mut open: Option<Action> = None;
+                                if let Some(view) = app.pt_view.as_ref() {
+                                    if let Some((disk, p)) = view.find_part(k) {
+                                        if disk.removable || disk.layout_failed || disk.dynamic {
+                                            // 这些盘没有可操作分区。
+                                        } else if p.is_unalloc() {
+                                            if create_block_reason(disk, p).is_none() {
+                                                open = Some(Action::PtOpen(PtOpKind::Create, p.key));
+                                            }
+                                        } else if let Some(a) =
+                                            data_actions(disk, p, view.pe)
+                                                .into_iter()
+                                                .find(|a| a.ok && !a.danger)
+                                        {
+                                            open = Some(Action::PtOpen(a.kind.op(), p.key));
+                                        }
+                                    }
+                                }
+                                if let Some(a) = open {
+                                    let _ = app.do_action(a);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 match key {
                     VK_TAB => {
                         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -1072,6 +1418,17 @@ pub(crate) unsafe extern "system" fn wndproc(
         }
         WM_CHAR => {
             if let Some(app) = app_of(hwnd) {
+                // 工具箱 · 磁盘分区模态：输入框（含退格）经 pt_handle_char 进入草稿。
+                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                    if !app.pt_busy {
+                        if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                            if app.pt_handle_char(ch) {
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 if app.adv_confirm || app.hw_sys_open {
                     return LRESULT(0);
                 }
@@ -1141,6 +1498,16 @@ pub(crate) unsafe extern "system" fn wndproc(
         WM_QUERYENDSESSION => {
             // 关机/注销前同样必须先终止 PE 部署；部署中不允许系统结束本会话。
             if let Some(app) = app_of(hwnd) {
+                // 磁盘分区操作正在写盘：不允许关机/注销打断。
+                if app.pt_busy {
+                    let _ = MessageBoxW(
+                        hwnd,
+                        w!("磁盘分区操作正在执行并写入目标磁盘，不能关机或重启。\n\n请等待操作完成后再试。"),
+                        w!("Palingenesis"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    return LRESULT(0);
+                }
                 // 桌面端已就绪并正在调用自己的重启时（pe_restarting）放行；
                 // 其它关机/重启请求一律要求先撤销 PE 引导或等部署停止。
                 let desktop_pending = app.pe_setup_locks_close() && !app.pe_restarting;
@@ -1178,6 +1545,20 @@ pub(crate) unsafe extern "system" fn wndproc(
             // 关窗统一安全收尾：先按统一活动任务表确认（备份 / PE 准备 / 下载 / PE 写盘 / 还原…），
             // 再取消并等待所有可取消的后台 worker / 子进程退出，最后才 DestroyWindow。
             if let Some(app) = app_of(hwnd) {
+                // 磁盘分区操作正在写盘：窗口锁定，必须等操作完成。
+                if app.pt_busy {
+                    let _ = MessageBoxW(
+                        hwnd,
+                        w!("磁盘分区操作正在执行并写入目标磁盘，窗口已锁定，不能关闭。\n\n请等待操作完成后再关闭窗口。"),
+                        w!("Palingenesis"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    return LRESULT(0);
+                }
+                // 磁盘分区模态打开时窗口同样锁定（由模态内取消/返回退出）。
+                if app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some() {
+                    return LRESULT(0);
+                }
                 if app.qa_sim {
                     // QA 视觉模拟没有真实后台任务：直接关闭，不进入取消/清理流程。
                     app.save_dl();
@@ -1348,6 +1729,16 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     app.sbar_pe = None;
     app.sbar_log = None;
     app.dl_chip = None;
+    // 工具箱 · 磁盘分区：命中区与屏幕矩形每帧重建。
+    app.pt_hits.clear();
+    app.pt_banner_rect = None;
+    app.pt_banner_log_rect = None;
+    app.pt_log_max = 0;
+    app.pt_modal_rect = None;
+    app.pt_modal_scroll_rect = None;
+    app.pt_modal_elem_start = None;
+    app.pt_sub_elem_range = None;
+    app.pt_modal_dd_rect = None;
 
     let c = Canvas::begin(hdc, w, h, dpi);
     c.set_dark_theme(t.is_dark);
@@ -1371,6 +1762,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         && !app.hw_pending
     {
         app.hw_pending = true;
+        app.hw_gen = app.hw_gen.wrapping_add(1);
+        let gen = app.hw_gen;
         let hwnd_raw = hwnd.0 as isize;
         std::thread::spawn(move || {
             let snap = palingenesis_core::hw::probe();
@@ -1416,7 +1809,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 let _ = PostMessageW(
                     HWND(hwnd_raw as *mut std::ffi::c_void),
                     WM_APP_HW,
-                    WPARAM(0),
+                    WPARAM(gen as usize),
                     LPARAM(ptr as isize),
                 );
             }
@@ -1906,8 +2299,15 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     let _ = ScreenToClient(hwnd, &mut pt);
+    // 模态 / 写盘锁定期间标题栏被整窗遮罩覆盖，不绘制 hover。
+    let titlebar_locked = app.page == state::PAGE_TOOLBOX
+        && (app.pt_modal.is_some() || app.pt_busy);
     for (i, b) in btns.iter().enumerate() {
-        let hovered = pt.x >= b.left && pt.x < b.right && pt.y >= b.top && pt.y < b.bottom;
+        let hovered = !titlebar_locked
+            && pt.x >= b.left
+            && pt.x < b.right
+            && pt.y >= b.top
+            && pt.y < b.bottom;
         let is_close = i == 1;
         if hovered {
             let bg = if is_close { t.danger } else { t.line };
@@ -1929,10 +2329,24 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         }
     }
 
+    // 工具箱 · 磁盘分区：两级确认模态（含下拉浮层），整窗遮罩（含标题栏），画在标题栏之上。
+    let full_area = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    screens::pt_modal(app, &c, &t, &full_area);
+
     // ---- 焦点环（仅键盘导航时显示，半径随控件）----
     if app.kbd {
+        let modal_locked =
+            app.page == state::PAGE_TOOLBOX && app.pt_modal.is_some();
         if let Some(id) = app.focus {
-            if let Some(e) = app.elems.get(id) {
+            let focus_in_modal = !modal_locked
+                || app.pt_modal_elem_start.is_some_and(|s| id >= s);
+            if focus_in_modal {
+                if let Some(e) = app.elems.get(id) {
                 // 步进器借整块控件外框画环，避免焦点环横切中间的分隔线
                 let src = match e.kind {
                     ElemKind::StepBtn(_, ctrl) => ctrl,
@@ -1956,6 +2370,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 };
                 if r.bottom > view.top - 8 && r.top < h {
                     c.focus_ring(&r, radius, t.accent);
+                }
                 }
             }
         }

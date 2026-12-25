@@ -19,7 +19,10 @@ mod about;
 
 mod settings;
 
+#[allow(dead_code)]
 mod toolbox;
+mod toolbox_partition;
+pub(crate) use toolbox_partition::pt_modal;
 
 mod backup;
 pub(crate) use backup::BK_SIZE_GB;

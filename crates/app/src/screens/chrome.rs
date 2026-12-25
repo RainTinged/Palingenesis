@@ -683,7 +683,7 @@ pub unsafe fn draw_content(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) ->
             PAGE_BACKUP => backup::backup(app, c, t, w),
             PAGE_DOWNLOAD => download::download(app, c, t, w),
             PAGE_PEWRITE => start(app, c, t, w),
-            PAGE_TOOLBOX => toolbox::toolbox(app, c, t, w),
+            PAGE_TOOLBOX => toolbox_partition::toolbox(app, c, t, w),
             PAGE_SETTINGS => settings::settings(app, c, t, w),
             _ => about::about(app, c, t, w),
         }

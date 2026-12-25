@@ -79,10 +79,6 @@ const DRIVE_BLUE_B: u32 = rgb(0x78, 0x98, 0xB3);
 const DRIVE_GREY_A: u32 = rgb(0xC3, 0xC7, 0xCA);
 const DRIVE_GREY_B: u32 = rgb(0xA8, 0xAF, 0xB5);
 
-const TIP_BG: u32 = rgb(0x13, 0x26, 0x3A);
-const TIP_INK: u32 = rgb(0xF2, 0xF8, 0xFC);
-const TIP_META: u32 = rgb(0xB9, 0xCD, 0xDC);
-
 const SHEEN_BLUE: u32 = rgb(0x77, 0xAE, 0xFF);
 const SHEEN_CYAN: u32 = rgb(0xC4, 0xEF, 0xFA);
 
@@ -2111,8 +2107,6 @@ struct SegView {
     name: String,
     cap: String,
     raw: u64,
-    tip_title: String,
-    tip_meta: String,
 }
 
 struct PartView {
@@ -2128,8 +2122,6 @@ struct PartView {
     bl_kind: u8,
     status: String,
     warn: bool,
-    tip_title: String,
-    tip_meta: String,
 }
 
 struct DiskView {
@@ -2204,9 +2196,11 @@ fn disk_views(s: &Snapshot, item: Option<&InstalledOs>) -> Vec<DiskView> {
             let tag = p.label.clone().unwrap_or_default();
             let data_like = matches!(kind, PartKind::System | PartKind::Data);
             let low = data_like && p.free.map(|f| f < 20 * (1 << 30)).unwrap_or(false);
+            let encrypted = p.locked || p.bitlocker == Some(true);
+            // 与分区页状态列保持一致：已创建好的普通分区不再留空，统一显示「正常」。
             let status = if is_cur {
                 "当前系统".to_string()
-            } else if p.locked {
+            } else if encrypted {
                 "已锁定".to_string()
             } else if low {
                 "空间紧张".to_string()
@@ -2215,32 +2209,12 @@ fn disk_views(s: &Snapshot, item: Option<&InstalledOs>) -> Vec<DiskView> {
             } else if kind == PartKind::Esp {
                 "引导分区".to_string()
             } else {
-                String::new()
+                "正常".to_string()
             };
             let (bl, bl_kind) = match p.bitlocker {
                 Some(true) => ("已加密".to_string(), 2),
                 Some(false) => ("未加密".to_string(), 1),
                 None => ("—".to_string(), 0),
-            };
-            let tip_title = if !tag.is_empty() {
-                format!("{name} {tag}")
-            } else if kind == PartKind::Esp {
-                format!("{name} 引导分区")
-            } else if kind == PartKind::Msr {
-                "MSR 保留分区".to_string()
-            } else if kind == PartKind::Recovery {
-                "恢复分区".to_string()
-            } else {
-                name.clone()
-            };
-            let tip_meta = if p.locked {
-                format!("{cap} · 已锁定")
-            } else if let Some(f) = p.free {
-                format!("{cap} · 可用 {}", cap_text(f))
-            } else if let Some(fs) = p.fs.as_ref() {
-                format!("{cap} · {fs}")
-            } else {
-                cap.clone()
             };
             rows.push(PartView {
                 id,
@@ -2254,9 +2228,7 @@ fn disk_views(s: &Snapshot, item: Option<&InstalledOs>) -> Vec<DiskView> {
                 bl: bl.clone(),
                 bl_kind,
                 status: status.clone(),
-                warn: is_cur || p.locked || low,
-                tip_title: tip_title.clone(),
-                tip_meta: tip_meta.clone(),
+                warn: is_cur || encrypted || low,
             });
             segs.push(SegView {
                 part: id,
@@ -2264,8 +2236,6 @@ fn disk_views(s: &Snapshot, item: Option<&InstalledOs>) -> Vec<DiskView> {
                 name,
                 cap,
                 raw: p.size,
-                tip_title,
-                tip_meta,
             });
         }
         if d.unallocated > d.size / 100 {
@@ -2275,10 +2245,8 @@ fn disk_views(s: &Snapshot, item: Option<&InstalledOs>) -> Vec<DiskView> {
                 part: id,
                 color: sem::OTH,
                 name: "未分配".to_string(),
-                cap: cap.clone(),
+                cap,
                 raw: d.unallocated,
-                tip_title: "未分配空间".to_string(),
-                tip_meta: cap,
             });
         }
         let note = if d.layout_failed {
@@ -2504,7 +2472,6 @@ unsafe fn draw_bar(
     anim: bool,
     p: f32,
     hover: Option<u64>,
-    pinned: Option<u64>,
 ) {
     let h = z(t, 13);
     let gap = fit_gap(d.segs.len(), w, z(t, 2));
@@ -2520,10 +2487,8 @@ unsafe fn draw_bar(
         // alloc_widths 保证 Σwidth+gaps ≤ w；0 宽分段不再被 max(1) 重新撑宽。
         let fw = widths[i].max(0);
         let full_rc = rc(sx, y, fw, h);
-        // 链接行也使用同一个悬停 id；悬停段略抬高，点击固定后再加强调描边。
+        // 链接行也使用同一个悬停 id；悬停仅提亮色段，不改高度、不描边。
         let hovered = hover == Some(s.part);
-        let selected = pinned == Some(s.part);
-        let active = hovered || selected;
         let q = if anim {
             let delay = 0.08 + i as f32 * 0.065;
             ease((p - delay) / 0.46)
@@ -2532,44 +2497,20 @@ unsafe fn draw_bar(
         };
         let aw = ((fw as f32) * q).round() as i32;
         if aw > 0 {
-            let ah = if active { h + z(t, 3) } else { h };
-            let ay = y - (ah - h) / 2;
-            let top = brighten(
-                s.color,
-                if selected {
-                    1.20
-                } else if hovered {
-                    1.18
-                } else {
-                    1.13
-                },
-            );
+            let top = brighten(s.color, if hovered { 1.18 } else { 1.13 });
             c.round_rect_gradient(
-                &rc(sx, ay, aw.max(1), ah),
+                &rc(sx, y, aw.max(1), h),
                 z(t, 4),
                 top,
                 s.color,
                 (0.0, 0.0),
                 (0.0, 1.0),
             );
-            if selected {
-                c.round_stroke(&rc(sx, ay, aw.max(1), ah), t.accent, z(t, 4), z(t, 2));
-            }
         }
         if fw > 0 {
-            let tip_rc = if active {
-                rc(sx, y - z(t, 2), fw, h + z(t, 3))
-            } else {
-                full_rc
-            };
             app.hw_hits.push(HwHit {
                 part: s.part,
-                rc: tip_rc,
-                bar_left: x,
-                bar_right: x + w,
-                color: s.color,
-                title: s.tip_title.clone(),
-                meta: s.tip_meta.clone(),
+                rc: full_rc,
             });
         }
         sx += fw + gap;
@@ -2717,7 +2658,6 @@ unsafe fn draw_table(
     y: i32,
     w: i32,
     hover: Option<u64>,
-    pinned: Option<u64>,
 ) -> i32 {
     let hdr_h = z(t, 30);
     let row_h = z(t, 38);
@@ -2774,22 +2714,7 @@ unsafe fn draw_table(
             );
         }
         let hovered = hover == Some(row.id);
-        let selected = pinned == Some(row.id);
-        if selected {
-            // 点击固定：整行浅蓝底 + 强调描边 + 更粗的蓝条，和普通悬停明显区分。
-            c.round_rect(
-                &rc(x + z(t, 2), ry + 1, w - z(t, 4), row_h - 2),
-                t.accent_soft,
-                t.accent_line,
-                z(t, 6),
-            );
-            c.round_rect(
-                &rc(x + z(t, 4), ry + z(t, 5), z(t, 4), row_h - z(t, 10)),
-                t.accent,
-                t.accent,
-                z(t, 2),
-            );
-        } else if hovered {
+        if hovered {
             c.round_rect(
                 &rc(x + z(t, 2), ry + 1, w - z(t, 4), row_h - 2),
                 t.card,
@@ -2813,16 +2738,9 @@ unsafe fn draw_table(
             dot / 2,
         );
         let mut tx = p_x + z(t, 2) + dot + z(t, 6);
-        // 分区名 + 卷标只能占当前列左侧的可用宽度，必须给容量列（以及选中时的
-        // 「已固定」胶囊）留出空位。旧实现按实际字宽一路向右画，长卷标会压到容量列。
-        let pinned_pw = if selected {
-            let tag = "已固定";
-            let tfs = z(t, 11);
-            c.measure(tag, tfs, W_STRONG).cx + z(t, 14)
-        } else {
-            0
-        };
-        let text_right = x_size - col_gap - if selected { pinned_pw + z(t, 6) } else { 0 };
+        // 分区名 + 卷标只能占当前列左侧的可用宽度，必须给容量列留出空位。
+        // 旧实现按实际字宽一路向右画，长卷标会压到容量列。
+        let text_right = x_size - col_gap;
         let avail_w = (text_right - tx).max(0);
         let name_w = c.measure(&row.name, nfs, W_STRONG).cx;
         let tag_fs = z(t, 12);
@@ -2885,24 +2803,6 @@ unsafe fn draw_table(
                     false,
                 );
             }
-        }
-        if selected {
-            let tag = "已固定";
-            let tfs = z(t, 11);
-            let pw = pinned_pw;
-            let ph = z(t, 20);
-            let pr = rc(x_size - col_gap - pw, ry + (row_h - ph) / 2, pw, ph);
-            c.round_rect(&pr, t.accent, t.accent, z(t, 6));
-            let pb = box_base(c, pr.top, ph, tfs, W_STRONG, false);
-            c.text_baseline(
-                pr.left + z(t, 7),
-                pb,
-                tag,
-                t.accent_ink,
-                tfs,
-                W_STRONG,
-                false,
-            );
         }
         let nfs2 = z(t, 12);
         let mini_b = box_base(c, ry, row_h, nfs2, W_BODY, false);
@@ -2977,11 +2877,6 @@ unsafe fn draw_table(
         app.hw_hits.push(HwHit {
             part: row.id,
             rc: rc(x + z(t, 2), ry, w - z(t, 4), row_h),
-            bar_left: x,
-            bar_right: x + w,
-            color: row.color,
-            title: row.tip_title.clone(),
-            meta: row.tip_meta.clone(),
         });
     }
     let _ = st_col;
@@ -3006,7 +2901,6 @@ unsafe fn draw_disk_card(
     anim: bool,
     p: f32,
     hover: Option<u64>,
-    pinned: Option<u64>,
 ) -> i32 {
     let pad_x = z(t, 16);
     let pad_top = z(t, 15);
@@ -3086,10 +2980,9 @@ unsafe fn draw_disk_card(
         anim,
         p,
         hover,
-        pinned,
     );
     draw_legend(c, t, d, pad_x, leg_y, w - pad_x * 2);
-    draw_table(app, c, t, d, pad_x, table_y, w - pad_x * 2, hover, pinned);
+    draw_table(app, c, t, d, pad_x, table_y, w - pad_x * 2, hover);
     draw_sheen(c, t, &r, anim, p, 0.06, SHEEN_BLUE, 28);
     card_h
 }
@@ -3405,152 +3298,6 @@ unsafe fn draw_skeleton(c: &Canvas, t: &Theme, w: i32, y0: i32) -> i32 {
     let hw = c.measure(hint, hfs, W_BODY).cx;
     c.text((w - hw) / 2, y, hint, t.ink3, hfs, W_BODY);
     y + line_h(c, hint, hfs, W_BODY)
-}
-
-/// 浮层位置：纵向固定在分段条上方（按 `bar_top/bar_bottom`），横向以 `px` 为锚点居中。
-/// 无论鼠标移动到哪里，浮层左右都不能超出该磁盘状态条的整体范围 `[bar_left, bar_right]`；
-/// 分段条上方空间不足时翻到该条下方（仍与鼠标纵向位置无关）。
-fn tooltip_pos(
-    px: i32,
-    bar_left: i32,
-    bar_right: i32,
-    bar_top: i32,
-    bar_bottom: i32,
-    tw: i32,
-    th: i32,
-    top_edge: i32,
-    above: i32,
-    below: i32,
-) -> (i32, i32) {
-    let max_x = (bar_right - tw).max(bar_left);
-    let x = (px - tw / 2).clamp(bar_left, max_x);
-    let mut y = bar_top - th - above;
-    if y < top_edge {
-        y = bar_bottom + below;
-    }
-    (x, y)
-}
-
-/// 浮层水平锚点：悬停条形段时 = 鼠标 x；悬停明细行或点击固定时 = 分段条左缘（居中后左缘对齐）。
-fn tooltip_anchor_x(pointer_x: i32, follow_pointer: bool, seg_left: i32, tw: i32) -> i32 {
-    if follow_pointer {
-        pointer_x
-    } else {
-        seg_left + tw / 2
-    }
-}
-
-unsafe fn draw_tooltip(
-    app: &AppState,
-    c: &Canvas,
-    t: &Theme,
-    _w: i32,
-    hover: Option<u64>,
-    pinned: Option<u64>,
-) {
-    let Some(id) = pinned.or(hover) else { return };
-    let Some(h) = app.hw_hits.iter().find(|h| h.part == id) else {
-        return;
-    };
-    let fs = z(t, 12);
-    let title_w = c.measure(&h.title, fs, W_STRONG).cx;
-    let meta_w = c.measure(&h.meta, fs, W_BODY).cx;
-    let dot = z(t, 7);
-    let pad = z(t, 10);
-    let pinned_mode = pinned.is_some();
-    // 普通悬停不加任何操作提示；只有真正选中固定后才显示「已固定」。
-    let hint = "已固定";
-    let hfs = z(t, 11);
-    let hint_w = if pinned_mode {
-        c.measure(hint, hfs, W_STRONG).cx
-    } else {
-        0
-    };
-    let fixed_no_text =
-        pad * 2 + dot + z(t, 6) + z(t, 6) + if pinned_mode { z(t, 10) + hint_w } else { 0 };
-    let full_tw = fixed_no_text + title_w + meta_w;
-    // 长卷标会拼进 tip_title：浮层最大不超过所属磁盘条宽度，标题与元信息各自省略；
-    // 旧实现按全文无限加宽，tooltip 会越出卡片/视口甚至盖住相邻内容。
-    let max_tw = (h.bar_right - h.bar_left).max(z(t, 120));
-    let tw = full_tw.min(max_tw);
-    let (title_room, meta_room) = if full_tw <= max_tw {
-        (title_w, meta_w)
-    } else {
-        let inner = (tw - fixed_no_text).max(0);
-        let ell_title = c.measure("…", fs, W_STRONG).cx;
-        let title_min = (ell_title + z(t, 28)).min(inner);
-        let meta_room = meta_w.min((inner - title_min).max(0));
-        (inner - meta_room, meta_room)
-    };
-    let th = z(t, 30);
-    // hw_pointer 是内容坐标。h 是同一分区先登记的条形段命中项：
-    // 纵向固定用它的 top/bottom；横向只有鼠标正落在条形段上、且未点击固定时才跟随鼠标，
-    // 在下方明细行里左右移动或已固定时，x 固定在该分段条左缘。
-    let (px, py) = app.hw_pointer;
-    let valid_pointer = px > 0 || py > 0;
-    let pointer_on_bar = pinned.is_none()
-        && valid_pointer
-        && px >= h.rc.left
-        && px < h.rc.right
-        && py >= h.rc.top
-        && py < h.rc.bottom;
-    let anchor_x = tooltip_anchor_x(px, pointer_on_bar, h.rc.left, tw);
-    // 浮层与分段条贴得更近：上方 4 + 悬停段抬起的 2 逻辑 px；翻到下方时 6。
-    // 横向夹紧到该磁盘状态条的左右边界，而不是整页边界。
-    let (x, y) = tooltip_pos(
-        anchor_x,
-        h.bar_left,
-        h.bar_right,
-        h.rc.top,
-        h.rc.bottom,
-        tw,
-        th,
-        z(t, 3),
-        z(t, 4),
-        z(t, 6),
-    );
-    let tr = rc(x, y, tw, th);
-    c.round_rect(
-        &tr,
-        TIP_BG,
-        if pinned_mode { ARC_CYAN } else { TIP_BG },
-        z(t, 6),
-    );
-    c.round_rect(
-        &rc(x + pad, y + (th - dot) / 2, dot, dot),
-        h.color,
-        h.color,
-        dot / 2,
-    );
-    let base = box_base(c, y, th, fs, W_STRONG, false);
-    let mut tx = x + pad + dot + z(t, 6);
-    c.text_baseline_ellipsis(
-        &rc(tx, y, title_room, th),
-        base,
-        &h.title,
-        TIP_INK,
-        fs,
-        W_STRONG,
-        false,
-    );
-    tx += title_room + z(t, 6);
-    if meta_room > 0 {
-        c.text_baseline_ellipsis(
-            &rc(tx, y, meta_room, th),
-            base,
-            &h.meta,
-            TIP_META,
-            fs,
-            W_BODY,
-            false,
-        );
-    }
-    if pinned_mode {
-        tx += meta_room + z(t, 10);
-        // 提示用独立居中基线，比主文案小一档也仍垂直居中。
-        let hb = box_base(c, y, th, hfs, W_STRONG, false);
-        c.text_baseline(tx, hb, hint, ARC_CYAN, hfs, W_STRONG, false);
-    }
 }
 
 /// PE 多系统切换弹层：选择要在硬件信息页查看的已安装系统。
@@ -3914,29 +3661,6 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
     };
     #[cfg(not(debug_assertions))]
     let hover = app.hw_hover;
-    #[cfg(debug_assertions)]
-    let pinned = {
-        let mut p = app.hw_pinned;
-        // QA：--hw-pin-current 模拟“点击固定当前系统分区”，便于截图核对固定态。
-        if std::env::args().any(|a| a == "--hw-pin-current") {
-            if let Some(id) = current_part {
-                p = Some(id);
-            }
-        }
-        p
-    };
-    #[cfg(not(debug_assertions))]
-    let pinned = app.hw_pinned;
-    // QA：--hw-pointer X,Y 在每个 QA 帧固定鼠标内容坐标，避免实机光标移动影响截图。
-    #[cfg(debug_assertions)]
-    if let Some(pos) = std::env::args().position(|a| a == "--hw-pointer") {
-        if let Some((x, y)) = std::env::args().nth(pos + 1).and_then(|v| {
-            let (a, b) = v.split_once(',')?;
-            Some((a.parse::<i32>().ok()?, b.parse::<i32>().ok()?))
-        }) {
-            app.hw_pointer = (x, y);
-        }
-    }
 
     let (hero, cpu, fw, mem, disk) = bento_rects(t, w, y);
     draw_hero(app, c, t, s, item, &hero, anim, p, 0.0, orbit_deg);
@@ -3954,26 +3678,11 @@ pub unsafe fn draw(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32 {
         y += draw_empty(c, t, w, y, denied);
     } else {
         for d in &views {
-            let h = draw_disk_card(app, c, t, d, y, w, anim, p, hover, pinned);
+            let h = draw_disk_card(app, c, t, d, y, w, anim, p, hover);
             y += h + z(t, 12);
         }
     }
     y = draw_removable(app, c, t, s, y, w, anim, p);
-    // QA：--hw-pointer-bar left|right 把调试鼠标放到悬停分段条的左 / 右端内，验证横向跟随与状态条边界夹紧。
-    #[cfg(debug_assertions)]
-    if let Some(pos) = std::env::args().position(|a| a == "--hw-pointer-bar") {
-        if let (Some(id), Some(edge)) = (hover, std::env::args().nth(pos + 1)) {
-            if let Some(hit) = app.hw_hits.iter().find(|h| h.part == id) {
-                let px = if edge == "right" {
-                    hit.rc.right - 1
-                } else {
-                    hit.rc.left + 1
-                };
-                app.hw_pointer = (px, (hit.rc.top + hit.rc.bottom) / 2);
-            }
-        }
-    }
-    draw_tooltip(app, c, t, w, hover, pinned);
     y
 }
 
@@ -3988,8 +3697,6 @@ mod tests {
             name: String::new(),
             cap: String::new(),
             raw,
-            tip_title: String::new(),
-            tip_meta: String::new(),
         }
     }
 
@@ -4288,57 +3995,6 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_x_follows_pointer_while_y_stays_on_bar() {
-        // 参数：锚点 x、状态条左/右、条上/下、浮层宽高、顶部边距、上/下间距。
-        // 鼠标在左侧：x 居中于鼠标，y 固定在分段条上方。
-        assert_eq!(
-            tooltip_pos(140, 18, 750, 450, 463, 200, 30, 3, 4, 6),
-            (40, 416)
-        );
-        // 靠左 / 靠右时只夹紧到该磁盘状态条的左右边界，不能超出条的范围。
-        assert_eq!(
-            tooltip_pos(10, 18, 750, 450, 463, 200, 30, 3, 4, 6),
-            (18, 416)
-        );
-        assert_eq!(
-            tooltip_pos(760, 18, 750, 450, 463, 200, 30, 3, 4, 6),
-            (550, 416)
-        );
-        // 鼠标横向移动，x 跟着走；无论鼠标在哪个明细行（y 不同），浮层 y 都不变。
-        assert_eq!(
-            tooltip_pos(250, 18, 750, 450, 463, 200, 30, 3, 4, 6),
-            (150, 416)
-        );
-        assert_eq!(
-            tooltip_pos(450, 18, 750, 450, 463, 200, 30, 3, 4, 6),
-            (350, 416)
-        );
-        // 分段条太靠上、上方放不下时，翻到该条下方，但仍与鼠标 y 无关。
-        assert_eq!(
-            tooltip_pos(300, 18, 750, 10, 23, 200, 30, 3, 4, 6),
-            (200, 29)
-        );
-    }
-
-    #[test]
-    fn tooltip_x_only_follows_pointer_on_bar_without_pin() {
-        // 悬停条形段且未固定：跟随鼠标 x。
-        let a = tooltip_anchor_x(180, true, 59, 200);
-        assert_eq!(tooltip_pos(a, 18, 750, 450, 463, 200, 30, 3, 4, 6).0, 80);
-        // 悬停明细行（不跟随）与点击固定后：都固定在分段条左缘。
-        let fixed = tooltip_anchor_x(180, false, 59, 200);
-        assert_eq!(
-            tooltip_pos(fixed, 18, 750, 450, 463, 200, 30, 3, 4, 6).0,
-            59
-        );
-        let fixed_far = tooltip_anchor_x(620, false, 59, 200);
-        assert_eq!(
-            tooltip_pos(fixed_far, 18, 750, 450, 463, 200, 30, 3, 4, 6).0,
-            59
-        );
-    }
-
-    #[test]
     fn fit_text_matches_the_old_boundary_for_all_widths() {
         fn reference(c: &Canvas, text: &str, fs: i32, weight: i32, max_w: i32) -> String {
             if max_w <= 0 || text.is_empty() {
@@ -4411,5 +4067,56 @@ mod tests {
             assert_eq!(fit_text(&c, "abc", 12, W_BODY, 0), "");
             assert_eq!(fit_text(&c, "abc", 12, W_BODY, -5), "");
         }
+    }
+
+    #[test]
+    fn disk_rows_status_matches_partition_page() {
+        let part = |kind: PartKind, free: Option<u64>| PartInfo {
+            kind,
+            free,
+            bitlocker: Some(false),
+            ..Default::default()
+        };
+        let mut cur = part(PartKind::Data, Some(200 << 30));
+        cur.current = true;
+        let mut encrypted = part(PartKind::Data, None);
+        encrypted.bitlocker = Some(true);
+        let disk = palingenesis_core::hw::DiskInfo {
+            index: 0,
+            size: 1000 << 30,
+            style: PartStyle::Gpt,
+            parts: vec![
+                part(PartKind::Esp, None),
+                part(PartKind::Msr, None),
+                cur,
+                part(PartKind::Data, Some(500 << 30)),
+                part(PartKind::Data, Some(1 << 30)),
+                part(PartKind::Recovery, None),
+                encrypted,
+            ],
+            ..Default::default()
+        };
+        let snap = Snapshot {
+            disks: vec![disk],
+            ..Default::default()
+        };
+        let views = disk_views(&snap, None);
+        let rows = &views[0].rows;
+        let statuses: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|r| (r.status.as_str(), r.warn))
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                ("引导分区", false),
+                ("正常", false),
+                ("当前系统", true),
+                ("正常", false),
+                ("空间紧张", true),
+                ("WinRE", false),
+                ("已锁定", true),
+            ]
+        );
     }
 }

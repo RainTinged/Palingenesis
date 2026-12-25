@@ -39,8 +39,8 @@ impl AppState {
         None
     }
 
-    /// 硬件页分区条 / 明细行的悬停命中（屏幕坐标）。与可点击的 `hit()` 分开，
-    /// 这样联动不会让鼠标变成手型，也不会干扰按钮命中。
+    /// 硬件页分区条 / 明细行的悬停命中（屏幕坐标），仅用于悬停高亮。
+    /// 与可点击的 `hit()` 分开，这样悬停不会让鼠标变成手型，也不会干扰按钮命中。
     pub fn hw_part_at(&self, x: i32, y: i32) -> Option<u64> {
         if self.hw_sys_open
             || self.page != PAGE_HARDWARE
@@ -57,11 +57,6 @@ impl AppState {
             .rev()
             .find(|h| lx >= h.rc.left && lx < h.rc.right && ly >= h.rc.top && ly < h.rc.bottom)
             .map(|h| h.part)
-    }
-
-    /// 点击分区条 / 明细行：选中并固定浮层；再次点击同一分区则取消选中。
-    pub fn toggle_hw_pin(&mut self, part: u64) {
-        self.hw_pinned = toggled_hw_pin(self.hw_pinned, part);
     }
 
     /// 命中可拖拽滚动条（屏幕坐标）。
@@ -156,6 +151,27 @@ impl AppState {
                     | Action::DlQueue(_)
                     | Action::DlOpenFile(_, _)
                     | Action::DlOpenDir(_, _)
+            )
+        ) || matches!(
+            e.kind,
+            ElemKind::Act(
+                Action::PtEnter
+                    | Action::PtBack
+                    | Action::PtSelect(_)
+                    | Action::PtRefresh
+                    | Action::PtOpen(_, _)
+                    | Action::PtUnletterOpen
+                    | Action::PtCloseModal
+                    | Action::PtModalBack
+                    | Action::PtConfirm
+                    | Action::PtRun
+                    | Action::PtChoice(_)
+                    | Action::PtDdOpen(_)
+                    | Action::PtDdPick(_, _)
+                    | Action::PtFocus(_)
+                    | Action::PtToggle(_)
+                    | Action::PtBannerClose
+                    | Action::PtBannerLog
             )
         );
         if !keep_popup {
@@ -471,6 +487,10 @@ impl AppState {
 
     /// 切页：进下载页记一笔；回安装页由 `sync_install_rescan` 统一重扫 `ISO\`。
     pub(super) fn enter_page(&mut self, p: usize) {
+        // 磁盘分区操作执行中锁定全部导航；也不允许离页触发 pt_reset_leave 破坏执行状态。
+        if self.pt_busy {
+            return;
+        }
         if p != PAGE_INSTALL {
             self.adv_open = false;
             self.clear_adv_confirm();
@@ -483,13 +503,20 @@ impl AppState {
             self.leave_peget_state();
         }
         self.hw_hover = None;
-        self.hw_pinned = None;
-        self.hw_press = None;
         self.hw_hits.clear();
         self.reset_hw_sys_state();
+        self.hw_auto_cancel();
+        if self.page == PAGE_TOOLBOX && p != PAGE_TOOLBOX {
+            self.pt_reset_leave();
+        }
+        if p == PAGE_TOOLBOX && self.page != PAGE_TOOLBOX {
+            self.pt_reset_leave();
+        }
         if p == PAGE_HARDWARE {
             // 每次回硬件页都重读，避免显示离开期间已经变化的磁盘布局。
             self.hw = None;
+            self.hw_pending = false;
+            self.hw_gen = self.hw_gen.wrapping_add(1);
             self.hw_anim_t0 = None;
             self.hw_orbit_t0 = None;
         }
@@ -551,6 +578,10 @@ impl AppState {
     /// 统一的页面切换入口：侧栏 / 页面内按钮（GoPage）都走这里。
     /// 返回 true = 页面确实变了。离开守卫由 UI 层先确认（[leave_guard]）。
     pub fn navigate_page(&mut self, p: usize) -> bool {
+        // busy 期间（磁盘分区真实写盘）不可切页；返回 false 让调用方/UI 保持锁定提示。
+        if self.pt_busy {
+            return false;
+        }
         if p >= PAGES.len() || p == self.page {
             return false;
         }
@@ -585,8 +616,6 @@ impl AppState {
             self.adv_open = false;
             self.clear_adv_confirm();
             self.hw_hover = None;
-            self.hw_pinned = None;
-            self.hw_press = None;
             self.hw_hits.clear();
             self.reset_hw_sys_state();
         } else {
@@ -826,6 +855,7 @@ impl AppState {
             pe_task,
             pe_write,
             restore,
+            pt_op: self.pt_busy(),
         }
     }
 
@@ -1515,19 +1545,23 @@ impl AppState {
                 true
             }
             12 => {
-                // 硬件页：内存卡实时采样。只更新可用容量，不重读 SMBIOS / 磁盘；
+                // 硬件页：内存卡实时采样 + 静默磁盘布局刷新。只更新变化项，
                 // 数值没有变化时返回 false（不重绘），但定时器继续保留。
                 if self.page != PAGE_HARDWARE {
                     return false;
                 }
-                let Some(avail) = palingenesis_core::hw::available_memory() else {
-                    return false;
-                };
-                let Some(hw) = self.hw.as_mut() else {
-                    return false;
-                };
-                let snap = std::sync::Arc::make_mut(hw);
-                apply_live_memory(snap, avail)
+                let mut changed = false;
+                if let Some(avail) = palingenesis_core::hw::available_memory() {
+                    if let Some(hw) = self.hw.as_mut() {
+                        let snap = std::sync::Arc::make_mut(hw);
+                        changed |= apply_live_memory(snap, avail);
+                    }
+                }
+                if self.hw_auto_poll() {
+                    changed = true;
+                }
+                let _ = self.hw_auto_request(false);
+                changed
             }
             13 => {
                 // 主卡轨道弧持续旋转（约 16fps，角度由 hw_orbit_t0 计算）。
@@ -1535,17 +1569,176 @@ impl AppState {
                 self.page == PAGE_HARDWARE && self.hw.is_some() && self.hw_orbit_t0.is_some()
             }
             15 => self.bk_env_tick(),
+            21 => {
+                let mut changed = self.pt_tick();
+                if self.pt_auto_tick() {
+                    changed = true;
+                }
+                changed
+            }
             _ => false,
         }
     }
 
+    fn hw_auto_next_gen(&mut self) -> u32 {
+        self.hw_auto_gen = self.hw_auto_gen.wrapping_add(1);
+        self.hw_auto_gen_atomic
+            .store(self.hw_auto_gen, std::sync::atomic::Ordering::SeqCst);
+        self.hw_auto_gen
+    }
+
+    fn hw_auto_clear_out(&self) {
+        if let Ok(mut g) = self.hw_auto_out.lock() {
+            *g = None;
+        }
+    }
+
+    pub fn hw_auto_cancel(&mut self) {
+        self.hw_auto_gen = self.hw_auto_gen.wrapping_add(1);
+        self.hw_auto_gen_atomic
+            .store(self.hw_auto_gen, std::sync::atomic::Ordering::SeqCst);
+        self.hw_auto_pending = false;
+        self.hw_auto_last = None;
+        self.hw_auto_clear_out();
+    }
+
+    pub fn hw_auto_request(&mut self, force: bool) -> bool {
+        if self.page != PAGE_HARDWARE
+            || self.hw.is_none()
+            || self.hw_pending
+            || self.hw_anim_t0.is_some()
+            || self.hw_sys_open
+            || self.hw_auto_pending
+        {
+            return false;
+        }
+        if !force
+            && self
+                .hw_auto_last
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2))
+        {
+            return false;
+        }
+        let pe = self.hw.as_ref().is_some_and(|s| s.pe);
+        let gen = self.hw_auto_next_gen();
+        self.hw_auto_clear_out();
+        self.hw_auto_pending = true;
+        self.hw_auto_last = Some(std::time::Instant::now());
+        let out = std::sync::Arc::clone(&self.hw_auto_out);
+        let gen_arc = std::sync::Arc::clone(&self.hw_auto_gen_atomic);
+        std::thread::spawn(move || {
+            let msg = if pe {
+                let snap = palingenesis_core::hw::probe();
+                HwAutoOut::Full {
+                    gen,
+                    snapshot: Box::new(snap),
+                }
+            } else {
+                let (disks, unidentified, _diag) = palingenesis_core::hw::probe_disks_only();
+                let volume_count = palingenesis_core::hw::logical_volume_count();
+                HwAutoOut::Disks {
+                    gen,
+                    disks,
+                    unidentified,
+                    volume_count,
+                }
+            };
+            if gen_arc.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Ok(mut g) = out.lock() {
+                if gen_arc.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                    *g = Some(msg);
+                }
+            }
+        });
+        true
+    }
+
+    /// 窗口激活 / 设备变化：丢弃旧结果并立即发起一次静默刷新。
+    pub fn hw_auto_refresh_now(&mut self) -> bool {
+        self.hw_auto_cancel();
+        self.hw_auto_request(true)
+    }
+
+    /// 合并后台静默刷新结果；保留滚动 / 悬停 / 动效状态，不闪骨架屏。
+    pub fn hw_auto_poll(&mut self) -> bool {
+        let out = self.hw_auto_out.lock().ok().and_then(|g| g.clone());
+        let Some(out) = out else {
+            return false;
+        };
+        if out.gen() != self.hw_auto_gen {
+            self.hw_auto_clear_out();
+            return false;
+        }
+        self.hw_auto_clear_out();
+        self.hw_auto_pending = false;
+        if self.page != PAGE_HARDWARE || self.hw_sys_open {
+            return false;
+        }
+        match out {
+            HwAutoOut::Disks {
+                disks,
+                unidentified,
+                volume_count,
+                ..
+            } => {
+                let Some(hw) = self.hw.as_mut() else {
+                    return false;
+                };
+                {
+                    let snap = std::sync::Arc::make_mut(hw);
+                    if snap.disks == disks
+                        && snap.unidentified == unidentified
+                        && snap.volume_count == volume_count
+                    {
+                        return false;
+                    }
+                    snap.disks = disks;
+                    snap.unidentified = unidentified;
+                    snap.volume_count = volume_count;
+                }
+                self.refresh_parts();
+                true
+            }
+            HwAutoOut::Full { snapshot, .. } => {
+                let Some(hw) = self.hw.as_mut() else {
+                    return false;
+                };
+                let next = *snapshot;
+                {
+                    let snap = std::sync::Arc::make_mut(hw);
+                    if snap.disks == next.disks
+                        && snap.unidentified == next.unidentified
+                        && snap.volume_count == next.volume_count
+                        && snap.installed.len() == next.installed.len()
+                    {
+                        return false;
+                    }
+                    snap.disks = next.disks;
+                    snap.unidentified = next.unidentified;
+                    snap.volume_count = next.volume_count;
+                    snap.installed = next.installed;
+                    snap.os = next.os;
+                }
+                self.refresh_parts();
+                true
+            }
+        }
+    }
+
     pub fn cycle_focus(&mut self, forward: bool) {
-        let enabled: Vec<usize> = self
-            .elems
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.enabled)
-            .map(|(i, _)| i)
+        self.cycle_focus_range(0, self.elems.len(), forward);
+    }
+
+    /// 在元素下标范围 `[start, end)` 内循环移动焦点（模态 / 子页焦点锁定）。
+    pub fn cycle_focus_range(&mut self, start: usize, end: usize, forward: bool) {
+        let end = end.min(self.elems.len());
+        if start >= end {
+            return;
+        }
+        let enabled: Vec<usize> = (start..end)
+            .filter(|&i| self.elems[i].enabled)
             .collect();
         if enabled.is_empty() {
             return;

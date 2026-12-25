@@ -296,6 +296,23 @@ pub enum Action {
     StRestoreStart,
     /// 还原空间：返回 / 完成（回首页）
     StRestoreClose,
+    PtEnter,
+    PtBack,
+    PtSelect(PtKey),
+    PtRefresh,
+    PtOpen(PtOpKind, PtKey),
+    PtUnletterOpen,
+    PtCloseModal,
+    PtModalBack,
+    PtConfirm,
+    PtRun,
+    PtChoice(palingenesis_core::partition::InitStyle),
+    PtDdOpen(PtDd),
+    PtDdPick(PtDd, usize),
+    PtFocus(PtTextField),
+    PtToggle(PtCheck),
+    PtBannerClose,
+    PtBannerLog,
 }
 
 impl Action {
@@ -402,12 +419,30 @@ pub struct ScrollArea {
 pub struct HwHit {
     pub part: u64,
     pub rc: RECT,
-    /// 该磁盘分段条的整体左右边界：浮层横向跟随 / 固定都只能落在这段条上方。
-    pub bar_left: i32,
-    pub bar_right: i32,
-    pub color: u32,
-    pub title: String,
-    pub meta: String,
+}
+
+/// 硬件页静默磁盘刷新结果：仅携带磁盘布局与卷数，不重建整份快照。
+#[derive(Debug, Clone)]
+pub enum HwAutoOut {
+    Disks {
+        gen: u32,
+        disks: Vec<palingenesis_core::hw::DiskInfo>,
+        unidentified: usize,
+        volume_count: usize,
+    },
+    /// PE 下磁盘布局与已装系统相关，回退全量 `probe()` 后整体合并关键字段。
+    Full {
+        gen: u32,
+        snapshot: Box<palingenesis_core::hw::Snapshot>,
+    },
+}
+
+impl HwAutoOut {
+    pub fn gen(&self) -> u32 {
+        match self {
+            HwAutoOut::Disks { gen, .. } | HwAutoOut::Full { gen, .. } => *gen,
+        }
+    }
 }
 
 /// 可拖拽滚动条的归属。
@@ -895,14 +930,60 @@ pub struct AppState {
     pub hw_orbit_t0: Option<std::time::Instant>,
     /// 当前悬停的分区 id（由 WM_MOUSEMOVE 更新，硬件页重绘时读取）。
     pub hw_hover: Option<u64>,
-    /// 鼠标在内容坐标系中的位置；分区浮层以此为锚点跟随移动。
-    pub hw_pointer: (i32, i32),
-    /// 被点击固定（选中）的分区 id；有值时浮层固定显示在该分区条上方。
-    pub hw_pinned: Option<u64>,
-    /// 本次左键按下命中的分区 id（等待抬起时确认点击）。
-    pub hw_press: Option<u64>,
     /// 本帧绘制的命中区（滚动坐标变化时重建）。
     pub hw_hits: Vec<HwHit>,
+    /// 全量硬件探测代号：进入页面 / 重扫 / 设备变化后旧结果按代号丢弃。
+    pub hw_gen: u64,
+    /// 硬件页静默磁盘刷新结果槽（后台 `probe_disks_only` → 主线程轮询合并）。
+    pub hw_auto_out: std::sync::Arc<std::sync::Mutex<Option<HwAutoOut>>>,
+    pub hw_auto_gen_atomic: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    pub hw_auto_gen: u32,
+    pub hw_auto_pending: bool,
+    pub hw_auto_last: Option<std::time::Instant>,
+    /// 当前已安装的 Win32 定时器位图（`sync_timers` 只对状态变化的 id 调用
+    /// SetTimer / KillTimer；重复 SetTimer 会重置倒计时，导致长周期定时器饿死）。
+    pub active_timers: std::sync::atomic::AtomicU32,
+    pub pt_sub: bool,
+    pub pt_view: Option<PtView>,
+    pub pt_loading: bool,
+    pub pt_key: Option<PtKey>,
+    pub pt_hover: Option<(PtKey, PtSrc)>,
+    pub pt_hits: Vec<PtHit>,
+    pub pt_modal: Option<PtModal>,
+    pub pt_modal_dd: Option<PtDd>,
+    pub pt_text_focus: Option<PtTextField>,
+    pub pt_banner: Option<PtBanner>,
+    pub pt_banner_log_open: bool,
+    pub pt_banner_log_scroll: i32,
+    pub pt_banner_hover: bool,
+    pub pt_banner_rect: Option<RECT>,
+    pub pt_banner_log_rect: Option<RECT>,
+    pub pt_log_max: i32,
+    pub pt_modal_rect: Option<RECT>,
+    pub pt_modal_scroll_rect: Option<RECT>,
+    /// 本帧模态控件的起始元素下标（Tab 焦点锁在模态内）。
+    pub pt_modal_elem_start: Option<usize>,
+    /// 本帧分区子页控件的元素下标范围 [start, end)（Tab 顺序只含子页控件）。
+    pub pt_sub_elem_range: Option<(usize, usize)>,
+    /// 打开模态前的焦点元素；模态关闭后恢复。
+    pub pt_focus_return: Option<usize>,
+    /// 模态下拉当前滚动行偏移与上限。
+    pub pt_modal_dd_scroll: usize,
+    pub pt_dd_scroll_max: usize,
+    /// 本帧打开的模态下拉面板矩形（滚轮命中用）。
+    pub pt_modal_dd_rect: Option<RECT>,
+    pub pt_out: std::sync::Arc<std::sync::Mutex<Option<PtOut>>>,
+    pub pt_gen_atomic: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    pub pt_task: Option<PtTask>,
+    pub pt_gen: u32,
+    /// 分区页静默自动刷新（独立于 `pt_task` / `pt_loading`，不打断任何交互）。
+    pub pt_auto_out: std::sync::Arc<std::sync::Mutex<Option<PtAutoOut>>>,
+    pub pt_auto_gen_atomic: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    pub pt_auto_gen: u32,
+    pub pt_auto_pending: bool,
+    pub pt_auto_last: Option<std::time::Instant>,
+    pub pt_busy: bool,
+    pub pt_ok_at: Option<std::time::Instant>,
     /// PE 下当前查看的已安装系统下标（对应 Snapshot::installed）。
     pub hw_sys_sel: usize,
     /// PE 多系统切换弹层是否打开。
@@ -1433,6 +1514,7 @@ pub struct ActiveTasks {
     pub pe_task: bool,
     pub pe_write: bool,
     pub restore: bool,
+    pub pt_op: bool,
 }
 
 impl ActiveTasks {
@@ -1445,6 +1527,7 @@ impl ActiveTasks {
             || self.pe_task
             || self.pe_write
             || self.restore
+            || self.pt_op
     }
 
     pub fn summary(&self) -> String {
@@ -1466,6 +1549,9 @@ impl ActiveTasks {
         }
         if self.restore {
             v.push("还原空间");
+        }
+        if self.pt_op {
+            v.push("磁盘分区");
         }
         v.join("、")
     }
