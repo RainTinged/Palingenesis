@@ -88,59 +88,6 @@ unsafe fn adv_toggle_card(
     y + h + px(10)
 }
 
-/// 只读的自动判断信息卡：没有开关、不可点击，仅展示软件按当前磁盘情况得出的结论。
-unsafe fn adv_auto_card(
-    c: &Canvas,
-    t: &Theme,
-    x: i32,
-    y: i32,
-    w: i32,
-    title: &str,
-    desc: &str,
-    chip_text: &str,
-    chip_kind: u8,
-) -> i32 {
-    let px = |v: i32| t.px(v);
-    let pad = px(14);
-    let inner_w = w - pad * 2;
-    let lines = if desc.is_empty() {
-        Vec::new()
-    } else {
-        widgets::wrap_lines(c, desc, t.font_caption, W_BODY, inner_w)
-    };
-    let lh = c.measure("国", t.font_caption, W_BODY).cy;
-    let th = c.measure(title, t.font_body, W_STRONG).cy;
-    let h = pad
-        + th
-        + px(4)
-        + if lines.is_empty() {
-            0
-        } else {
-            lh * lines.len() as i32 + px(6)
-        }
-        + px(10);
-    let card = rc(x, y, w, h);
-    c.sprite(SpriteId::Card, &card);
-    c.text(x + pad, y + pad, title, t.ink, t.font_body, W_STRONG);
-    if !chip_text.is_empty() {
-        let (cw, _) = chip_size(c, t, chip_text);
-        let _ = chip(
-            c,
-            t,
-            x + w - pad - cw,
-            y + pad + (th - px(18)) / 2,
-            chip_text,
-            chip_kind,
-        );
-    }
-    let mut dy = y + pad + th + px(4);
-    for ln in &lines {
-        c.text(x + pad, dy, ln, t.ink2, t.font_caption, W_BODY);
-        dy += lh;
-    }
-    y + h + px(10)
-}
-
 unsafe fn adv_mini_check(
     app: &mut AppState,
     c: &Canvas,
@@ -1622,35 +1569,7 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 ADV_T_PE_RESCUE,
                 true,
             );
-            // 单 C 盘方案②：不是用户开关，软件按当前磁盘情况自动判断并展示结论。
-            let (plan2_chip, plan2_kind, plan2_desc) = match app.single_c_plan2_status() {
-                Some(true) => (
-                    "自动启用",
-                    2u8,
-                    "检测到当前磁盘没有其他可用的存储分区：部署准备阶段会自动压缩 C 新建 NTFS D 作为临时存储，部署完成后自动删除 D 融回 C；预检或创建失败会停止并保留现场，不会继续格式化 C。",
-                ),
-                Some(false) => (
-                    "无需启用",
-                    1u8,
-                    "已检测到可用的非目标存储分区：部署时会直接使用现有分区，不会压缩或改动当前 C 盘。",
-                ),
-                None => (
-                    "自动判断",
-                    0u8,
-                    "软件会根据当前磁盘情况自动判断：仅当桌面重装当前系统盘且没有其他可用存储分区时，才会自动压缩 C 新建临时 D，并在部署完成后自动融回 C。",
-                ),
-            };
-            py = adv_auto_card(
-                c,
-                t,
-                pane_x,
-                py,
-                pane_w,
-                "单 C 盘方案②（压缩 C 新建 D）",
-                plan2_desc,
-                plan2_chip,
-                plan2_kind,
-            );
+            // 单 C 盘方案②完全由软件在部署准备阶段按当前磁盘自动判断，不在界面上暴露任何条目。
             // 全盘清理软件护航（显式确认不可恢复）
             let fw_ok = app.full_wipe_available();
             let fw_desc = if fw_ok {
