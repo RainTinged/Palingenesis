@@ -710,15 +710,30 @@ fn pe_deploy_footer(
     let failed = p.as_ref().map(|g| g.failed()).unwrap_or(false);
     if failed {
         let phase = p.as_ref().map(|g| g.phase).unwrap_or(0);
+        let target_vol = p
+            .as_ref()
+            .map(|g| g.target_vol.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if s.ends_with(':') {
+                    s.to_ascii_uppercase()
+                } else {
+                    format!("{}:", s.to_ascii_uppercase())
+                }
+            })
+            .unwrap_or_else(|| "C:".to_string());
         *hint_danger = true;
         *hint = Some(match (fresh, phase) {
-            (false, 0) => "未写入映像、未修改引导，可安全重启；排除占用或写保护后重新部署".into(),
-            (false, 1) => "未修改引导，不会进入新系统；请检查镜像后重新部署".into(),
-            (true, 0) => "未写入任何数据，可安全返回重选目标；不会重启进入不完整系统".into(),
-            (true, 1) => "引导未修改，但目标分区可能写了一半，请不要重启；可重试部署".into(),
+            (_, 0) => format!(
+                "先检查后格式化：BitLocker 检查未通过，未格式化 {target_vol}、未写入映像、未修改引导，可直接安全重启并回到原系统"
+            ),
+            (false, 1) => "未修改引导，不会进入新系统；请查看日志排查后处理".into(),
+            (true, 1) => "引导未修改，但目标分区可能写了一半，请不要重启；可查看日志排查".into(),
             (_, 2) => "尚未重建引导，禁止重启进入新系统；第 3 步高级选项结果已保留记录".into(),
             _ => "核心引导未就绪，禁止重启进入新系统；第 3 步高级选项结果已保留记录".into(),
         });
+        // 失败页只保留「查看日志」+「直接重启系统」：不提供重新部署 / 工具箱 / 解锁入口。
+        // 复用 RestartNow 的强制重启路径（platform_action 对失败态放行并调用 force_reboot_now）。
         buttons.push((
             "查看日志".to_string(),
             BtnVariant::Ghost,
@@ -726,10 +741,10 @@ fn pe_deploy_footer(
             Action::PeLogToggle,
         ));
         buttons.push((
-            "重新部署".to_string(),
+            "直接重启系统".to_string(),
             BtnVariant::Primary,
             true,
-            Action::RetryPeDeploy,
+            Action::RestartNow,
         ));
         return;
     }

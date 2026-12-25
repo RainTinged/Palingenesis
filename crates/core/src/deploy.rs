@@ -1057,6 +1057,7 @@ pub fn run_direct(
             let msg = if let Ok(mut g) = prog.lock() {
                 let msg = failure_with_log_path(&e, &g.log_path);
                 g.err = Some(msg.clone());
+                g.msg = msg.clone();
                 g.reboot_at = None;
                 msg
             } else {
@@ -1243,7 +1244,9 @@ fn pe_run(prog: Option<std::sync::Arc<std::sync::Mutex<PeProgress>>>) -> i32 {
             );
             if let Some(p) = &prog {
                 if let Ok(mut g) = p.lock() {
-                    g.err = Some(msg);
+                    g.err = Some(msg.clone());
+                    g.msg = msg;
+                    g.reboot_at = None;
                 }
             }
             1
@@ -1884,6 +1887,223 @@ fn prepare_image_parts(store: char, task: &Task, image_path: &str) -> Result<Vec
     }
 }
 
+/// 单个分区的 BitLocker 安全检查结果（fail-closed）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BitlockerPartState {
+    /// 明确探测到未加密 / 已完整解密
+    Unencrypted,
+    /// 已加密（即使当前可访问 / 临时解锁也算）
+    Encrypted,
+    /// 已加密且不可访问（未解锁）
+    Locked,
+    /// 状态未知（读取失败 / 组件不可用 / 探测返回 None）
+    Unknown,
+}
+
+/// 判定单个分区的 BitLocker 状态：只有 `Some(false)` 且未锁定才算明确未加密。
+pub fn classify_bitlocker_part(p: &crate::hw::PartInfo) -> BitlockerPartState {
+    if p.locked {
+        return BitlockerPartState::Locked;
+    }
+    match p.bitlocker {
+        Some(false) => BitlockerPartState::Unencrypted,
+        Some(true) => BitlockerPartState::Encrypted,
+        None => BitlockerPartState::Unknown,
+    }
+}
+
+/// 部署前 BitLocker 检查报告（日志 + 失败原因；`error == None` 才允许继续）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeployBitlockerCheck {
+    pub logs: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl DeployBitlockerCheck {
+    pub fn passed(&self) -> bool {
+        self.error.is_none()
+    }
+}
+
+fn normalize_target_vol(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        return "C:".to_string();
+    }
+    let mut it = t.chars();
+    if let Some(c) = it.next() {
+        if c.is_ascii_alphabetic() {
+            let rest: String = it.collect();
+            if rest.is_empty() || rest == ":" {
+                return format!("{}:", c.to_ascii_uppercase());
+            }
+        }
+    }
+    t.to_string()
+}
+
+fn bitlocker_part_label(p: &crate::hw::PartInfo) -> String {
+    if let Some(c) = p.letter {
+        format!("{}:", c.to_ascii_uppercase())
+    } else if p.kind == crate::hw::PartKind::Esp {
+        if p.number > 0 {
+            format!("ESP(分区{})", p.number)
+        } else {
+            "ESP".to_string()
+        }
+    } else if p.number > 0 {
+        format!("分区{}", p.number)
+    } else {
+        "未编号分区".to_string()
+    }
+}
+
+fn bitlocker_fail(
+    mut out: DeployBitlockerCheck,
+    detail: &str,
+    target_vol: &str,
+) -> DeployBitlockerCheck {
+    out.logs.push(format!(
+        "BitLocker 检查未通过：{detail}，立即停止部署，不执行格式化 {target_vol}，不写入映像，不修改引导"
+    ));
+    out.logs
+        .push("部署已中止：可直接安全重启并回到原系统".to_string());
+    out.error = Some(format!(
+        "先检查后格式化：BitLocker 检查未通过（{detail}），已立即停止，未格式化 {target_vol}、未写入映像、未修改引导，可安全重启回到原系统"
+    ));
+    out
+}
+
+/// 部署前强制安全检查（纯逻辑，便于单测）：
+/// 检查目标磁盘与镜像/依赖存储磁盘上的所有分区（跳过 MSR），
+/// 任一目标/依赖分区未明确「未加密且已完整解密」即 fail-closed 返回错误。
+/// 必须在任何格式化 / 写目标分区 / 改引导之前调用，且不可被任务字段覆盖或跳过。
+pub fn evaluate_deploy_bitlocker(
+    disks: &[crate::hw::DiskInfo],
+    task: &Task,
+    store: char,
+) -> DeployBitlockerCheck {
+    let target_vol = normalize_target_vol(&task.target_vol);
+    let mut out = DeployBitlockerCheck::default();
+    out.logs.push(
+        "规则：先检查、后格式化，检查不通过立即停止，不执行格式化".to_string(),
+    );
+
+    let Some(target_disk) = disks.iter().find(|d| d.index == task.target_disk) else {
+        return bitlocker_fail(
+            out,
+            &format!("找不到目标磁盘 {}（无法确认分区 BitLocker 状态）", task.target_disk),
+            &target_vol,
+        );
+    };
+    if target_disk.layout_failed {
+        return bitlocker_fail(
+            out,
+            &format!("磁盘 {} 的分区表读取失败，无法确认 BitLocker 状态", target_disk.index),
+            &target_vol,
+        );
+    }
+    let Some((target_idx, target_part)) = target_disk
+        .parts
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.offset == task.target_offset && p.size == task.target_size)
+    else {
+        return bitlocker_fail(
+            out,
+            &format!(
+                "目标分区身份不匹配：磁盘 {} 上找不到 offset={} size={} 的分区",
+                target_disk.index, task.target_offset, task.target_size
+            ),
+            &target_vol,
+        );
+    };
+    let target_label = bitlocker_part_label(target_part);
+    out.logs.push(format!(
+        "核对目标磁盘与分区身份：磁盘 {} · {}（目标）",
+        target_disk.index, target_label
+    ));
+
+    // 存储卷：以 PE 内实际读到 task.json 的盘符为准，必须能在磁盘布局中唯一对应到分区。
+    let store_up = store.to_ascii_uppercase();
+    let Some((store_disk, store_idx, store_part)) = disks.iter().find_map(|d| {
+        d.parts
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.letter.map(|c| c.to_ascii_uppercase()) == Some(store_up))
+            .map(|(i, p)| (d, i, p))
+    }) else {
+        return bitlocker_fail(
+            out,
+            &format!("无法确认存储卷 {store_up}: 的分区归属（状态未知）"),
+            &target_vol,
+        );
+    };
+    let store_label = bitlocker_part_label(store_part);
+    out.logs.push(format!(
+        "核对镜像/依赖存储卷：磁盘 {} · {}（存储）",
+        store_disk.index, store_label
+    ));
+
+    let mut disk_ids = vec![target_disk.index, store_disk.index];
+    disk_ids.sort_unstable();
+    disk_ids.dedup();
+
+    for disk in disks.iter().filter(|d| disk_ids.contains(&d.index)) {
+        if disk.layout_failed {
+            return bitlocker_fail(
+                out,
+                &format!("磁盘 {} 的分区表读取失败，无法确认 BitLocker 状态", disk.index),
+                &target_vol,
+            );
+        }
+        for (i, p) in disk.parts.iter().enumerate() {
+            // MSR 无文件系统 / 不可加密，探测结果恒为 None，不属于待用分区。
+            if p.kind == crate::hw::PartKind::Msr {
+                continue;
+            }
+            let label = bitlocker_part_label(p);
+            let role = if disk.index == target_disk.index && i == target_idx {
+                "（目标）"
+            } else if disk.index == store_disk.index && i == store_idx {
+                "（存储）"
+            } else {
+                ""
+            };
+            match classify_bitlocker_part(p) {
+                BitlockerPartState::Unencrypted => {
+                    out.logs.push(format!(
+                        "BitLocker 检查：{label}{role} 未加密且已完整解密，可以继续"
+                    ));
+                }
+                BitlockerPartState::Encrypted => {
+                    let detail = format!(
+                        "{label}{role} 仍处于加密状态（可访问不等于未加密，临时解锁不等于已解密）"
+                    );
+                    out.logs.push(format!("BitLocker 检查：{detail}"));
+                    return bitlocker_fail(out, &detail, &target_vol);
+                }
+                BitlockerPartState::Locked => {
+                    let detail = format!("{label}{role} 处于锁定状态（未解锁）");
+                    out.logs.push(format!("BitLocker 检查：{detail}"));
+                    return bitlocker_fail(out, &detail, &target_vol);
+                }
+                BitlockerPartState::Unknown => {
+                    let detail = format!(
+                        "{label}{role} BitLocker 状态未知（读取失败或组件不可用），不能猜测为未解锁或未加密"
+                    );
+                    out.logs.push(format!("BitLocker 检查：{detail}"));
+                    return bitlocker_fail(out, &detail, &target_vol);
+                }
+            }
+        }
+    }
+    out.logs.push(
+        "BitLocker 检查通过：目标磁盘与镜像/依赖存储分区均无锁定卷".to_string(),
+    );
+    out
+}
+
 /// 部署主流程（PE 侧唯一实现）。`prog = None` 时不回写进度（无界面后台），
 /// `Some` 时把阶段/百分比写进共享进度供界面读；阶段提示在详细档落盘。
 fn deploy_inner(
@@ -1919,19 +2139,6 @@ fn deploy_inner(
     };
 
     check_pe_cancel()?;
-    // 0. 先把用户选中的 .reg / 钩子 / F5 用户驱动暂存到存储分区（必须在格式化目标盘前完成）。
-    // 高级选项暂存失败只记录本项，不中止核心重装（后续执行时该项会按独立结果失败）。
-    if let Err(e) = crate::options::stage_assets(store, &mut task, log) {
-        log(&format!("[!] 暂存高级选项文件失败（不中止重装，本项将记为失败）：{e}"));
-    }
-    if task.custom_drivers_staged {
-        log("使用桌面阶段已暂存的用户驱动，PE 内不再删除重拷");
-    } else {
-        if let Err(e) = stage_custom_drivers(store, &task, log) {
-            log(&format!("[!] 暂存 F5 用户驱动失败（不中止重装，本项将记为失败）：{e}"));
-        }
-        task.custom_drivers_staged = true;
-    }
 
     // 1. 磁盘签名 + 目标分区 offset/size/序号 + ESP 身份。
     set(0, 5.0, "核对目标磁盘与分区身份…");
@@ -1952,6 +2159,31 @@ fn deploy_inner(
         .ok_or_else(|| format!("找不到磁盘 {} 的布局信息", task.target_disk))?;
     validate_target_layout(disk, &task)?;
     log("磁盘签名、目标分区 offset/size 与 ESP 身份校验通过");
+
+    // 1.2 强制安全检查（先检查、后格式化）：在任何格式化 / 写目标分区 / 改引导之前，
+    // 检查目标分区与镜像/依赖存储分区；检查不通过立即停止，绝不调用 format.com/diskpart。
+    set(0, 7.0, "检查 BitLocker 解锁状态…");
+    let bl = evaluate_deploy_bitlocker(&disks, &task, store);
+    for line in &bl.logs {
+        log(line);
+    }
+    if let Some(e) = bl.error {
+        return Err(e);
+    }
+
+    // 1.3 安全检查通过后，才把用户选中的 .reg / 钩子 / F5 用户驱动暂存到存储分区。
+    // 高级选项暂存失败只记录本项，不中止核心重装（后续执行时该项会按独立结果失败）。
+    if let Err(e) = crate::options::stage_assets(store, &mut task, log) {
+        log(&format!("[!] 暂存高级选项文件失败（不中止重装，本项将记为失败）：{e}"));
+    }
+    if task.custom_drivers_staged {
+        log("使用桌面阶段已暂存的用户驱动，PE 内不再删除重拷");
+    } else {
+        if let Err(e) = stage_custom_drivers(store, &task, log) {
+            log(&format!("[!] 暂存 F5 用户驱动失败（不中止重装，本项将记为失败）：{e}"));
+        }
+        task.custom_drivers_staged = true;
+    }
 
     // 1.5 镜像/分卷必须在格式化之前检查并挂载验证，避免清空目标盘后才发现缺文件。
     let store_root = format!("{store}:");
@@ -3078,6 +3310,160 @@ mod tests {
         let old = read_task(p.to_string_lossy().as_ref()).unwrap();
         assert!(old.custom_drivers_staged);
         let _ = std::fs::remove_file(&p);
+    }
+
+    fn bl_part(
+        letter: Option<char>,
+        offset: u64,
+        size: u64,
+        number: u32,
+        bitlocker: Option<bool>,
+        locked: bool,
+    ) -> crate::hw::PartInfo {
+        crate::hw::PartInfo {
+            offset,
+            size,
+            number,
+            kind: crate::hw::PartKind::Data,
+            primary: true,
+            active: false,
+            letter,
+            label: Some("test".into()),
+            fs: Some("NTFS".into()),
+            free: Some(1024),
+            total: Some(size),
+            bitlocker,
+            locked,
+            current: false,
+        }
+    }
+
+    fn bl_disks(
+        target_bl: Option<bool>,
+        target_locked: bool,
+        store_bl: Option<bool>,
+        store_locked: bool,
+    ) -> Vec<crate::hw::DiskInfo> {
+        vec![
+            crate::hw::DiskInfo {
+                index: 0,
+                style: crate::hw::PartStyle::Gpt,
+                parts: vec![bl_part(Some('D'), 0, 4096, 1, store_bl, store_locked)],
+                ..Default::default()
+            },
+            crate::hw::DiskInfo {
+                index: 1,
+                style: crate::hw::PartStyle::Gpt,
+                parts: vec![
+                    crate::hw::PartInfo {
+                        kind: crate::hw::PartKind::Esp,
+                        offset: 0,
+                        size: 100,
+                        number: 1,
+                        fs: Some("FAT32".into()),
+                        bitlocker: Some(false),
+                        ..Default::default()
+                    },
+                    bl_part(Some('C'), 1024, 4096, 3, target_bl, target_locked),
+                ],
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn deploy_bitlocker_check_passes_only_when_explicitly_unencrypted() {
+        let t = valid_task_for_test();
+        let r = evaluate_deploy_bitlocker(&bl_disks(Some(false), false, Some(false), false), &t, 'D');
+        assert!(r.passed(), "{:?}", r.error);
+        assert!(r.logs.iter().any(|l| l.contains("检查通过")));
+        assert!(r.logs.iter().any(|l| l.contains("C:") && l.contains("未加密")));
+        assert!(r.logs.iter().any(|l| l.contains("D:") && l.contains("未加密")));
+    }
+
+    #[test]
+    fn deploy_bitlocker_check_blocks_accessible_but_encrypted_target() {
+        let t = valid_task_for_test();
+        let r = evaluate_deploy_bitlocker(&bl_disks(Some(true), false, Some(false), false), &t, 'D');
+        assert!(!r.passed());
+        let e = r.error.unwrap();
+        assert!(e.contains("先检查后格式化"), "{e}");
+        assert!(e.contains("BitLocker 检查未通过"), "{e}");
+        assert!(e.contains("仍处于加密状态"), "{e}");
+        assert!(e.contains("未格式化 C:"), "{e}");
+        assert!(e.contains("未写入映像"), "{e}");
+        assert!(e.contains("未修改引导"), "{e}");
+        assert!(e.contains("可安全重启回到原系统"), "{e}");
+        assert!(r.logs.iter().any(|l| l.contains("规则：先检查、后格式化")));
+        assert!(r.logs.iter().any(|l| l.contains("BitLocker 检查未通过")));
+    }
+
+    #[test]
+    fn deploy_bitlocker_check_blocks_unknown_locked_and_dependency_disk() {
+        let t = valid_task_for_test();
+        // 状态未知（bitlocker=None）必须 fail-closed。
+        let unknown =
+            evaluate_deploy_bitlocker(&bl_disks(Some(false), false, None, false), &t, 'D');
+        let e = unknown.error.expect("状态未知必须阻止");
+        assert!(e.contains("状态未知") && e.contains("不能猜测"), "{e}");
+        assert!(e.contains("未格式化 C:") && e.contains("可安全重启回到原系统"), "{e}");
+
+        // 锁定。
+        let locked =
+            evaluate_deploy_bitlocker(&bl_disks(Some(false), false, Some(true), true), &t, 'D');
+        let e = locked.error.expect("锁定必须阻止");
+        assert!(e.contains("锁定状态"), "{e}");
+
+        // 同盘其他依赖分区（如存储盘上的 G:）仍加密/未知也必须阻止。
+        let mut disks = bl_disks(Some(false), false, Some(false), false);
+        disks[0].parts.push(bl_part(Some('G'), 4096, 4096, 2, Some(true), false));
+        let dep = evaluate_deploy_bitlocker(&disks, &t, 'D');
+        let e = dep.error.expect("依赖盘上的加密分区必须阻止");
+        assert!(e.contains("G:") && e.contains("加密"), "{e}");
+
+        // 即使关闭格式化选项，安全检查也不可跳过。
+        let mut nofmt = valid_task_for_test();
+        nofmt.format_partition = false;
+        let r = evaluate_deploy_bitlocker(&bl_disks(Some(true), false, Some(false), false), &nofmt, 'D');
+        assert!(!r.passed(), "format_partition=false 也不能跳过 BitLocker 检查");
+    }
+
+    #[test]
+    fn deploy_bitlocker_check_fails_closed_when_store_or_target_identity_unknown() {
+        let t = valid_task_for_test();
+        // 存储卷盘符在布局中找不到 → 无法确认，不能当作未加密。
+        let r = evaluate_deploy_bitlocker(&bl_disks(Some(false), false, Some(false), false), &t, 'Z');
+        let e = r.error.expect("找不到存储卷必须阻止");
+        assert!(e.contains("无法确认存储卷 Z:"), "{e}");
+        // 目标分区身份对不上 → 同样阻止。
+        let mut disks = bl_disks(Some(false), false, Some(false), false);
+        disks[1].parts[1].offset = 2048;
+        let r = evaluate_deploy_bitlocker(&disks, &t, 'D');
+        let e = r.error.expect("目标身份不匹配必须阻止");
+        assert!(e.contains("目标分区身份不匹配"), "{e}");
+    }
+
+    #[test]
+    fn bitlocker_part_classification_is_fail_closed() {
+        use crate::hw::PartInfo;
+        let p = PartInfo::default();
+        assert_eq!(classify_bitlocker_part(&p), BitlockerPartState::Unknown);
+        assert_eq!(
+            classify_bitlocker_part(&PartInfo { bitlocker: Some(false), ..Default::default() }),
+            BitlockerPartState::Unencrypted
+        );
+        assert_eq!(
+            classify_bitlocker_part(&PartInfo { bitlocker: Some(true), ..Default::default() }),
+            BitlockerPartState::Encrypted
+        );
+        assert_eq!(
+            classify_bitlocker_part(&PartInfo {
+                bitlocker: Some(true),
+                locked: true,
+                ..Default::default()
+            }),
+            BitlockerPartState::Locked
+        );
     }
 
     #[test]

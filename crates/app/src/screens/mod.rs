@@ -246,18 +246,20 @@ mod pefresh_deploy_lock_tests {
                 .unwrap_or_else(|| panic!("{tag} 失败态应有查看日志按钮"));
             assert_eq!(log.0, "查看日志");
             assert!(log.2);
-            let retry = m
+            let restart = m
                 .buttons
                 .iter()
-                .find(|(_, _, _, a)| matches!(a, Action::RetryPeDeploy))
-                .unwrap_or_else(|| panic!("{tag} 失败态应有重新部署按钮"));
-            assert_eq!(retry.0, "重新部署");
-            assert!(retry.2, "{tag} 失败态重新部署必须可点击");
+                .find(|(_, _, _, a)| matches!(a, Action::RestartNow))
+                .unwrap_or_else(|| panic!("{tag} 失败态应有直接重启系统按钮"));
+            assert_eq!(restart.0, "直接重启系统");
+            assert!(restart.2, "{tag} 失败态直接重启系统必须可点击");
+            assert!(
+                !m.buttons
+                    .iter()
+                    .any(|(_, _, _, a)| matches!(a, Action::RetryPeDeploy)),
+                "{tag} 失败态不应再有重新部署按钮"
+            );
             assert!(m.hint_danger, "{tag} 失败态提示为危险色");
-            assert!(!m
-                .buttons
-                .iter()
-                .any(|(_, _, _, a)| matches!(a, Action::RestartNow)));
 
             set_progress(&mut s, 1, false, None);
             let m = footer_model(&s);
@@ -446,12 +448,17 @@ mod pe_deploy_footer_states_tests {
             let acts: Vec<Action> = m.buttons.iter().map(|b| b.3).collect();
             assert!(matches!(
                 acts.as_slice(),
-                [Action::PeLogToggle, Action::RetryPeDeploy]
+                [Action::PeLogToggle, Action::RestartNow]
             ));
             assert!(matches!(m.buttons[0].1, BtnVariant::Ghost));
             assert!(matches!(m.buttons[1].1, BtnVariant::Primary));
             assert_eq!(m.buttons[0].0, "查看日志");
-            assert_eq!(m.buttons[1].0, "重新部署");
+            assert_eq!(m.buttons[1].0, "直接重启系统");
+            let hint = m.hint.as_deref().unwrap();
+            assert!(hint.contains("未格式化 C:"), "{hint}");
+            assert!(hint.contains("未写入映像"), "{hint}");
+            assert!(hint.contains("未修改引导"), "{hint}");
+            assert!(hint.contains("安全重启") && hint.contains("回到原系统"), "{hint}");
 
             set(&mut s, 1, false, Some("应用映像失败"), AdvFlowState::None);
             let m = footer_model(&s);
@@ -471,6 +478,10 @@ mod pe_deploy_footer_states_tests {
                 .unwrap()
                 .contains("核心引导未就绪，禁止重启进入新系统"));
             assert!(m
+                .buttons
+                .iter()
+                .any(|b| matches!(b.3, Action::RestartNow)));
+            assert!(!m
                 .buttons
                 .iter()
                 .any(|b| matches!(b.3, Action::RetryPeDeploy)));
