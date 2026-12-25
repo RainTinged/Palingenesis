@@ -273,14 +273,19 @@ unsafe fn bl_icon(c: &Canvas, kind: u8, x: i32, y: i32, s: i32, color: u32) {
 
 // ---------------------------------------------------------------- 标签 / 按钮 / 说明框
 
-unsafe fn bl_tag(c: &Canvas, t: &Theme, x: i32, y: i32, label: &str, kind: u8) -> (i32, i32) {
-    let (fg, bg, bd) = match kind {
+/// 状态色三元组：(前景, 浅底, 描边)。
+fn bl_tone(t: &Theme, kind: u8) -> (u32, u32, u32) {
+    match kind {
         1 => (t.ok, t.ok_soft, t.ok_line),
         2 => (t.warn, t.warn_soft, t.warn_line),
         3 => (t.danger, t.danger_soft, t.danger_line),
         4 => (t.accent, t.accent_soft, t.accent_line),
         _ => (t.ink3, t.bg, t.line_strong),
-    };
+    }
+}
+
+unsafe fn bl_tag(c: &Canvas, t: &Theme, x: i32, y: i32, label: &str, kind: u8) -> (i32, i32) {
+    let (fg, bg, bd) = bl_tone(t, kind);
     let size = t.px(11);
     let m = c.measure(label, size, W_STRONG);
     let w = m.cx + t.px(14);
@@ -296,14 +301,26 @@ unsafe fn bl_tag_w(c: &Canvas, t: &Theme, label: &str) -> i32 {
     c.measure(label, t.px(11), W_STRONG).cx + t.px(14)
 }
 
+/// 盘内分区用的紧凑标签：比页头标签更轻，避免小卡片里出现「框中框」。
+unsafe fn bl_mini_tag_w(c: &Canvas, t: &Theme, label: &str) -> i32 {
+    c.measure(label, t.px(10), W_STRONG).cx + t.px(12)
+}
+
+unsafe fn bl_mini_tag(c: &Canvas, t: &Theme, x: i32, y: i32, label: &str, kind: u8) -> (i32, i32) {
+    let (fg, bg, bd) = bl_tone(t, kind);
+    let size = t.px(10);
+    let m = c.measure(label, size, W_STRONG);
+    let w = m.cx + t.px(12);
+    let h = t.px(18);
+    let r = rc(x, y, w, h);
+    c.round_rect(&r, bg, bd, t.px(4));
+    let ty = c.vcenter_y(y, h, size, W_STRONG, false);
+    c.text(x + t.px(6), ty, label, fg, size, W_STRONG);
+    (w, h)
+}
+
 unsafe fn bl_pill(c: &Canvas, t: &Theme, x: i32, y: i32, label: &str, kind: u8) -> (i32, i32) {
-    let (fg, bg, bd) = match kind {
-        1 => (t.ok, t.ok_soft, t.ok_line),
-        2 => (t.warn, t.warn_soft, t.warn_line),
-        3 => (t.danger, t.danger_soft, t.danger_line),
-        4 => (t.accent, t.accent_soft, t.accent_line),
-        _ => (t.ink3, t.bg, t.line_strong),
-    };
+    let (fg, bg, bd) = bl_tone(t, kind);
     let size = t.px(11);
     let m = c.measure(label, size, W_STRONG);
     let w = m.cx + t.px(14);
@@ -1151,13 +1168,20 @@ unsafe fn bl_detail_card(
     let parts_label_h = t.px(14);
     let parts_gap = t.px(8);
     let part_min_w = t.px(190);
-    let part_cols = ((inner_w + parts_gap) / (part_min_w + parts_gap)).max(1);
+    let max_cols = ((inner_w + parts_gap) / (part_min_w + parts_gap)).max(1);
+    let part_count = disk.parts.len() as i32;
+    // 少于满行时让卡片铺满可用宽度（只有 1 个分区时保持原栅格，避免单卡过宽）。
+    let part_cols = if part_count == 1 {
+        max_cols
+    } else {
+        max_cols.min(part_count.max(1))
+    };
     let part_cell_w = ((inner_w - parts_gap * (part_cols - 1)) / part_cols).max(1);
     let part_cell_h = t.px(48);
     let part_rows = if disk.parts.is_empty() {
         1
     } else {
-        (disk.parts.len() as i32 + part_cols - 1) / part_cols
+        (part_count + part_cols - 1) / part_cols
     };
     let parts_h = part_rows * part_cell_h + (part_rows - 1).max(0) * parts_gap;
     let (_, _, info_h) = bl_info_grid_measure(c, t, inner_w, &info.rows);
@@ -1321,22 +1345,44 @@ unsafe fn bl_detail_card(
             let py = cy + row * (part_cell_h + parts_gap);
             let r = rc(px, py, part_cell_w, part_cell_h);
             c.round_rect(&r, t.surface, t.line, t.px(6));
+            let cell_pad = t.px(10);
             let letter = p
                 .letter()
                 .map(|ch| format!("{ch}:"))
                 .unwrap_or_else(|| "—".to_string());
-            c.text(px + t.px(10), py + t.px(14), &letter, t.ink, t.px(15), W_TITLE);
-            let name_x = px + t.px(42);
             let name = part_display_name(p);
             let pst = part_ui_state(p, ui, env, unlocked_vols);
+            let (lf, lbg, lbd) = bl_tone(t, pst.kind());
+            // 盘符做成与状态同色的小圆角块，名称成为卡片的第一视觉层级。
+            let letter_box = t.px(26);
+            let tile = rc(
+                px + cell_pad,
+                py + (part_cell_h - letter_box) / 2,
+                letter_box,
+                letter_box,
+            );
+            c.round_rect(&tile, lbg, lbd, t.px(6));
+            let ls = t.px(12);
+            let lw = c.measure(&letter, ls, W_TITLE).cx;
+            let lx = tile.left + ((tile.right - tile.left - lw) / 2).max(0);
+            let ly = c.vcenter_y(tile.top, letter_box, ls, W_TITLE, false);
+            c.text(lx, ly, &letter, lf, ls, W_TITLE);
+
+            let name_x = tile.right + t.px(8);
             let tag = pst.tag();
-            let tw = bl_tag_w(c, t, tag);
-            let name_w = (part_cell_w - t.px(42) - t.px(10) - tw - t.px(6)).max(1);
+            let tw = bl_mini_tag_w(c, t, tag);
+            let name_w = (px + part_cell_w - cell_pad - tw - t.px(8) - name_x).max(1);
+            let name_size = t.px(13);
+            let sub_size = t.px(10);
+            let name_lh = bl_line_h(c, name_size, W_STRONG);
+            let sub_lh = bl_line_h(c, sub_size, W_BODY);
+            let block_h = name_lh + t.px(1) + sub_lh;
+            let block_y = py + ((part_cell_h - block_h) / 2).max(0);
             c.text_ellipsis(
-                &rc(name_x, py + t.px(8), name_w, t.px(16)),
+                &rc(name_x, block_y, name_w, name_lh),
                 &name,
                 t.ink,
-                t.px(12),
+                name_size,
                 W_STRONG,
                 false,
             );
@@ -1350,18 +1396,24 @@ unsafe fn bl_detail_card(
                 p.fs
             );
             c.text_ellipsis(
-                &rc(name_x, py + t.px(25), name_w, t.px(14)),
+                &rc(
+                    name_x,
+                    block_y + name_lh + t.px(1),
+                    name_w,
+                    sub_lh,
+                ),
                 &sub,
                 t.ink3,
-                t.px(10),
+                sub_size,
                 W_BODY,
                 false,
             );
-            let _ = bl_tag(
+            let tag_h = t.px(18);
+            let _ = bl_mini_tag(
                 c,
                 t,
-                px + part_cell_w - t.px(10) - tw,
-                py + (part_cell_h - t.px(20)) / 2,
+                px + part_cell_w - cell_pad - tw,
+                py + (part_cell_h - tag_h) / 2,
                 tag,
                 pst.kind(),
             );
