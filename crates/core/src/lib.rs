@@ -2,6 +2,7 @@
 //! 本 crate 不依赖任何 UI，桌面模式与 PE 模式共享。
 
 pub mod backup;
+pub mod bitlocker;
 pub mod deploy;
 pub mod dl;
 pub mod drivers;
