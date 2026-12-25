@@ -1342,12 +1342,15 @@ pub fn f2_marker_body(invocation: &str) -> String {
 // ---------------------------------------------------------------- SYSTEM 任务 XML / bootstrap
 
 /// 一次性 SYSTEM 计划任务 XML（避开语言/引号问题）：
-/// Principal S-1-5-18 / HighestAvailable / ServiceAccount；
+/// Principal S-1-5-18 / HighestAvailable（SYSTEM 主体不写 LogonType——XML 枚举不接受
+/// ServiceAccount，写回导致 schtasks 报“值超出范围”；系统任务导出本身也省略该节点）；
 /// 双触发：系统启动后延迟 20 秒（worker 会等待交互桌面就绪）+ 任意用户登录后延迟 5 秒；
 /// 电池供电不停止/不阻止；StartWhenAvailable；IgnoreNew；失败最多重启 3 次；时限 2 小时。
+/// 注意：文件必须以 UTF-16LE + BOM 写入，声明 encoding="UTF-16"；schtasks /XML 在中文
+/// Windows 上拒收无 BOM 的 UTF-8 声明（“无法切换编码”）。
 pub fn postboot_task_xml() -> String {
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+        r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Palingenesis postboot optimization worker (one-shot SYSTEM task)</Description>
@@ -1366,7 +1369,6 @@ pub fn postboot_task_xml() -> String {
   <Principals>
     <Principal id="Author">
       <UserId>S-1-5-18</UserId>
-      <LogonType>ServiceAccount</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
@@ -1404,13 +1406,21 @@ pub fn postboot_task_xml() -> String {
     )
 }
 
-/// 校验任务 XML 的关键安全属性：SYSTEM、最高权限、ServiceAccount、启动/登录双触发、
+/// 校验任务 XML 的关键安全属性：SYSTEM、最高权限、启动/登录双触发、
 /// 电池不停止、StartWhenAvailable、IgnoreNew、重试 3 次、时限 2 小时、--worker。
 pub fn validate_task_xml(xml: &str) -> Result<(), String> {
+    if !xml.contains(r#"encoding="UTF-16""#) {
+        return Err("任务 XML 必须声明 UTF-16 并按 UTF-16LE + BOM 落盘".into());
+    }
+    if xml.contains("<LogonType>") {
+        return Err(
+            "任务 XML 不能包含 LogonType（ServiceAccount 不是合法 XML 枚举，SYSTEM 由 S-1-5-18 表达）"
+                .into(),
+        );
+    }
     let checks = [
         ("S-1-5-18", "Principal 必须是 SYSTEM"),
         ("HighestAvailable", "RunLevel 必须是 HighestAvailable"),
-        ("ServiceAccount", "LogonType 必须是 ServiceAccount"),
         ("<BootTrigger>", "必须支持系统启动触发（等待桌面就绪）"),
         ("<Delay>PT20S</Delay>", "启动后延迟约 20 秒"),
         ("<LogonTrigger>", "必须由任意用户登录触发"),
@@ -1448,9 +1458,13 @@ pub fn bootstrap_cmd_content() -> String {
             "set /a TRY+=1\r\n",
             "schtasks /Create /TN \"{task}\" /XML \"{xml}\" /F >> \"%LOG%\" 2>&1\r\n",
             "if not errorlevel 1 goto created_task\r\n",
-            "if %TRY% GEQ 5 goto fail\r\n",
+            "if %TRY% GEQ 3 goto create_task_cli\r\n",
             "ping 127.0.0.1 -n 2 >nul\r\n",
             "goto create_task\r\n",
+            ":create_task_cli\r\n",
+            "echo [%DATE% %TIME%] XML create failed, fallback to schtasks CLI >> \"%LOG%\"\r\n",
+            "schtasks /Create /TN \"{task}\" /TR \"{worker} --worker\" /SC ONLOGON /RU SYSTEM /RL HIGHEST /F >> \"%LOG%\" 2>&1\r\n",
+            "if errorlevel 1 goto fail\r\n",
             ":created_task\r\n",
             "schtasks /Query /TN \"{task}\" /XML >nul 2>&1\r\n",
             "if errorlevel 1 goto fail\r\n",
@@ -1470,6 +1484,7 @@ pub fn bootstrap_cmd_content() -> String {
         pd = PROGRAM_DATA_DIR,
         task = TASK_NAME,
         xml = TASK_XML,
+        worker = WORKER_EXE,
         ready = READY_MARKER,
         failed = BOOTSTRAP_FAILED,
     )
@@ -2207,9 +2222,10 @@ mod tests {
     fn task_xml_has_system_principal_and_required_settings() {
         let xml = postboot_task_xml();
         validate_task_xml(&xml).unwrap();
+        assert!(xml.contains(r#"encoding="UTF-16""#));
+        assert!(!xml.contains("<LogonType>"));
         assert!(xml.contains("<UserId>S-1-5-18</UserId>"));
         assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
-        assert!(xml.contains("<LogonType>ServiceAccount</LogonType>"));
         assert!(xml.contains("<BootTrigger>"));
         assert!(xml.contains("<Delay>PT20S</Delay>"));
         assert!(xml.contains("<Delay>PT5S</Delay>"));
@@ -2219,6 +2235,8 @@ mod tests {
         let boot = bootstrap_cmd_content();
         assert!(boot.contains("schtasks /Create /TN \"\\PalingenesisPostBootWorker\""));
         assert!(boot.contains(":create_task"));
+        assert!(boot.contains(":create_task_cli"));
+        assert!(boot.contains("/SC ONLOGON /RU SYSTEM /RL HIGHEST /F"));
         assert!(boot.contains("S-1-5-18"));
         assert!(boot.contains("bootstrap-failed.txt"));
         assert!(boot.contains("postboot-ready.txt"));
@@ -2256,6 +2274,13 @@ mod tests {
         let xml_bytes =
             std::fs::read(root.join("ProgramData/Palingenesis/postboot-task.xml")).unwrap();
         assert_eq!(&xml_bytes[..2], &[0xFF, 0xFE], "任务 XML 应为 UTF-16LE + BOM");
+        let body = &xml_bytes[2..];
+        let units: Vec<u16> = (0..body.len() / 2)
+            .map(|i| u16::from_le_bytes([body[i * 2], body[i * 2 + 1]]))
+            .collect();
+        let xml_text = String::from_utf16(&units).unwrap();
+        assert!(xml_text.contains(r#"encoding="UTF-16""#));
+        validate_task_xml(&xml_text).unwrap();
         let st = load_state(&root.join("ProgramData/Palingenesis/state/postboot.json")).unwrap();
         assert_eq!(st.plan.g9_disk_ids.len(), 1);
         assert!(st.task(TaskKind::G9ClearDisks).is_some());
