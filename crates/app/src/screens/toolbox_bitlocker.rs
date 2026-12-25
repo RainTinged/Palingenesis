@@ -756,7 +756,11 @@ unsafe fn bl_list_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32) -> i32
             } else {
                 t.line
             };
-            c.round_rect(&r, bg, bd, t.px(8));
+            // 先填充再用内缩描边：居中的 1px 描边会跨在边框内外各半个像素上，
+            // 选中态的高对比强调色容易发虚、拐角起锯齿。
+            let radius = t.px(8);
+            c.round_rect(&r, bg, bg, radius);
+            c.round_stroke(&r, bd, radius, 1);
             let pad = t.px(10);
             c.text(
                 tx + pad,
