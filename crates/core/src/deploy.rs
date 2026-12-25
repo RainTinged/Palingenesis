@@ -2,7 +2,7 @@
 //!
 //! 桌面侧：`peboot` 把 PE 准备好后，本模块负责写 `task.json`（目标磁盘签名/分区序号、
 //! 镜像相对路径+索引、引导模式），PE 侧：读任务 → 校验磁盘 → 磁盘分区/格式化 →
-//! 应用映像 → 重建引导 → 清理并重启。
+//! 应用映像 → 重建引导 → 高级安装选项 → 清理并重启。
 //!
 //! 约定：PE 里盘符不可信，一律用 `磁盘号 + 分区序号` 通过 diskpart 定位。
 
@@ -1790,19 +1790,8 @@ fn deploy_inner(
         return Err(format!("驱动注入失败：{e}"));
     }
 
-    // 4.6 高级安装选项：unattend / 离线注册表 / .reg / 钩子（均在目标盘已应用映像后写入）
-    set(1, 99.0, "应用高级安装选项…");
-    let mut on_fallback = || {
-        set(1, 99.0, crate::options::REG_FALLBACK_RUNTIME_MSG);
-    };
-    if let Err(e) =
-        crate::options::apply_offline_with_fallback(store, tletter, &task, log, &mut on_fallback)
-    {
-        return Err(format!("应用高级安装选项失败：{e}"));
-    }
-
     check_pe_cancel()?;
-    // 5. 引导
+    // 5. 引导重建（核心步骤先完成，再由 bcdboot 建好新 Windows 默认启动项）
     if task.add_boot {
         set(2, 10.0, "准备 ESP…");
         let esp = if task.uefi {
@@ -1825,13 +1814,26 @@ fn deploy_inner(
             return Err(e);
         }
         log("引导已重建");
-        set(2, 100.0, "引导已重建");
+        set(2, 90.0, "引导已重建");
     } else {
         log("按选项跳过引导重建（保留现有引导）");
-        set(2, 100.0, "已跳过引导重建");
+        set(2, 90.0, "已跳过引导重建");
     }
 
-    // 5.5 G9：安装后清空其他非目标硬盘（谨慎：核心侧已排除目标/存储/可移动/系统盘）
+    // 6. 高级安装选项：unattend / 离线注册表 / .reg / 钩子（在 bcdboot 重建引导之后写入，
+    //    确保 PE 修复箱等后续引导项不会被覆盖；失败仍按原有语义回报）
+    set(2, 95.0, "应用高级安装选项…");
+    let mut on_fallback = || {
+        set(2, 95.0, crate::options::REG_FALLBACK_RUNTIME_MSG);
+    };
+    if let Err(e) =
+        crate::options::apply_offline_with_fallback(store, tletter, &task, log, &mut on_fallback)
+    {
+        return Err(format!("应用高级安装选项失败：{e}"));
+    }
+    set(2, 100.0, "高级安装选项已应用");
+
+    // 7. G9：安装后清空其他非目标硬盘（谨慎：核心侧已排除目标/存储/可移动/系统盘）
     if task.install.clear_other_disks {
         set(2, 100.0, "清空其他硬盘…");
         if let Err(e) = crate::options::clear_other_disks(store, task.target_disk, log) {
@@ -1839,7 +1841,7 @@ fn deploy_inner(
         }
     }
 
-    // 6. 清理
+    // 8. 清理
     set(3, 95.0, "清理 PE 引导项…");
     cleanup_boot(&task.bcd_guid, &task.ramdisk_guid, task.uefi, log);
     Ok(())

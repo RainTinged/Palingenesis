@@ -266,8 +266,8 @@ impl AppState {
                 format!("[ok] 检查与格式化 — 格式化目标分区 {vol} 完成"),
                 format!("[ok] 应用映像 — {edition} 写入 {vol}"),
                 "[ok] 驱动注入 — DISM 离线注入目标系统 DriverStore 完成".to_string(),
-                "[ok] 高级安装选项 — 注册表备份并应用完成".to_string(),
                 "[ok] 重建引导 — ESP 引导重建完成".to_string(),
+                "[ok] 高级安装选项 — 注册表备份并应用完成".to_string(),
                 format!("[ok] 清理 PE 引导项 — 删除 {guid} 与本次自建 ramdisk 对象"),
                 format!("系统已写入 {vol} · 引导已重建"),
             ];
