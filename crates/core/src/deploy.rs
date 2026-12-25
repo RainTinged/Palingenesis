@@ -1756,6 +1756,17 @@ fn deploy_inner(
     prog: Option<&std::sync::Arc<std::sync::Mutex<PeProgress>>>,
 ) -> Result<(), String> {
     let mut task = task.clone();
+    // 本次安装密码只用于日志脱敏（不落盘到目标盘）；task.json 中的密码可能已被桌面侧
+    // 移入受限暂存文件，因此在 apply_advanced_options 消费该文件前先只读收集。
+    let mut stage_secrets: Vec<String> = Vec::new();
+    if !task.install.password.is_empty() {
+        stage_secrets.push(task.install.password.clone());
+    }
+    if let Some(pw) = crate::options::peek_staged_password(store) {
+        if !pw.is_empty() && !stage_secrets.iter().any(|x| x == &pw) {
+            stage_secrets.push(pw);
+        }
+    }
     let set = |phase: u8, pct: f32, msg: &str| {
         if let Some(p) = prog {
             if let Ok(mut g) = p.lock() {
@@ -2157,6 +2168,20 @@ fn deploy_inner(
             Ok(()) => log(&format!("部署报告已写入：{}", p.display())),
             Err(e) => log(&format!("[!] 报告写入失败（降级记录，不影响重启）：{}：{e}", p.display())),
         }
+    }
+
+    // 9.5 把存储分区的 PE 阶段日志与历史 attempt 报告脱敏后暂存到目标盘，供进入系统后
+    // 日志整合一并归档（此步骤失败只记日志，不影响重装结果）。
+    let store_logs = PathBuf::from(format!("{store}:\\Palingenesis\\logs"));
+    match crate::log_archive::stage_pe_logs(&store_logs, &root, task.attempt, &stage_secrets) {
+        Ok(files) => log(&format!(
+            "PE 阶段日志/报告已脱敏暂存到目标盘 attempt {}（{} 个文件）",
+            task.attempt,
+            files.len()
+        )),
+        Err(e) => log(&format!(
+            "[!] PE 阶段日志暂存失败（降级记录，不影响重装结果）：{e}"
+        )),
     }
 
     set(4, 100.0, "部署完成，准备重启");

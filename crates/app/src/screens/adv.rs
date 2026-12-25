@@ -1551,6 +1551,114 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 app.push(ElemKind::Act(Action::AdvToggle(ADV_T_G9OK)), r, true, true);
                 py += px(52) + px(10);
             }
+            // PE 修复箱（PE 内附加操作；bcdboot 重建引导后以最终校验为准）
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "注入 PE 修复箱",
+                "PE 内附加操作：把 PE 负载写入目标盘并注册救援入口；bcdboot 重建引导后以最终校验为准，未生效会清理并记录。",
+                "仅 PE 内",
+                4,
+                app.adv_pe_rescue,
+                ADV_T_PE_RESCUE,
+                true,
+            );
+            // 单 C 盘方案②
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "单 C 盘方案②（压缩 C 新建 D）",
+                "只有 C 盘时：部署准备阶段压缩 C 新建 NTFS D 作为临时存储，部署完成后自动删除 D 融回 C；失败会回退并保留现场，不会继续格式化 C。",
+                "高级",
+                2,
+                app.adv_single_c_plan2,
+                ADV_T_SINGLE_C_PLAN2,
+                true,
+            );
+            // 全盘清理软件护航（显式确认不可恢复）
+            let fw_ok = app.full_wipe_available();
+            let fw_desc = if fw_ok {
+                "清空目标盘以外的其他磁盘；先从 C 盘护航本软件（含 Tools/配置），清盘后按原布局重建并拷回。不可恢复。"
+            } else {
+                "当前没有可护航清理的其他磁盘（已排除目标/C/EFI/恢复/系统盘和可移动盘）。"
+            };
+            py = adv_toggle_card(
+                app,
+                c,
+                t,
+                pane_x,
+                py,
+                pane_w,
+                "全盘清理软件护航",
+                fw_desc,
+                if fw_ok { "不可恢复" } else { "无其他磁盘" },
+                if fw_ok { 3 } else { 0 },
+                app.adv_full_wipe && fw_ok,
+                ADV_T_FULL_WIPE,
+                fw_ok,
+            );
+            if app.adv_full_wipe && fw_ok {
+                let candidates = app.full_wipe_candidates();
+                let cands: Vec<String> = candidates
+                    .iter()
+                    .map(|(idx, model, id)| format!("将清理：磁盘 {idx} · {model} · {id}"))
+                    .collect();
+                let pad = px(12);
+                let chk_gap = px(25);
+                let text_x = pane_x + pad + chk_gap;
+                let inner_w2 = (pane_w - pad * 2 - chk_gap).max(px(80));
+                let lh = c.measure("国", t.font_caption, W_BODY).cy;
+                let mini_lh = c.measure("国", t.font_mini, W_BODY).cy;
+                let title_text =
+                    "我已确认：清空以下其他磁盘，并先从 C 护航软件（清盘后拷回）";
+                let title_h = c.measure(title_text, t.font_caption, W_STRONG).cy;
+                let cand_lines: Vec<String> = cands
+                    .iter()
+                    .flat_map(|s| widgets::wrap_lines(c, s, t.font_caption, W_BODY, inner_w2))
+                    .collect();
+                let note = "未勾选时无法保存；清空不可恢复，请确认已备份重要数据。目标 C/EFI/恢复/系统盘与可移动盘已排除。";
+                let note_lines =
+                    widgets::wrap_lines(c, note, t.font_mini, W_BODY, inner_w2);
+                let block_h = pad
+                    + title_h
+                    + px(4)
+                    + cand_lines.len() as i32 * lh
+                    + px(4)
+                    + note_lines.len() as i32 * mini_lh
+                    + pad;
+                let r = rc(pane_x, py, pane_w, block_h);
+                c.round_rect(&r, t.danger_soft, t.danger_line, t.radius_md);
+                let chk_x = pane_x + pad;
+                let chk_y = py + pad;
+                widgets::checkbox(c, t, chk_x, chk_y, app.adv_full_wipe_ok, true);
+                let mut ty = py + pad;
+                c.text(text_x, ty, title_text, t.danger, t.font_caption, W_STRONG);
+                ty += title_h + px(4);
+                for ln in &cand_lines {
+                    c.text(text_x, ty, ln, t.ink2, t.font_caption, W_BODY);
+                    ty += lh;
+                }
+                ty += px(4);
+                for ln in &note_lines {
+                    c.text(text_x, ty, ln, t.ink3, t.font_mini, W_BODY);
+                    ty += mini_lh;
+                }
+                app.push(
+                    ElemKind::Act(Action::AdvToggle(ADV_T_FULL_WIPE_OK)),
+                    r,
+                    true,
+                    true,
+                );
+                py += block_h + px(10);
+            }
             let _ = btn(
                 app,
                 c,

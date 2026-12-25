@@ -288,12 +288,60 @@ fn run_cmd(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// 自动登录清理：清 DefaultPassword / AutoAdminLogon / unattend.xml（不写明文密码）。
+/// 校验 `reg query` 输出中某个值是否等于期望值（不依赖系统语言）。
+fn reg_output_has_value(output: &str, name: &str, expected: &str) -> bool {
+    output.lines().any(|line| {
+        let low = line.to_ascii_lowercase();
+        low.contains(&name.to_ascii_lowercase())
+            && line.split_whitespace().last() == Some(expected)
+    })
+}
+
+/// 自动登录清理：清 DefaultPassword / AutoAdminLogon / AutoLogonCount / unattend.xml（不写明文密码）。
+/// 关键注册表项写入后回读校验；任一关键失败返回 Err，让任务标 Failed 并记录。
 pub fn cleanup_autologon(paths: &RuntimePaths) -> Result<(), String> {
     let winlogon = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
-    let _ = run_cmd("reg.exe", &["add", winlogon, "/v", "AutoAdminLogon", "/t", "REG_SZ", "/d", "0", "/f"]);
-    let _ = run_cmd("reg.exe", &["delete", winlogon, "/v", "DefaultPassword", "/f"]);
-    let _ = run_cmd("reg.exe", &["add", winlogon, "/v", "AutoLogonCount", "/t", "REG_DWORD", "/d", "0", "/f"]);
+    let mut failures: Vec<String> = Vec::new();
+
+    match run_cmd(
+        "reg.exe",
+        &["add", winlogon, "/v", "AutoAdminLogon", "/t", "REG_SZ", "/d", "0", "/f"],
+    ) {
+        Ok(_) => match run_cmd("reg.exe", &["query", winlogon, "/v", "AutoAdminLogon"]) {
+            Ok(out) if reg_output_has_value(&out, "AutoAdminLogon", "0") => {}
+            Ok(out) => failures.push(format!("AutoAdminLogon 回读校验失败：{out}")),
+            Err(e) => failures.push(format!("AutoAdminLogon 回读失败：{e}")),
+        },
+        Err(e) => failures.push(format!("写入 AutoAdminLogon=0 失败：{e}")),
+    }
+
+    // DefaultPassword 值不存在不算失败；存在时必须删除并确认已消失。
+    let existed = run_cmd("reg.exe", &["query", winlogon, "/v", "DefaultPassword"]).is_ok();
+    if existed {
+        if let Err(e) = run_cmd("reg.exe", &["delete", winlogon, "/v", "DefaultPassword", "/f"]) {
+            failures.push(format!("删除 DefaultPassword 失败：{e}"));
+        }
+        if let Ok(out) = run_cmd("reg.exe", &["query", winlogon, "/v", "DefaultPassword"]) {
+            if out.to_ascii_lowercase().contains("defaultpassword") {
+                failures.push("DefaultPassword 删除后仍存在".into());
+            }
+        }
+    } else {
+        let _ = run_cmd("reg.exe", &["delete", winlogon, "/v", "DefaultPassword", "/f"]);
+    }
+
+    match run_cmd(
+        "reg.exe",
+        &["add", winlogon, "/v", "AutoLogonCount", "/t", "REG_DWORD", "/d", "0", "/f"],
+    ) {
+        Ok(_) => match run_cmd("reg.exe", &["query", winlogon, "/v", "AutoLogonCount"]) {
+            Ok(out) if reg_output_has_value(&out, "AutoLogonCount", "0") => {}
+            Ok(out) => failures.push(format!("AutoLogonCount 回读校验失败：{out}")),
+            Err(e) => failures.push(format!("AutoLogonCount 回读失败：{e}")),
+        },
+        Err(e) => failures.push(format!("写入 AutoLogonCount=0 失败：{e}")),
+    }
+
     let panther = paths.target_root.join("Windows").join("Panther");
     for name in [
         "unattend.xml",
@@ -302,10 +350,16 @@ pub fn cleanup_autologon(paths: &RuntimePaths) -> Result<(), String> {
     ] {
         let p = panther.join(name);
         if p.exists() {
-            std::fs::remove_file(&p).map_err(|e| format!("删除 {} 失败：{e}", p.display()))?;
+            if let Err(e) = std::fs::remove_file(&p) {
+                failures.push(format!("删除 {} 失败：{e}", p.display()));
+            }
         }
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("；"))
+    }
 }
 
 /// G9：系统端重新枚举并校验保护盘/稳定标识后，仅清空用户确认过的磁盘。
@@ -518,16 +572,34 @@ pub fn run_escort_wipe(state: &mut PostbootState, paths: &RuntimePaths, simulate
         return (TaskStatus::Skipped, "未持久化清盘目标磁盘标识，安全跳过".into());
     }
     let snap = crate::hw::probe();
+    let signatures = |i: u32| crate::hw::disk_signature(i);
+    // 护航允许用户显式确认软件/存储所在盘：只有当该盘确实在 escort_disk_ids 中时，
+    // 才不因盘符把它加入保护；目标 C/系统/EFI/恢复/可移动盘仍永远排除。
+    let letter_explicitly_confirmed = |letter: char| {
+        state.plan.escort_disk_ids.iter().any(|id| {
+            snap.disks.iter().any(|d| {
+                escort::disk_matches_stable_id(d, signatures(d.index), id)
+                    && d.parts.iter().any(|p| {
+                        p.letter
+                            .map(|c| c.eq_ignore_ascii_case(&letter))
+                            .unwrap_or(false)
+                    })
+            })
+        })
+    };
     let mut letters = vec!['C'];
     for v in [state.plan.target_vol.as_str(), state.plan.store_vol.as_str()] {
         if let Some(c) = v.trim().chars().next() {
-            letters.push(c);
+            if c.eq_ignore_ascii_case(&'C') || !letter_explicitly_confirmed(c) {
+                letters.push(c);
+            }
         }
     }
     if let Some(c) = crate::exe_drive().chars().next() {
-        letters.push(c);
+        if c.eq_ignore_ascii_case(&'C') || !letter_explicitly_confirmed(c) {
+            letters.push(c);
+        }
     }
-    let signatures = |i: u32| crate::hw::disk_signature(i);
     let protected = escort::protected_disk_indices_with_ids(
         &snap,
         state.plan.target_disk,
@@ -595,11 +667,8 @@ pub fn run_escort_restore(state: &mut PostbootState, paths: &RuntimePaths) -> (T
     }
 }
 
-/// 清理任务残留（幂等；只删本工具创建的残留，日志/报告永久保留）。
-pub fn run_cleanup_residue(state: &mut PostbootState, paths: &RuntimePaths) -> (TaskStatus, String) {
-    if !state.log_ok() {
-        return (TaskStatus::Skipped, "等待日志回写成功".into());
-    }
+/// 清理一次残留，返回失败列表（空 = 成功）。只删本工具创建的残留，日志/报告永久保留。
+fn cleanup_residue_attempt(paths: &RuntimePaths) -> Vec<String> {
     let mut failures: Vec<String> = Vec::new();
     // 只在真实系统盘上操作计划任务/注册表（测试临时根目录不触碰宿主系统）。
     let real_system = paths.target_root == Path::new("C:\\");
@@ -679,29 +748,169 @@ pub fn run_cleanup_residue(state: &mut PostbootState, paths: &RuntimePaths) -> (
             failures.push(format!("删除 {} 失败：{e}", c.display()));
         }
     }
-    if failures.is_empty() {
-        (TaskStatus::Done, "完成".into())
+    failures
+}
+
+/// 清理任务残留（幂等；只删本工具创建的残留，日志/报告永久保留）。
+/// 首次失败后短暂等待并实际重试一次；两次都失败则 Failed 并保留现场/残留记录。
+pub fn run_cleanup_residue(state: &mut PostbootState, paths: &RuntimePaths) -> (TaskStatus, String) {
+    if !state.log_ok() {
+        return (TaskStatus::Skipped, "等待日志回写成功".into());
+    }
+    let first = cleanup_residue_attempt(paths);
+    if first.is_empty() {
+        return (TaskStatus::Done, "完成".into());
+    }
+    state.cleanup_retries = 1;
+    write_log(
+        paths,
+        &format!("清理残留首次失败，准备重试 1 次：{}", first.join("；")),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let second = cleanup_residue_attempt(paths);
+    if second.is_empty() {
+        write_log(paths, "清理残留重试 1 次后成功");
+        (
+            TaskStatus::Done,
+            "完成（首次失败，重试 1 次后成功）".into(),
+        )
     } else {
-        state.cleanup_retries = state.cleanup_retries.saturating_add(1);
-        if state.cleanup_retries <= 1 {
-            (
+        let msg = format!(
+            "清理未完成，已重试 1 次仍失败，保留现场/残留记录：{}",
+            second.join("；")
+        );
+        write_log(paths, &msg);
+        (TaskStatus::Failed, msg)
+    }
+}
+
+/// F2 真实结果判定：读取 `f2_result` 的 `[PalingenesisExitCode=N]`；
+/// 文件缺失或没有标记一律失败，不伪造成功。
+pub fn evaluate_hook_f2(paths: &RuntimePaths) -> (TaskStatus, String, Option<String>) {
+    let Some(p) = paths.f2_result.as_ref() else {
+        return (
+            TaskStatus::Failed,
+            "未找到 F2 执行记录/退出码".into(),
+            Some("未配置 F2 结果文件".into()),
+        );
+    };
+    let text = match std::fs::read(p) {
+        Ok(b) => String::from_utf8_lossy(&b).to_string(),
+        Err(_) => {
+            return (
                 TaskStatus::Failed,
-                format!("清理不完整（已记录，下次登录最多重试一次）：{}", failures.join("；")),
-            )
-        } else {
-            (
-                TaskStatus::Failed,
-                format!("清理不完整（重试次数已用尽，不再循环）：{}", failures.join("；")),
+                "未找到 F2 执行记录/退出码".into(),
+                Some(format!("读取 {} 失败或文件不存在", p.display())),
             )
         }
+    };
+    match parse_exit_code_marker(&text) {
+        Some(0) => (TaskStatus::Done, "完成（退出码 0）".into(), None),
+        Some(code) => (
+            TaskStatus::Failed,
+            format!("F2 执行失败（退出码 {code}）"),
+            Some(format!("F2 退出码 {code}")),
+        ),
+        None => (
+            TaskStatus::Failed,
+            "未找到 F2 执行记录/退出码".into(),
+            Some("F2 日志中未找到 [PalingenesisExitCode=N] 标记".into()),
+        ),
+    }
+}
+
+/// 读取 F3 结果文件并解析退出码标记（只读，不等待）。
+fn read_f3_exit_code(paths: &RuntimePaths) -> Option<i32> {
+    let p = paths.f3_result.as_ref()?;
+    let bytes = std::fs::read(p).ok()?;
+    parse_exit_code_marker(&String::from_utf8_lossy(&bytes))
+}
+
+/// F3 结果判定（等待上限/轮询间隔参数化，便于测试用 0/短超时）。
+/// 等待期间保持 Running 并落盘状态，供通知条显示“等待 F3 执行结果…”。
+pub fn run_hook_f3(
+    state: &mut PostbootState,
+    paths: &RuntimePaths,
+    wait_limit: std::time::Duration,
+    poll_interval: std::time::Duration,
+) -> (TaskStatus, String, Option<String>) {
+    state.set_task(TaskKind::HookF3, TaskStatus::Running, "等待 F3 执行结果…", None);
+    let _ = save_state(&paths.state_file, state);
+    let deadline = std::time::Instant::now() + wait_limit;
+    loop {
+        if let Some(code) = read_f3_exit_code(paths) {
+            return if code == 0 {
+                (TaskStatus::Done, "完成（退出码 0）".into(), None)
+            } else {
+                (
+                    TaskStatus::Failed,
+                    format!("F3 执行失败（退出码 {code}）"),
+                    Some(format!("F3 退出码 {code}")),
+                )
+            };
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return (
+                TaskStatus::Failed,
+                "未检测到 F3 执行结果（超时）".into(),
+                Some(format!(
+                    "等待 {} 秒仍未出现 [PalingenesisExitCode=N] 标记",
+                    wait_limit.as_secs()
+                )),
+            );
+        }
+        let _ = save_state(&paths.state_file, state);
+        let sleep = poll_interval.min(deadline.saturating_duration_since(now));
+        if !sleep.is_zero() {
+            std::thread::sleep(sleep);
+        }
+    }
+}
+
+/// F3 默认等待上限与轮询间隔（生产值；测试传短参数）。
+pub const F3_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+pub const F3_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// 无真实 F3 结果文件/标记时的权限不足分支判定（不伪造完成）。
+fn evaluate_hook_f3_fallback(paths: &RuntimePaths) -> (TaskStatus, String, Option<String>) {
+    match read_f3_exit_code(paths) {
+        Some(0) => (TaskStatus::Done, "完成（退出码 0）".into(), None),
+        Some(code) => (
+            TaskStatus::Failed,
+            format!("F3 执行失败（退出码 {code}）"),
+            Some(format!("F3 退出码 {code}")),
+        ),
+        None => (
+            TaskStatus::Skipped,
+            "未检测到执行结果".into(),
+            None,
+        ),
     }
 }
 
 /// 权限不足时的非特权保底：保底日志、非特权清理、报告；特权任务标“跳过 · 需要管理员权限”。
 pub fn run_permission_fallback(state: &mut PostbootState, paths: &RuntimePaths) -> i32 {
-    state.set_task(TaskKind::HookF3, TaskStatus::Done, "完成", None);
-    if state.task(TaskKind::AutoLogonClean).is_some() {
-        state.set_task(TaskKind::AutoLogonClean, TaskStatus::Done, "完成", None);
+    // F2 在 SetupComplete 阶段已实际执行，非特权 worker 也可读取退出码标记判定真实结果。
+    if state.task(TaskKind::HookF2).is_some() {
+        let (st, msg, err) = evaluate_hook_f2(paths);
+        if st == TaskStatus::Done {
+            state.f2_done_before_desktop = true;
+        }
+        state.set_task(TaskKind::HookF2, st, msg, err);
+    }
+    // F3 有真实退出码结果就按退出码判定；没有就跳过（不伪造完成）。
+    if state.task(TaskKind::HookF3).is_some() {
+        let (st, msg, err) = evaluate_hook_f3_fallback(paths);
+        state.set_task(TaskKind::HookF3, st, msg, err);
+    }
+    if state.task(TaskKind::PeRescueClean).is_some() {
+        state.set_task(
+            TaskKind::PeRescueClean,
+            TaskStatus::Skipped,
+            "跳过 · 需要管理员权限",
+            None,
+        );
     }
     // 保底日志回写（ProgramData 可能不可写 → 自动回退软件目录/保底目录）
     let ok = run_log_archive(state, paths);
@@ -753,24 +962,15 @@ pub fn run_tasks_once(
         }
         match kind {
             TaskKind::HookF2 => {
-                state.set_task(TaskKind::HookF2, TaskStatus::Done, "进入桌面前已完成", None);
+                let (st, msg, err) = evaluate_hook_f2(paths);
+                if st == TaskStatus::Done {
+                    state.f2_done_before_desktop = true;
+                }
+                state.set_task(TaskKind::HookF2, st, msg, err);
             }
             TaskKind::HookF3 => {
-                let result = paths
-                    .f3_result
-                    .as_ref()
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .unwrap_or_default();
-                if result.to_lowercase().contains("failed") || result.contains("失败") {
-                    state.set_task(
-                        TaskKind::HookF3,
-                        TaskStatus::Failed,
-                        "首次登录命令失败（退出码已记录；清理任务继续）",
-                        Some("F3 执行失败".into()),
-                    );
-                } else {
-                    state.set_task(TaskKind::HookF3, TaskStatus::Done, "完成", None);
-                }
+                let (st, msg, err) = run_hook_f3(state, paths, F3_WAIT_LIMIT, F3_POLL_INTERVAL);
+                state.set_task(TaskKind::HookF3, st, msg, err);
             }
             TaskKind::AutoLogonClean => match cleanup_autologon(paths) {
                 Ok(()) => state.set_task(
@@ -887,9 +1087,116 @@ pub fn run_tasks_once(
     0
 }
 
+/// 提权重试助手脚本：UAC 同意后调用 bootstrap.cmd 注册 SYSTEM 任务，
+/// 确认 ready 标记后再 `schtasks /Run` 立即触发 SYSTEM worker 接管。
+pub fn retry_admin_helper_script() -> String {
+    format!(
+        concat!(
+            "@echo off\r\n",
+            "setlocal\r\n",
+            "set \"LOG={pd}\\retry-admin.log\"\r\n",
+            "if not exist \"{pd}\" mkdir \"{pd}\" >nul 2>&1\r\n",
+            "echo [%DATE% %TIME%] retry-admin start >> \"%LOG%\"\r\n",
+            "call \"{bootstrap}\" >> \"%LOG%\" 2>&1\r\n",
+            "if errorlevel 1 exit /b 1\r\n",
+            "if not exist \"{ready}\" exit /b 1\r\n",
+            "schtasks /Run /TN \"{task}\" >> \"%LOG%\" 2>&1\r\n",
+            "if errorlevel 1 exit /b 1\r\n",
+            "echo [%DATE% %TIME%] retry-admin worker triggered >> \"%LOG%\"\r\n",
+            "del /f /q \"%~f0\" >nul 2>&1\r\n",
+            "exit /b 0\r\n",
+        ),
+        pd = PROGRAM_DATA_DIR,
+        bootstrap = BOOTSTRAP_CMD,
+        ready = READY_MARKER,
+        task = TASK_NAME,
+    )
+}
+
+#[cfg(windows)]
+fn shell_execute_runas_cmd(script: &Path) -> Result<(), String> {
+    unsafe {
+        let w = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let verb = w("runas");
+        let file = w(&script.to_string_lossy());
+        // 只请求一次 UAC 同意运行临时助手批处理；用户拒绝/失败返回 <=32，绝不绕过 UAC。
+        let r = windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::PCWSTR(verb.as_ptr()),
+            windows::core::PCWSTR(file.as_ptr()),
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+        let code = r.0 as isize;
+        if code > 32 {
+            Ok(())
+        } else {
+            Err(format!("UAC 被拒绝或 ShellExecuteW runas 失败（返回 {code}）"))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_execute_runas_cmd(_script: &Path) -> Result<(), String> {
+    Err("仅支持 Windows".into())
+}
+
+fn launch_retry_admin_helper_with(
+    launcher: &mut dyn FnMut(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let script = retry_admin_helper_script();
+    let p = std::env::temp_dir().join(format!("pal-retry-admin-{}.cmd", std::process::id()));
+    std::fs::write(&p, script.as_bytes()).map_err(|e| format!("写管理员重试助手失败：{e}"))?;
+    launcher(&p)?;
+    Ok(p)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RetryAdminDecision {
+    AlreadyPrivileged,
+    Launched,
+    LaunchFailed(String),
+}
+
+/// 处理 UI 的「以管理员重试」指令：已提权则仅重置日志重试；非管理员只通过一次 UAC runas
+/// 启动临时助手（bootstrap.cmd + 检查 ready + schtasks /Run），成功后由调用方让旧 worker 退出。
+pub fn handle_retry_admin_command(
+    state: &mut PostbootState,
+    paths: &RuntimePaths,
+    privileged: bool,
+    launcher: &mut dyn FnMut(&Path) -> Result<(), String>,
+) -> RetryAdminDecision {
+    if privileged {
+        state.reset_for_log_retry();
+        return RetryAdminDecision::AlreadyPrivileged;
+    }
+    match launch_retry_admin_helper_with(launcher) {
+        Ok(p) => {
+            write_log(
+                paths,
+                &format!("已通过 UAC 启动管理员重试助手：{}（等待 SYSTEM worker 接管）", p.display()),
+            );
+            state.permission_note = "已请求管理员权限重试，等待 SYSTEM 收尾器接管".into();
+            let _ = save_state(&paths.state_file, state);
+            RetryAdminDecision::Launched
+        }
+        Err(e) => {
+            write_log(paths, &format!("以管理员重试未启动（UAC 被拒绝或失败）：{e}"));
+            state.permission_note = format!("以管理员重试失败：{e}");
+            let _ = save_state(&paths.state_file, state);
+            RetryAdminDecision::LaunchFailed(e)
+        }
+    }
+}
+
+fn trigger_postboot_worker_now() -> Result<(), String> {
+    run_cmd("schtasks.exe", &["/Run", "/TN", TASK_NAME]).map(|_| ())
+}
+
 /// 兜底重试：首次管理员登录发现 bootstrap-failed.txt / 任务未注册时，重新运行
 /// bootstrap.cmd 注册 SYSTEM 任务（已提权时直接执行；非管理员时以 runas 请求一次 UAC，
-/// 绝不绕过 UAC）。返回是否尝试并成功注册。
+/// 绝不绕过 UAC）；注册成功后立即 schtasks /Run 触发 worker。返回是否已启动重试。
 pub fn retry_bootstrap_if_needed() -> bool {
     let pd = PathBuf::from(PROGRAM_DATA_DIR);
     let failed = pd.join("bootstrap-failed.txt");
@@ -898,26 +1205,14 @@ pub fn retry_bootstrap_if_needed() -> bool {
         return false;
     }
     if !crate::is_admin() {
-        #[cfg(windows)]
-        unsafe {
-            let w = |s: &str| -> Vec<u16> {
-                s.encode_utf16().chain(std::iter::once(0)).collect()
-            };
-            let verb = w("runas");
-            let file = w(&bootstrap.to_string_lossy());
-            // 只请求一次 UAC 同意运行 bootstrap.cmd；用户拒绝/标准用户则静默失败。
-            let r = windows::Win32::UI::Shell::ShellExecuteW(
-                None,
-                windows::core::PCWSTR(verb.as_ptr()),
-                windows::core::PCWSTR(file.as_ptr()),
-                None,
-                None,
-                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-            );
-            return r.0 as isize > 32;
+        let mut launcher = |script: &Path| shell_execute_runas_cmd(script);
+        match launch_retry_admin_helper_with(&mut launcher) {
+            Ok(_) => return true,
+            Err(e) => {
+                crate::log::warn("postboot", &format!("管理员重试助手启动失败：{e}"));
+                return false;
+            }
         }
-        #[cfg(not(windows))]
-        return false;
     }
     let mut c = std::process::Command::new(crate::system32("cmd.exe"));
     crate::hide_console(&mut c);
@@ -929,17 +1224,24 @@ pub fn retry_bootstrap_if_needed() -> bool {
         .unwrap_or(false);
     if ok && pd.join("postboot-ready.txt").is_file() {
         let _ = std::fs::remove_file(&failed);
+        if let Err(e) = trigger_postboot_worker_now() {
+            crate::log::warn("postboot", &format!("schtasks /Run 触发 SYSTEM worker 失败：{e}"));
+        }
         return true;
     }
     false
 }
 
-/// 生成独立删除助手脚本并启动（进程退出/重启前删除软件本体，保留日志与报告）。
+/// 生成独立删除助手脚本并启动（worker 退出后由助手删除软件本体、保留日志与报告并重启）。
 pub fn spawn_self_delete(state: &PostbootState, paths: &RuntimePaths) -> Result<String, String> {
     if !state.can_destroy_or_cleanup() {
         return Err("日志回写未校验通过，禁止自销毁".into());
     }
-    let script = self_delete_script(&paths.program_dir, &[paths.logs_dir.clone(), paths.final_report.clone()]);
+    let script = self_delete_script(
+        &paths.program_dir,
+        &[paths.logs_dir.clone(), paths.final_report.clone()],
+        std::process::id(),
+    );
     let p = std::env::temp_dir().join(format!("pal-selfdelete-{}.cmd", state.attempt));
     std::fs::write(&p, script.as_bytes()).map_err(|e| format!("写删除助手失败：{e}"))?;
     let mut c = std::process::Command::new(crate::system32("cmd.exe"));
@@ -949,26 +1251,111 @@ pub fn spawn_self_delete(state: &PostbootState, paths: &RuntimePaths) -> Result<
     Ok(p.to_string_lossy().to_string())
 }
 
-/// worker 主循环：读取状态 → 执行任务 → 等待 60 秒倒计时/UI 指令 → 重启/自销毁。
+/// 倒计时到期后的收尾：只启动独立自删除助手（由助手等待 worker 退出后重启），
+/// worker 自身不再立即 force_reboot_now。
+fn finish_countdown_with(
+    state: &PostbootState,
+    paths: &RuntimePaths,
+    spawn: &mut dyn FnMut(&PostbootState, &RuntimePaths) -> Result<String, String>,
+) -> i32 {
+    if state.can_destroy_or_cleanup() {
+        if let Err(e) = spawn(state, paths) {
+            write_log(
+                paths,
+                &format!("自删除助手启动失败（保留现场，未自行重启）：{e}"),
+            );
+        }
+    }
+    0
+}
+
+/// worker 启动准备：normalize + 保存状态 → 启动通知条 UI（必须在任何任务执行前）。
+fn prepare_worker_start(
+    state: &mut PostbootState,
+    paths: &RuntimePaths,
+    launch_ui: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    state.normalize_for_resume();
+    save_state(&paths.state_file, state)?;
+    launch_ui()
+}
+
+fn start_ui_with_retry(
+    max_attempts: u32,
+    interval: std::time::Duration,
+) -> Result<(), String> {
+    let mut last = Err("未尝试启动通知条 UI".to_string());
+    for i in 0..max_attempts.max(1) {
+        match spawn_ui_in_user_session() {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Err(e),
+        }
+        if i + 1 < max_attempts.max(1) && !interval.is_zero() {
+            std::thread::sleep(interval);
+        }
+    }
+    last
+}
+
+/// worker 主循环：读取状态 → 先注入通知条 UI → 执行任务 → 等待倒计时/UI 指令 → 启动自删除助手并退出。
 pub fn worker_main() -> i32 {
-    let paths = RuntimePaths::system_default();
+    let mut paths = RuntimePaths::system_default();
     let Ok(mut state) = load_state(&paths.state_file) else {
         return 0;
     };
-    state.normalize_for_resume();
-    let _ = save_state(&paths.state_file, &state);
+    // 从持久化计划恢复存储分区根，供日志归档/已知密码脱敏读取（若分区仍存在）。
+    if paths.store_root.is_none() {
+        if let Some(c) = state
+            .plan
+            .store_vol
+            .trim()
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_alphabetic())
+        {
+            let root = PathBuf::from(format!("{}:\\", c.to_ascii_uppercase()));
+            if root.join("Palingenesis").join("logs").is_dir()
+                || root.join("Palingenesis").join("task.json").is_file()
+            {
+                paths.store_root = Some(root);
+            }
+        }
+    }
     let privileged = crate::is_admin();
+    // SYSTEM/管理员 worker 接管权限不足留下的状态时恢复被跳过的任务。
+    if privileged && !state.privileged_available {
+        state.reset_for_admin_retry();
+    }
+    // 必须在任何任务执行前启动通知条 UI（覆盖权限不足/失败分支），活动会话未就绪时重试。
+    let mut launch_ui = || start_ui_with_retry(3, std::time::Duration::from_millis(200));
+    if let Err(e) = prepare_worker_start(&mut state, &paths, &mut launch_ui) {
+        write_log(
+            &paths,
+            &format!("通知条 UI 首次启动失败：{e}，转后台线程继续重试"),
+        );
+        let paths_bg = paths.clone();
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if spawn_ui_in_user_session().is_ok() {
+                    write_log(&paths_bg, "通知条 UI 后台重试启动成功");
+                    return;
+                }
+            }
+            write_log(&paths_bg, "通知条 UI 后台多次重试仍未启动");
+        });
+    } else {
+        write_log(&paths, "通知条 UI 已在任务执行前注入（已存在则跳过重复注入）");
+    }
     let _ = run_tasks_once(&mut state, &paths, privileged, false);
     let _ = save_state(&paths.state_file, &state);
-    // 注入当前交互用户会话的通知条 UI（SYSTEM 不能直接在 Session 0 显示桌面 UI）。
-    let _ = spawn_ui_in_user_session();
     // 日志回写失败 / 权限不足：保留现场与通知条，等待用户手动重试或稍后重启；
     // 不清理、不自毁、不自动重启。
     if !state.can_destroy_or_cleanup() {
         loop {
             if let Ok(Some(cmd)) = poll_validated_command(&state, &paths) {
                 match cmd.action.as_str() {
-                    "retry_logs" | "retry_admin" => {
+                    "retry_logs" => {
                         state.reset_for_log_retry();
                         let _ = run_tasks_once(&mut state, &paths, privileged, false);
                         let _ = save_state(&paths.state_file, &state);
@@ -976,7 +1363,34 @@ pub fn worker_main() -> i32 {
                             break;
                         }
                     }
-                    "restart_later" | "close" => {
+                    "retry_admin" | "retry_bootstrap" => {
+                        if privileged {
+                            state.reset_for_log_retry();
+                            let _ = run_tasks_once(&mut state, &paths, true, false);
+                            let _ = save_state(&paths.state_file, &state);
+                            if state.can_destroy_or_cleanup() {
+                                break;
+                            }
+                        } else {
+                            let decision = handle_retry_admin_command(
+                                &mut state,
+                                &paths,
+                                false,
+                                &mut |p| shell_execute_runas_cmd(p),
+                            );
+                            let _ = save_state(&paths.state_file, &state);
+                            if decision == RetryAdminDecision::Launched {
+                                // 新 SYSTEM worker 会接管状态并重新启动；旧 worker 退出。
+                                return 0;
+                            }
+                        }
+                    }
+                    "restart_later" => {
+                        // 权限不足/日志失败时没有倒计时；保存状态后继续驻留等待后续指令。
+                        state.cancel_countdown();
+                        let _ = save_state(&paths.state_file, &state);
+                    }
+                    "close" => {
                         let _ = save_state(&paths.state_file, &state);
                         return 0;
                     }
@@ -990,38 +1404,56 @@ pub fn worker_main() -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
     }
-    // 等待 60 秒自动重启倒计时 / 用户取消或立即重启指令。
-    let deadline = state.reboot_at_epoch.unwrap_or(now_epoch());
+    // 等待自动重启倒计时 / 用户指令；收到 restart_later 后取消倒计时但保持驻留等待 restart_now/close。
     loop {
         if let Ok(Some(cmd)) = poll_validated_command(&state, &paths) {
             match cmd.action.as_str() {
                 "restart_now" => break,
-                "restart_later" | "close" => {
+                "restart_later" => {
                     state.cancel_countdown();
+                    let _ = save_state(&paths.state_file, &state);
+                }
+                "close" => {
                     let _ = save_state(&paths.state_file, &state);
                     return 0;
                 }
-                "retry_logs" | "retry_admin" => {
+                "retry_logs" => {
                     state.reset_for_log_retry();
                     let _ = run_tasks_once(&mut state, &paths, privileged, false);
+                    let _ = save_state(&paths.state_file, &state);
+                }
+                "retry_admin" | "retry_bootstrap" => {
+                    if privileged {
+                        state.reset_for_log_retry();
+                        let _ = run_tasks_once(&mut state, &paths, true, false);
+                        let _ = save_state(&paths.state_file, &state);
+                    } else {
+                        let decision = handle_retry_admin_command(
+                            &mut state,
+                            &paths,
+                            false,
+                            &mut |p| shell_execute_runas_cmd(p),
+                        );
+                        let _ = save_state(&paths.state_file, &state);
+                        if decision == RetryAdminDecision::Launched {
+                            return 0;
+                        }
+                    }
                 }
                 _ => {}
             }
         }
-        if state.countdown_cancelled {
-            let _ = save_state(&paths.state_file, &state);
-            return 0;
-        }
-        if now_epoch() >= deadline {
+        let should_fire = !state.countdown_cancelled
+            && state
+                .reboot_at_epoch
+                .map(|d| now_epoch() >= d)
+                .unwrap_or(false);
+        if should_fire {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    if state.can_destroy_or_cleanup() {
-        let _ = spawn_self_delete(&state, &paths);
-    }
-    let _ = crate::deploy::force_reboot_now();
-    0
+    finish_countdown_with(&state, &paths, &mut |s, p| spawn_self_delete(s, p))
 }
 
 fn active_console_session() -> u32 {
@@ -1133,7 +1565,21 @@ pub fn active_user_sid() -> Option<String> {
     }
 }
 
+/// 通知条窗口类名（与 postboot_ui 保持一致，用于跨会话/重复启动检测）。
+pub const UI_WINDOW_CLASS: &str = "PalingenesisPostbootToast";
+/// 交互用户桌面：SYSTEM Session 0 注入时必须显式指定 winsta0\default。
+pub const UI_DESKTOP_NAME: &str = "winsta0\\default";
+
+/// 通知条 lpDesktop 宽字符（测试可验证）。
+pub fn ui_desktop_wide() -> Vec<u16> {
+    UI_DESKTOP_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
 /// 将非特权通知条 UI 注入当前交互用户会话（WTSQueryUserToken + DuplicateTokenEx + CreateProcessAsUserW）。
+/// 显式设置 lpDesktop=winsta0\default 并启用 SeTcbPrivilege 等特权；已有同名通知条窗口则跳过。
 pub fn spawn_ui_in_user_session() -> Result<(), String> {
     #[cfg(windows)]
     unsafe {
@@ -1146,12 +1592,36 @@ pub fn spawn_ui_in_user_session() -> Result<(), String> {
             CreateProcessAsUserW, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT,
             PROCESS_INFORMATION, STARTUPINFOW,
         };
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+        // 已有通知条窗口（例如新 SYSTEM worker 接管旧 worker）时不要重复注入。
+        let class_w: Vec<u16> = UI_WINDOW_CLASS
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        if FindWindowW(
+            windows::core::PCWSTR(class_w.as_ptr()),
+            windows::core::PCWSTR::null(),
+        )
+        .is_ok()
+        {
+            return Ok(());
+        }
         let session = WTSGetActiveConsoleSessionId();
         if session == u32::MAX {
             return Err("没有活动交互会话".into());
         }
-        crate::enable_privileges(&["SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege"])
-            .ok();
+        // SYSTEM 令牌默认禁用这些特权；SeTcb 避免 UI 被创建到 SYSTEM 的错误桌面。
+        let priv_res = crate::enable_privileges(&[
+            "SeTcbPrivilege",
+            "SeAssignPrimaryTokenPrivilege",
+            "SeIncreaseQuotaPrivilege",
+        ]);
+        if let Err(e) = &priv_res {
+            crate::log::warn(
+                "postboot",
+                &format!("启用注入 UI 所需特权失败（继续尝试）：{e}"),
+            );
+        }
         let mut token = HANDLE::default();
         WTSQueryUserToken(session, &mut token).map_err(|e| format!("WTSQueryUserToken 失败：{e}"))?;
         let mut dup = HANDLE::default();
@@ -1172,8 +1642,10 @@ pub fn spawn_ui_in_user_session() -> Result<(), String> {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
+        let mut desktop_w = ui_desktop_wide();
         let si = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: windows::core::PWSTR(desktop_w.as_mut_ptr()),
             ..Default::default()
         };
         let mut pi = PROCESS_INFORMATION::default();
@@ -1190,6 +1662,8 @@ pub fn spawn_ui_in_user_session() -> Result<(), String> {
             &si,
             &mut pi,
         );
+        // 保持 desktop_w 生命周期覆盖 CreateProcessAsUserW 调用。
+        let _ = &mut desktop_w;
         let _ = CloseHandle(dup);
         ok.map_err(|e| format!("CreateProcessAsUserW 失败：{e}"))?;
         let _ = CloseHandle(pi.hThread);
@@ -1427,6 +1901,232 @@ mod tests {
         assert!(!text.contains("PALINGENESIS-F2-BEGIN"));
         assert!(!paths.target_root.join("Palingenesis/rescue").exists());
         assert!(log.is_file(), "清理残留绝不能删除日志");
+        assert_eq!(st.cleanup_retries, 0);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cleanup_residue_retries_once_then_reports_failed_with_retry_count() {
+        let (base, paths) = temp_paths("cleanup_retry");
+        // 未闭合的标记块让 remove_marker_block 每次失败 → 验证实际重试一次后仍失败。
+        let setup = paths.target_root.join("Windows/Setup/Scripts/SetupComplete.cmd");
+        std::fs::write(&setup, format!("@echo off\r\n{POSTBOOT_BEGIN}\r\necho broken\r\n")).unwrap();
+        let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(InstallOptions::default())));
+        st.log_verified = true;
+        let (status, msg) = run_cleanup_residue(&mut st, &paths);
+        assert_eq!(status, TaskStatus::Failed);
+        assert_eq!(st.cleanup_retries, 1, "最多实际重试 1 次");
+        assert!(msg.contains("已重试 1 次仍失败"), "{msg}");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn worker_prepares_and_starts_ui_before_tasks_with_retry_launcher() {
+        let (base, paths) = temp_paths("uiorder");
+        let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(InstallOptions::default())));
+        st.set_task(TaskKind::LogArchive, TaskStatus::Running, "", None);
+        let mut launched = 0usize;
+        prepare_worker_start(&mut st, &paths, &mut || {
+            launched += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(launched, 1);
+        let saved = load_state(&paths.state_file).unwrap();
+        assert_eq!(saved.task_status(TaskKind::LogArchive), Some(TaskStatus::Pending));
+        assert_eq!(ui_desktop_wide().iter().copied().take_while(|c| *c != 0).collect::<Vec<u16>>(), "winsta0\\default".encode_utf16().collect::<Vec<u16>>());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn f2_result_requires_exit_code_marker_and_never_fakes_success() {
+        let (base, paths) = temp_paths("f2");
+        let mut paths = paths;
+        let result = base.join("hook.log");
+        paths.f2_result = Some(result.clone());
+        let (st, msg, _) = evaluate_hook_f2(&paths);
+        assert_eq!(st, TaskStatus::Failed);
+        assert!(msg.contains("未找到 F2 执行记录/退出码"));
+        std::fs::write(&result, "running...\r\nfailed-looking text\r\n").unwrap();
+        let (st, msg, _) = evaluate_hook_f2(&paths);
+        assert_eq!(st, TaskStatus::Failed);
+        assert!(msg.contains("未找到 F2 执行记录/退出码"));
+        std::fs::write(&result, "some output\r\n[PalingenesisExitCode=0]\r\n").unwrap();
+        let (st, msg, _) = evaluate_hook_f2(&paths);
+        assert_eq!(st, TaskStatus::Done);
+        assert!(msg.contains("完成（退出码 0）"));
+        std::fs::write(&result, "[PalingenesisExitCode=3]\r\n").unwrap();
+        let (st, msg, err) = evaluate_hook_f2(&paths);
+        assert_eq!(st, TaskStatus::Failed);
+        assert!(msg.contains("退出码 3"));
+        assert!(err.is_some());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn f3_waits_for_exit_code_marker_and_times_out_without_fake_success() {
+        let (base, paths) = temp_paths("f3");
+        let mut paths = paths;
+        let result = base.join("first-logon.log");
+        paths.f3_result = Some(result.clone());
+        let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(InstallOptions {
+            ..Default::default()
+        })));
+        // 注入一个 HookF3 任务以验证状态机
+        st.tasks.insert(0, PostbootTask::new(TaskKind::HookF3));
+        // 超时（不真的等 90 秒）
+        let (stt, msg, _) = run_hook_f3(
+            &mut st,
+            &paths,
+            std::time::Duration::from_millis(0),
+            std::time::Duration::from_millis(1),
+        );
+        assert_eq!(stt, TaskStatus::Failed);
+        assert!(msg.contains("未检测到 F3 执行结果（超时）"));
+        // 延迟写入失败关键字但退出码为 0：必须按退出码判 Done
+        let p2 = result.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            std::fs::write(&p2, "error failed 失败\n[PalingenesisExitCode=0]\n").unwrap();
+        });
+        let (stt, msg, _) = run_hook_f3(
+            &mut st,
+            &paths,
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_millis(10),
+        );
+        writer.join().unwrap();
+        assert_eq!(stt, TaskStatus::Done, "{msg}");
+        assert!(msg.contains("退出码 0"));
+        // 非 0 退出码判 Failed 并记录退出码
+        std::fs::write(&result, "[PalingenesisExitCode=5]\n").unwrap();
+        let (stt, msg, err) = run_hook_f3(
+            &mut st,
+            &paths,
+            std::time::Duration::from_millis(0),
+            std::time::Duration::from_millis(1),
+        );
+        assert_eq!(stt, TaskStatus::Failed);
+        assert!(msg.contains("退出码 5"));
+        assert!(err.unwrap().contains("5"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn owner_cleanup_permission_fallback_does_not_fake_f3_success() {
+        let (base, paths) = temp_paths("permf3");
+        let mut paths = paths;
+        paths.f3_result = Some(base.join("missing-first-logon.log"));
+        let mut plan = PostbootPlan::from_task(&task_with(InstallOptions {
+            unattended: true,
+            ..Default::default()
+        }));
+        plan.hook_f3 = true;
+        let mut st = PostbootState::new(plan);
+        if st.task(TaskKind::HookF3).is_none() {
+            st.tasks.insert(0, PostbootTask::new(TaskKind::HookF3));
+        }
+        let code = run_tasks_once(&mut st, &paths, false, true);
+        assert_eq!(code, 0);
+        assert_eq!(st.task_status(TaskKind::HookF3), Some(TaskStatus::Skipped));
+        assert_ne!(st.task_status(TaskKind::HookF3), Some(TaskStatus::Done));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn autologon_registry_query_verification_checks_value_not_just_name() {
+        assert!(reg_output_has_value(
+            "    AutoAdminLogon    REG_SZ    0\r\n",
+            "AutoAdminLogon",
+            "0"
+        ));
+        assert!(!reg_output_has_value(
+            "    AutoAdminLogon    REG_SZ    1\r\n",
+            "AutoAdminLogon",
+            "0"
+        ));
+        assert!(reg_output_has_value(
+            "    AutoLogonCount    REG_DWORD    0x0\r\n",
+            "AutoLogonCount",
+            "0x0"
+        ));
+    }
+
+    #[test]
+    fn permission_fallback_reads_real_f2_exit_code_and_reports_permission_skipped() {
+        let (base, paths) = temp_paths("permf2");
+        let mut paths = paths;
+        let f2 = base.join("hook.log");
+        std::fs::write(&f2, "[PalingenesisExitCode=0]\n").unwrap();
+        paths.f2_result = Some(f2);
+        let opts = InstallOptions {
+            hook_setup: Some(crate::options::HookCmd {
+                cmd: "f2.cmd".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(opts)));
+        assert_eq!(st.task_status(TaskKind::HookF2), Some(TaskStatus::Pending));
+        let code = run_tasks_once(&mut st, &paths, false, true);
+        assert_eq!(code, 0);
+        assert_eq!(st.task_status(TaskKind::HookF2), Some(TaskStatus::Done));
+        assert_eq!(st.status(), ToastStatus::PermissionSkipped);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn retry_admin_script_and_state_transition_require_uac_without_launching() {
+        let script = retry_admin_helper_script();
+        assert!(script.contains("bootstrap.cmd"));
+        assert!(script.contains("postboot-ready.txt"));
+        assert!(script.contains("schtasks /Run /TN \"\\Palingenesis\\PostBootWorker\""));
+        let (base, paths) = temp_paths("retryadmin");
+        let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(InstallOptions {
+            clear_other_disks: true,
+            ..Default::default()
+        })));
+        let status = run_tasks_once(&mut st, &paths, true, true);
+        assert_eq!(status, 0);
+        // 模拟权限不足状态
+        st.privileged_available = false;
+        st.permission_note.clear();
+        let mut called = false;
+        let d = handle_retry_admin_command(&mut st, &paths, false, &mut |_p| {
+            called = true;
+            Err("UAC denied".into())
+        });
+        assert!(called);
+        assert_eq!(d, RetryAdminDecision::LaunchFailed("UAC denied".into()));
+        assert!(!st.privileged_available, "UAC 拒绝时保持权限不足状态");
+        assert!(st.permission_note.contains("UAC"));
+        let mut called2 = false;
+        let d2 = handle_retry_admin_command(&mut st, &paths, false, &mut |_p| {
+            called2 = true;
+            Ok(())
+        });
+        assert!(called2);
+        assert_eq!(d2, RetryAdminDecision::Launched);
+        // SYSTEM worker 接管后恢复被跳过任务
+        st.privileged_available = false;
+        st.mark_permission_skipped("权限不足");
+        st.reset_for_admin_retry();
+        assert!(st.privileged_available);
+        assert_eq!(st.task_status(TaskKind::G9ClearDisks), Some(TaskStatus::Pending));
+        // 倒计时收尾只启动助手并返回 0（不自行重启）
+        for t in &mut st.tasks {
+            t.status = TaskStatus::Done;
+        }
+        st.log_verified = true;
+        st.final_report_written = true;
+        st.privileged_available = true;
+        let mut countdown_called = false;
+        let code = finish_countdown_with(&st, &paths, &mut |_s, _p| {
+            countdown_called = true;
+            Ok("helper".into())
+        });
+        assert_eq!(code, 0);
+        assert!(countdown_called);
         let _ = std::fs::remove_dir_all(base);
     }
 }

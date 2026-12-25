@@ -158,8 +158,8 @@ impl AppState {
                 self.scroll = 0;
             }
             Action::AdvClose => {
-                // 保存并返回：校验与 G9 确认都在按钮层拦截，这里再兜底一次。
-                let blocked = self.adv_g9 && self.g9_available() && !self.adv_g9_ok;
+                // 保存并返回：校验与 G9/全盘护航确认都在按钮层拦截，这里再兜底一次。
+                let blocked = self.adv_confirmation_blocked();
                 if !blocked && self.adv_validation_error().is_none() {
                     if self
                         .adv_changed_items(self.driver_snapshot.as_ref())
@@ -183,7 +183,7 @@ impl AppState {
             }
             Action::AdvConfirmSave => {
                 // 弹窗打开期间背景状态被锁定，这里仍复核一次，避免状态异常时误保存。
-                let blocked = self.adv_g9 && self.g9_available() && !self.adv_g9_ok;
+                let blocked = self.adv_confirmation_blocked();
                 if !blocked && self.adv_validation_error().is_none() {
                     self.adv_open = false;
                     self.adv_initial = None;
@@ -271,6 +271,25 @@ impl AppState {
                     ADV_T_G9OK => {
                         if self.adv_g9 && self.g9_available() {
                             self.adv_g9_ok = !self.adv_g9_ok;
+                        }
+                    }
+                    ADV_T_PE_RESCUE => {
+                        self.adv_pe_rescue = !self.adv_pe_rescue;
+                    }
+                    ADV_T_SINGLE_C_PLAN2 => {
+                        self.adv_single_c_plan2 = !self.adv_single_c_plan2;
+                    }
+                    ADV_T_FULL_WIPE => {
+                        if self.full_wipe_available() {
+                            self.adv_full_wipe = !self.adv_full_wipe;
+                            if !self.adv_full_wipe {
+                                self.adv_full_wipe_ok = false;
+                            }
+                        }
+                    }
+                    ADV_T_FULL_WIPE_OK => {
+                        if self.adv_full_wipe && self.full_wipe_available() {
+                            self.adv_full_wipe_ok = !self.adv_full_wipe_ok;
                         }
                     }
                     ADV_T_F1_HIDDEN => self.adv_f1.hidden = !self.adv_f1.hidden,
@@ -1503,5 +1522,140 @@ mod adv_confirm_tests {
         assert!(!s.adv_open);
         assert!(!s.adv_confirm);
         assert_eq!(s.adv_confirm_scroll, 0);
+    }
+
+    fn fake_part(
+        disk_index: u32,
+        letter: char,
+        current: bool,
+        fs: &str,
+    ) -> palingenesis_core::target::Part {
+        palingenesis_core::target::Part {
+            vol: format!("{letter}:"),
+            letter: Some(letter),
+            disk_name: format!("磁盘 {disk_index}"),
+            disk_index,
+            offset: 0,
+            number: 1,
+            primary: true,
+            active: false,
+            dynamic: false,
+            size: "500 GB".into(),
+            size_bytes: 500,
+            free: "400 GB".into(),
+            free_gb: 400,
+            free_bytes: Some(400),
+            label: "Data".into(),
+            fs: Some(fs.into()),
+            gpt: true,
+            disk_has_esp: true,
+            encrypted: false,
+            locked: false,
+            status: String::new(),
+            current,
+            old_system: false,
+            removable: false,
+        }
+    }
+
+    #[test]
+    fn new_advanced_options_map_to_install_options_and_ui_state() {
+        let mut s = AppState::new(Ctx::Desktop);
+        let d = s.build_install_options();
+        assert!(!d.pe_rescue && !d.single_c_plan2 && !d.full_disk_wipe);
+        assert!(d.d_partition.is_empty());
+
+        s.do_action(Action::AdvToggle(ADV_T_PE_RESCUE));
+        s.do_action(Action::AdvToggle(ADV_T_SINGLE_C_PLAN2));
+        assert!(s.adv_pe_rescue && s.adv_single_c_plan2);
+        let d = s.build_install_options();
+        assert!(d.pe_rescue);
+        assert!(d.single_c_plan2);
+        assert_eq!(d.d_partition, "D:");
+        let items = s.adv_changed_items(None);
+        assert!(items.iter().any(|(k, _)| k == "注入 PE 修复箱"));
+        assert!(items.iter().any(|(k, _)| k == "单 C 盘方案②"));
+
+        // 让高级选项快照/重置/恢复也包含新字段。
+        s.adv_initial = Some(s.capture_adv());
+        s.adv_pe_rescue = false;
+        s.do_action(Action::AdvCancel);
+        assert!(s.adv_pe_rescue, "取消应恢复进入前的字段");
+        s.adv_reset_options();
+        assert!(!s.adv_pe_rescue && !s.adv_single_c_plan2 && !s.adv_full_wipe);
+    }
+
+    #[test]
+    fn full_wipe_requires_explicit_confirm_and_lists_safe_disks() {
+        use palingenesis_core::hw::{DiskInfo, PartInfo, PartKind, PartStyle, Snapshot};
+        let mut s = AppState::new(Ctx::Desktop);
+        s.parts = vec![fake_part(0, 'C', true, "NTFS")];
+        s.part_sel = 0;
+        s.hw = Some(std::sync::Arc::new(Snapshot {
+            disks: vec![
+                DiskInfo {
+                    index: 0,
+                    model: Some("System".into()),
+                    size: 500,
+                    style: PartStyle::Gpt,
+                    parts: vec![PartInfo {
+                        number: 1,
+                        offset: 0,
+                        size: 500,
+                        kind: PartKind::Data,
+                        letter: Some('C'),
+                        current: true,
+                        fs: Some("NTFS".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                DiskInfo {
+                    index: 1,
+                    model: Some("DataDisk".into()),
+                    size: 1000,
+                    style: PartStyle::Gpt,
+                    parts: vec![PartInfo {
+                        number: 1,
+                        offset: 0,
+                        size: 1000,
+                        kind: PartKind::Data,
+                        letter: Some('E'),
+                        fs: Some("NTFS".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }));
+        assert!(s.full_wipe_available());
+        let cands = s.full_wipe_candidates();
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].0, 1);
+        assert!(cands[0].2.contains("model=DataDisk"));
+        s.do_action(Action::AdvToggle(ADV_T_FULL_WIPE));
+        assert!(s.adv_full_wipe && !s.adv_full_wipe_ok);
+        assert!(s.adv_confirmation_blocked());
+        // 未确认时不会写入 full_disk_wipe / escort 任务
+        let opt = s.build_install_options();
+        assert!(!opt.full_disk_wipe);
+        assert!(opt.escort_disk_ids.is_empty());
+        // 保存被确认门槛拦截
+        s.adv_open = true;
+        s.adv_initial = Some(s.capture_adv());
+        s.do_action(Action::AdvClose);
+        assert!(s.adv_open && !s.adv_confirm);
+        s.do_action(Action::AdvToggle(ADV_T_FULL_WIPE_OK));
+        assert!(!s.adv_confirmation_blocked());
+        let opt = s.build_install_options();
+        assert!(opt.full_disk_wipe);
+        assert_eq!(opt.escort_disk_ids.len(), 1);
+        assert!(opt.escort_source_dir.ends_with("palingenesis") || !opt.escort_source_dir.is_empty());
+        assert!(!opt.escort_source_dir.ends_with('\\'));
+        assert!(!opt.protected_disk_ids.contains(&opt.escort_disk_ids[0]));
+        // 关闭全盘清理会清空确认态
+        s.do_action(Action::AdvToggle(ADV_T_FULL_WIPE));
+        assert!(!s.adv_full_wipe && !s.adv_full_wipe_ok);
     }
 }

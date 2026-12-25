@@ -491,20 +491,23 @@ impl AppState {
     }
 
     /// 桌面准备：校验目标/存储/PE/镜像，组装一份一次性部署作业。
-    pub(super) fn build_setup_job(&self) -> Result<SetupJob, String> {
+    /// 单 C 盘方案②：pick_store_part 返回 None 且用户勾选方案②时，真实执行 diskpart
+    /// 压缩 C 新建 NTFS D，校验后作为存储分区继续；失败明确回退，绝不继续格式化 C。
+    pub(super) fn build_setup_job(&mut self) -> Result<SetupJob, String> {
         if !palingenesis_core::is_admin() {
             return Err("需要管理员权限：请右键 palingenesis.exe →「以管理员身份运行」".into());
         }
         if !std::path::Path::new(&palingenesis_core::system32("bcdedit.exe")).is_file() {
             return Err("系统里找不到 bcdedit.exe（不是标准 Windows？）".into());
         }
-        let p = self.target().ok_or("没有选中目标分区")?;
-        let hw = self.hw.as_ref().ok_or("还没读到磁盘信息")?;
+        let p = self.target().ok_or("没有选中目标分区")?.clone();
+        let hw = self.hw.as_ref().ok_or("还没读到磁盘信息")?.clone();
         let disk = hw
             .disks
             .iter()
             .find(|d| d.index == p.disk_index)
-            .ok_or("找不到目标磁盘")?;
+            .ok_or("找不到目标磁盘")?
+            .clone();
         let target_part = if p.number > 0 {
             p.number
         } else {
@@ -527,8 +530,8 @@ impl AppState {
         let disk_sig =
             palingenesis_core::hw::disk_signature(p.disk_index).ok_or("读不到目标磁盘签名")?;
         // 存储分区（镜像 / 驱动 / 任务）：保持原规则——非目标、≥4 GB、优先另一块盘、剩余空间最大
-        let store = match pick_store_part(&self.parts, p) {
-            Some(s) => s,
+        let store_part: palingenesis_core::target::Part = match pick_store_part(&self.parts, &p) {
+            Some(s) => s.clone(),
             None => {
                 // 单 C 盘桌面预检：不在格式化后才发现；给出方案②条件校验结果与回退提示。
                 let image_bytes = self
@@ -543,29 +546,88 @@ impl AppState {
                     .find(|x| x.offset == p.offset || x.number == p.number)
                     .ok_or_else(|| "没有可用的 PE 存储分区，且找不到目标分区信息".to_string())
                     .and_then(|part| {
+                        let mut part = part.clone();
+                        if part.number == 0 {
+                            part.number = target_part;
+                        }
                         palingenesis_core::escort::plan2_from_target(
-                            disk,
-                            part,
+                            &disk,
+                            &part,
                             image_bytes,
                             payload_bytes,
                             'D',
                         )
                     });
-                return Err(match plan2 {
-                    Ok(plan) => format!(
-                        "检测到只有 C 盘：没有可用的非目标存储分区。方案②可用（压缩 C 新建 D，约需 {} MB，部署完成后自动融回 C）；请在工具箱磁盘分区页压缩 C 新建 NTFS 分区后重试，或使用外部 U 盘/移动硬盘（方案①）",
+                let plan = match plan2 {
+                    Ok(plan) => plan,
+                    Err(why) => {
+                        return Err(format!(
+                            "没有可用的 PE 存储分区：需要非目标、≥4 GB、未加密的 NTFS/exFAT 普通分区。方案②不可用：{why}；可改用外部 U 盘/移动硬盘（方案①）或 Palingenesis 启动 U 盘（方案④）"
+                        ));
+                    }
+                };
+                if !self.adv_single_c_plan2 {
+                    return Err(format!(
+                        "检测到只有 C 盘：没有可用的非目标存储分区。方案②可用（压缩 C 新建 D，约需 {} MB，部署完成后自动融回 C）；请在高级选项勾选「单 C 盘方案②」后重试，也可在工具箱磁盘分区页手动压缩 C 新建 NTFS 分区，或使用外部 U 盘/移动硬盘（方案①）",
+                        plan.d_size_mb
+                    ));
+                }
+                palingenesis_core::log::info(
+                    "prepare",
+                    &format!(
+                        "单 C 盘方案②：压缩 C 新建 D（约 {} MB）后作为临时存储分区",
                         plan.d_size_mb
                     ),
-                    Err(why) => format!(
-                        "没有可用的 PE 存储分区：需要非目标、≥4 GB、未加密的 NTFS/exFAT 普通分区。方案②不可用：{why}；可改用外部 U 盘/移动硬盘（方案①）或 Palingenesis 启动 U 盘（方案④）"
+                );
+                let r = palingenesis_core::partition::run_script(&plan.script);
+                if !r.ok {
+                    return Err(format!(
+                        "单 C 盘方案②失败：压缩 C 新建 D 未完成（{}）；已停止，不会继续格式化 C。请回退手动压缩 C 新建 NTFS D 后重试，或使用外部 U 盘/移动硬盘（方案①）",
+                        r.detail
+                    ));
+                }
+                // 重新探测并把新建 D 分区信息合入当前快照/分区列表，供后续复制镜像与写 task。
+                let snap = palingenesis_core::hw::probe();
+                self.hw = Some(std::sync::Arc::new(snap));
+                self.refresh_parts();
+                let Some(d_part) = self
+                    .parts
+                    .iter()
+                    .find(|x| {
+                        x.disk_index == p.disk_index
+                            && x.letter
+                                .map(|c| c.eq_ignore_ascii_case(&'D'))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                else {
+                    return Err("单 C 盘方案②失败：创建 D 后重新探测未找到 D 分区；已停止，不会继续格式化 C。请回退手动创建 NTFS D 后重试。".into());
+                };
+                let d_ok = d_part
+                    .fs
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case("NTFS"))
+                    && store_free_bytes(&d_part) >= STORE_MIN_FREE_BYTES
+                    && !d_part.encrypted
+                    && !d_part.locked
+                    && !d_part.dynamic;
+                if !d_ok {
+                    return Err("单 C 盘方案②失败：新建 D 分区不可用作存储分区（需未加密 NTFS 且 ≥4 GB）；已停止，不会继续格式化 C。请回退手动创建 D 后重试。".into());
+                }
+                palingenesis_core::log::info(
+                    "prepare",
+                    &format!(
+                        "单 C 盘方案②：D: 已创建并校验通过（约 {} MB），部署完成后由系统端融回 C",
+                        plan.d_size_mb
                     ),
-                });
+                );
+                d_part
             }
         };
-        let store_c = store.letter.ok_or("存储分区没有盘符")?;
+        let store_c = store_part.letter.ok_or("存储分区没有盘符")?;
         // PE 引导负载（pe.wim / boot.sdi）单独选盘：当前 Windows 同盘，优先当前系统卷 C:。
         // 即便 C: 是本次要格式化的目标也允许——WIM 进内存后才格式化目标盘。
-        let boot_part = pick_pe_boot_store(&self.parts, p).ok_or(
+        let boot_part = pick_pe_boot_store(&self.parts, &p).ok_or(
             "没有可用的 PE 引导分区：需要当前 Windows 盘（或同一块盘上）的未加密 NTFS/exFAT 分区，且 ≥4 GB",
         )?;
         let boot_c = boot_part.letter.ok_or("PE 引导分区没有盘符")?;
@@ -627,7 +689,7 @@ impl AppState {
                 .iter()
                 .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
                 .sum();
-            if need > 0 && store.free_bytes.unwrap_or(0) < need + 1_500_000_000 {
+            if need > 0 && store_free_bytes(&store_part) < need + 1_500_000_000 {
                 return Err("存储分区空间不足以复制系统镜像".into());
             }
             for source in &source_paths {
@@ -650,18 +712,30 @@ impl AppState {
         let image_index = sel_img.map(|i| i.index).unwrap_or(1);
         let (target_os_major, target_os_build, target_arch) = self.driver_target_version();
         let mut install = self.build_install_options();
-        // 存储盘永远在 G9/护航保护清单内：把它的稳定标识加入保护并从清盘目标里剔除。
-        if let Some(sd) = hw.disks.iter().find(|d| {
-            d.parts
-                .iter()
-                .any(|x| x.letter.map(|c| c.eq_ignore_ascii_case(&store_c)).unwrap_or(false))
+        // 存储盘通常在 G9/护航保护清单内；但用户显式确认全盘护航该软件/存储所在盘时，
+        // 允许它留在 escort_disk_ids 中，同时仍排除目标 C/EFI/恢复/PE/可移动盘。
+        if let Some(sd) = self.hw.as_ref().and_then(|h| {
+            h.disks.iter().find(|d| {
+                d.parts.iter().any(|x| {
+                    x.letter
+                        .map(|c| c.eq_ignore_ascii_case(&store_c))
+                        .unwrap_or(false)
+                })
+            })
         }) {
             let id = palingenesis_core::escort::disk_stable_id(
                 sd,
                 palingenesis_core::hw::disk_signature(sd.index),
             );
-            if !install.protected_disk_ids.contains(&id) {
-                install.protected_disk_ids.push(id.clone());
+            let escort_explicit =
+                install.full_disk_wipe && install.escort_disk_ids.iter().any(|x| x == &id);
+            if escort_explicit {
+                // 明确确认护航该盘：不加入 protected，保留在 escort_disk_ids。
+            } else {
+                if !install.protected_disk_ids.contains(&id) {
+                    install.protected_disk_ids.push(id.clone());
+                }
+                install.escort_disk_ids.retain(|x| x != &id);
             }
             install.g9_disk_ids.retain(|x| x != &id);
         }

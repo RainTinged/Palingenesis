@@ -370,6 +370,10 @@ pub const ADV_T_FORCE_NVME: u8 = 11;
 pub const ADV_T_FORCE_USB3: u8 = 12;
 pub const ADV_T_FORCE_STORAGE: u8 = 13;
 pub const ADV_T_UNATTENDED: u8 = 14;
+pub const ADV_T_PE_RESCUE: u8 = 15;
+pub const ADV_T_SINGLE_C_PLAN2: u8 = 16;
+pub const ADV_T_FULL_WIPE: u8 = 17;
+pub const ADV_T_FULL_WIPE_OK: u8 = 18;
 
 pub const ADV_F_A1: u8 = 0;
 pub const ADV_F_A2USER: u8 = 1;
@@ -854,6 +858,10 @@ pub(super) struct AdvSnapshot {
     pub(super) adv_f3: palingenesis_core::options::HookCmd,
     pub(super) adv_g9: bool,
     pub(super) adv_g9_ok: bool,
+    pub(super) adv_pe_rescue: bool,
+    pub(super) adv_single_c_plan2: bool,
+    pub(super) adv_full_wipe: bool,
+    pub(super) adv_full_wipe_ok: bool,
     pub(super) adv_force_nvme: bool,
     pub(super) adv_force_usb3: bool,
     pub(super) adv_force_storage: bool,
@@ -925,6 +933,13 @@ pub struct AppState {
     pub adv_f3: palingenesis_core::options::HookCmd,
     pub adv_g9: bool,
     pub adv_g9_ok: bool,
+    /// PE 修复箱（PE 内附加操作，bcdboot 后以最终校验为准）
+    pub adv_pe_rescue: bool,
+    /// 单 C 盘方案②：压缩 C 新建 D，部署后自动融回 C；失败回退
+    pub adv_single_c_plan2: bool,
+    /// 全盘清理软件护航（不可恢复，需显式确认）
+    pub adv_full_wipe: bool,
+    pub adv_full_wipe_ok: bool,
     pub adv_force_nvme: bool,
     pub adv_force_usb3: bool,
     pub adv_force_storage: bool,

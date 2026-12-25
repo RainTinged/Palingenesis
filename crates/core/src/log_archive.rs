@@ -364,18 +364,91 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
-fn read_source_text(path: &str) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+fn decode_log_bytes(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return Some(crate::decode_console(&bytes));
+        return crate::decode_console(bytes);
     }
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Some(String::from_utf8_lossy(&bytes[3..]).to_string());
+        return String::from_utf8_lossy(&bytes[3..]).to_string();
     }
-    if let Ok(s) = std::str::from_utf8(&bytes) {
-        return Some(s.to_string());
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
     }
-    Some(crate::decode_console(&bytes))
+    crate::decode_console(bytes)
+}
+
+fn read_source_text(path: &str) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(decode_log_bytes(&bytes))
+}
+
+/// PE 部署结束阶段：把存储分区 `logs` 下的 PE 日志/历史报告脱敏后复制到目标盘
+/// `\ProgramData\Palingenesis\logs\pe-stage\attempt-<attempt>\`，保留原文件名。
+/// 排除 payload 等非日志文件；失败只返回 Err 供调用方记日志，不影响重装结果。
+pub fn stage_pe_logs(
+    store_logs_dir: &Path,
+    target_root: &Path,
+    attempt: u32,
+    known_secrets: &[String],
+) -> Result<Vec<String>, String> {
+    let dest = target_root
+        .join("ProgramData")
+        .join("Palingenesis")
+        .join("logs")
+        .join("pe-stage")
+        .join(format!("attempt-{}", attempt.max(1)));
+    if !store_logs_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    std::fs::create_dir_all(&dest)
+        .map_err(|e| format!("创建 PE 阶段日志目录 {} 失败：{e}", dest.display()))?;
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(store_logs_dir)
+        .map_err(|e| format!("读取 PE 阶段日志目录 {} 失败：{e}", store_logs_dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+    let mut staged = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for p in entries {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let low = name.to_ascii_lowercase();
+        if low.contains("payload") {
+            continue;
+        }
+        let wanted = low.ends_with(".log") || low.ends_with(".txt");
+        if !wanted {
+            continue;
+        }
+        match std::fs::read(&p) {
+            Ok(bytes) => {
+                let text = decode_log_bytes(&bytes);
+                let clean = redact_log_text(&text, known_secrets);
+                let out = dest.join(name);
+                match std::fs::write(&out, clean.as_bytes()) {
+                    Ok(()) => staged.push(out.to_string_lossy().to_string()),
+                    Err(e) => errors.push(format!("写入 {} 失败：{e}", out.display())),
+                }
+            }
+            Err(e) => errors.push(format!("读取 {} 失败：{e}", p.display())),
+        }
+    }
+    if errors.is_empty() {
+        Ok(staged)
+    } else {
+        Err(format!(
+            "部分 PE 阶段日志暂存失败（已成功 {} 个）：{}",
+            staged.len(),
+            errors.join("；")
+        ))
+    }
 }
 
 /// 生成按阶段/结果分类、统一 attempt 编号、已脱敏的整合日志正文。
@@ -684,6 +757,47 @@ mod tests {
         assert!(!fail.ok);
         assert_eq!(fail.retained_originals.len(), 1);
         assert_eq!(fail.retained_originals[0], src.to_string_lossy());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn stage_pe_logs_copies_redacted_pe_logs_and_history_reports_to_attempt_dir() {
+        let base = temp_dir("stage");
+        let store_logs = base.join("store/Palingenesis/logs");
+        std::fs::create_dir_all(&store_logs).unwrap();
+        std::fs::write(
+            store_logs.join("pe-20261225-1200.log"),
+            "pe start\npassword=SuperSecret123\nlogin=SuperSecret123\n".as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            store_logs.join("advanced-report-attempt-2.txt"),
+            "attempt 2 report\n",
+        )
+        .unwrap();
+        std::fs::write(store_logs.join("dism-driver.log"), "driver ok\n").unwrap();
+        std::fs::write(store_logs.join("payload.bin"), "SuperSecret123").unwrap();
+        let target_root = base.join("C");
+        let files = stage_pe_logs(
+            &store_logs,
+            &target_root,
+            2,
+            &["SuperSecret123".to_string()],
+        )
+        .unwrap();
+        let dest = target_root.join("ProgramData/Palingenesis/logs/pe-stage/attempt-2");
+        assert!(dest.is_dir());
+        let pe = std::fs::read_to_string(dest.join("pe-20261225-1200.log")).unwrap();
+        assert!(pe.contains("pe start"));
+        assert!(!pe.contains("SuperSecret123"), "密码不得写入目标盘：{pe}");
+        assert!(pe.contains("[已脱敏]"));
+        assert!(dest.join("advanced-report-attempt-2.txt").is_file());
+        assert!(dest.join("dism-driver.log").is_file());
+        assert!(!dest.join("payload.bin").exists());
+        assert_eq!(files.len(), 3);
+        // 系统端 collect_sources 能递归收集到 pe-stage。
+        let sources = collect_sources(std::slice::from_ref(&dest), &[]);
+        assert!(sources.iter().any(|s| s.label == "pe-20261225-1200.log"));
         let _ = std::fs::remove_dir_all(base);
     }
 

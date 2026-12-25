@@ -106,6 +106,7 @@ impl TaskKind {
         matches!(
             self,
             TaskKind::AutoLogonClean
+                | TaskKind::PeRescueClean
                 | TaskKind::G9ClearDisks
                 | TaskKind::MergeD
                 | TaskKind::EscortCopy
@@ -408,16 +409,8 @@ impl PostbootState {
             ..Default::default()
         };
         s.plan = plan;
-        // F2 在 SetupComplete 阶段（进入桌面前）已完成，通知条一开始即标为已完成。
-        if s.plan.hook_f2 {
-            s.f2_done_before_desktop = true;
-            s.set_task(
-                TaskKind::HookF2,
-                TaskStatus::Done,
-                "进入桌面前已完成",
-                None,
-            );
-        }
+        // F2 虽然在 SetupComplete 阶段执行，但必须由 worker 读取退出码标记后判定真实结果；
+        // 这里保持 Pending，不提前标成功（f2_done_before_desktop 仅保留兼容字段）。
         s
     }
 
@@ -607,6 +600,36 @@ impl PostbootState {
             && self.final_report_written
             && self.all_pre_delete_terminal()
             && self.privileged_available
+    }
+
+    /// 权限不足的安全跳过被管理员/SYSTEM 接管后：恢复为可重新执行的状态。
+    /// 已完成的非特权任务保留，被权限跳过的任务重置为 Pending；日志归档/最终报告重新生成。
+    pub fn reset_for_admin_retry(&mut self) {
+        self.privileged_available = true;
+        self.permission_note.clear();
+        self.reboot_at_epoch = None;
+        self.countdown_seconds = 0;
+        self.countdown_cancelled = false;
+        self.final_report_written = false;
+        for t in &mut self.tasks {
+            let reset = t.status == TaskStatus::Skipped
+                || matches!(
+                    t.kind,
+                    TaskKind::LogArchive
+                        | TaskKind::FinalReport
+                        | TaskKind::RestartCountdown
+                        | TaskKind::SelfDelete
+                        | TaskKind::CleanupResidue
+                );
+            if reset {
+                t.status = TaskStatus::Pending;
+                t.result.clear();
+                t.error = None;
+                t.started_at = None;
+                t.finished_at = None;
+            }
+        }
+        self.touch();
     }
 
     /// 标记日志回写失败：硬拦截——不清理、不自毁、不自动重启，保留现场。
@@ -1075,7 +1098,14 @@ fn task_row_view(t: &PostbootTask) -> (String, String) {
             };
             ("wait".into(), text)
         }
-        TaskStatus::Running => ("run".into(), "进行中".into()),
+        TaskStatus::Running => {
+            let text = if t.result.is_empty() {
+                "进行中".to_string()
+            } else {
+                t.result.clone()
+            };
+            ("run".into(), text)
+        }
         TaskStatus::Done => {
             let text = if t.result.is_empty() {
                 "完成".to_string()
@@ -1282,10 +1312,28 @@ pub fn postboot_marker_body() -> String {
     )
 }
 
-/// 用户 F2 标记块正文。
+/// 退出码标记前缀/后缀（F2/F3 都写这行，worker 只认真实退出码，不靠关键字猜结果）。
+pub const EXIT_CODE_MARKER_PREFIX: &str = "[PalingenesisExitCode=";
+pub const EXIT_CODE_MARKER_SUFFIX: &str = "]";
+
+/// 从日志文本解析最后一次出现的 `[PalingenesisExitCode=N]`。
+pub fn parse_exit_code_marker(text: &str) -> Option<i32> {
+    let mut found: Option<i32> = None;
+    for (idx, _) in text.match_indices(EXIT_CODE_MARKER_PREFIX) {
+        let start = idx + EXIT_CODE_MARKER_PREFIX.len();
+        let rest = &text[start..];
+        let end = rest.find(EXIT_CODE_MARKER_SUFFIX)?;
+        if let Ok(code) = rest[..end].trim().parse::<i32>() {
+            found = Some(code);
+        }
+    }
+    found
+}
+
+/// 用户 F2 标记块正文：执行命令后追加真实退出码标记。
 pub fn f2_marker_body(invocation: &str) -> String {
     format!(
-        "{} >> \"%SystemDrive%\\Palingenesis-hook.log\" 2>&1",
+        "{} >> \"%SystemDrive%\\Palingenesis-hook.log\" 2>&1\r\necho [PalingenesisExitCode=%errorlevel%] >> \"%SystemDrive%\\Palingenesis-hook.log\"",
         invocation
     )
 }
@@ -1734,14 +1782,29 @@ pub fn cleanup_residue_paths(paths: &[PathBuf]) -> (Vec<String>, Vec<String>) {
     (removed, skipped)
 }
 
-/// 自销毁删除助手脚本：独立于正在运行的进程，在进程退出/重启前清理程序本体与残留，
-/// 永久保留日志与最终报告；删除不全转入下次重试（一次性 RunOnce），不留常驻自启动。
-pub fn self_delete_script(program_dir: &Path, protected_dirs: &[PathBuf]) -> String {
-    let pd = program_dir.to_string_lossy();
+/// 自销毁删除助手脚本：倒计时到期后由 worker 启动，先等待 worker 进程退出（最多约 30 秒），
+/// 再清理残留、逐项删除软件目录中除 `logs` 外的文件/子目录，最后调用 shutdown 重启。
+/// 日志/报告目录永久保留；删除不完全时保留一次性 RunOnce 重试项；脚本结束时删除本次临时脚本自身。
+pub fn self_delete_script(program_dir: &Path, protected_dirs: &[PathBuf], worker_pid: u32) -> String {
+    let pd_owned = program_dir.to_string_lossy().to_string();
+    let pd = pd_owned.trim_end_matches(['\\', '/']);
     let mut s = String::new();
     s.push_str("@echo off\r\n");
-    s.push_str("setlocal\r\n");
-    s.push_str("ping 127.0.0.1 -n 3 >nul\r\n");
+    s.push_str("setlocal EnableExtensions\r\n");
+    s.push_str(&format!("set \"WPID={worker_pid}\"\r\n"));
+    s.push_str(&format!("set \"PROGDIR={pd}\"\r\n"));
+    s.push_str("set \"SELF=%~f0\"\r\n");
+    s.push_str("set \"RETRY_SCRIPT=%TEMP%\\PalingenesisSelfDeleteRetry.cmd\"\r\n");
+    // 等待 worker 进程退出：最多约 30 秒（60 × 500ms），避免重启杀死删除助手自身。
+    s.push_str("set /a WAIT_N=0\r\n");
+    s.push_str(":wait_worker\r\n");
+    s.push_str("tasklist /FI \"PID eq %WPID%\" 2>nul | find /I \"%WPID%\" >nul\r\n");
+    s.push_str("if errorlevel 1 goto worker_exited\r\n");
+    s.push_str("set /a WAIT_N+=1\r\n");
+    s.push_str("if %WAIT_N% GEQ 60 goto worker_exited\r\n");
+    s.push_str("ping 127.0.0.1 -n 1 -w 500 >nul\r\n");
+    s.push_str("goto wait_worker\r\n");
+    s.push_str(":worker_exited\r\n");
     s.push_str("schtasks /Delete /TN \"\\Palingenesis\\PostBootWorker\" /F >nul 2>&1\r\n");
     s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisFirstLogon /f >nul 2>&1\r\n");
     s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisClearAutoLogon /f >nul 2>&1\r\n");
@@ -1750,16 +1813,34 @@ pub fn self_delete_script(program_dir: &Path, protected_dirs: &[PathBuf]) -> Str
     s.push_str("del /f /q \"C:\\ProgramData\\Palingenesis\\bootstrap.cmd\" >nul 2>&1\r\n");
     s.push_str("del /f /q \"C:\\ProgramData\\Palingenesis\\postboot-task.xml\" >nul 2>&1\r\n");
     for p in protected_dirs {
-        s.push_str(&format!("rem keep protected: {}\r\n", p.display()));
+        s.push_str(&format!(
+            "rem keep protected: {}\r\n",
+            p.display().to_string().replace(['\r', '\n'], "")
+        ));
     }
-    s.push_str(&format!("rd /s /q \"{pd}\" >nul 2>&1\r\n"));
-    s.push_str("if exist \"");
-    s.push_str(&pd);
-    s.push_str("\" (\r\n");
-    s.push_str("  reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisSelfDeleteRetry /t REG_SZ /d \"cmd.exe /c rd /s /q \\\"");
-    s.push_str(&pd);
-    s.push_str("\\\"\" /f >nul 2>&1\r\n");
+    // 逐项删除程序目录下除 logs 以外的子目录/文件；绝不对整个 program_dir 做 rd /s /q。
+    s.push_str("for /d %%D in (\"%PROGDIR%\\*\") do (\r\n");
+    s.push_str("  if /I not \"%%~nxD\"==\"logs\" rd /s /q \"%%D\" >nul 2>&1\r\n");
     s.push_str(")\r\n");
+    s.push_str("for %%F in (\"%PROGDIR%\\*\") do (\r\n");
+    s.push_str("  if /I not \"%%~nxF\"==\"logs\" del /f /q \"%%F\" >nul 2>&1\r\n");
+    s.push_str(")\r\n");
+    s.push_str("if exist \"%PROGDIR%\\logs\" (\r\n");
+    s.push_str("  rem logs directory is permanently preserved\r\n");
+    s.push_str(")\r\n");
+    // 若仍残留除 logs 以外的条目，记录一次性 RunOnce 重试（重试脚本也保留 logs）。
+    s.push_str("dir /b /a \"%PROGDIR%\" 2>nul | findstr /V /I /X \"logs\" >nul 2>&1\r\n");
+    s.push_str("if errorlevel 1 goto cleanup_ok\r\n");
+    s.push_str("copy /y \"%SELF%\" \"%RETRY_SCRIPT%\" >nul 2>&1\r\n");
+    s.push_str("reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisSelfDeleteRetry /t REG_SZ /d \"cmd.exe /c call \\\"%RETRY_SCRIPT%\\\"\" /f >nul 2>&1\r\n");
+    s.push_str("goto reboot\r\n");
+    s.push_str(":cleanup_ok\r\n");
+    s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisSelfDeleteRetry /f >nul 2>&1\r\n");
+    s.push_str("if exist \"%PROGDIR%\" rd \"%PROGDIR%\" >nul 2>&1\r\n");
+    s.push_str(":reboot\r\n");
+    s.push_str("rem 删除失败也继续尝试重启；重启由删除助手完成，worker 已退出。\r\n");
+    s.push_str("shutdown /r /t 0 /f\r\n");
+    s.push_str("del /f /q \"%SELF%\" >nul 2>&1\r\n");
     s.push_str("exit /b 0\r\n");
     s
 }
@@ -2191,11 +2272,44 @@ mod tests {
         // 幂等：再次清理不报错
         let (removed2, _) = cleanup_residue_paths(&[temp, payload]);
         assert!(removed2.is_empty());
-        let script = self_delete_script(&dir.join("app"), &[logs.clone(), report.clone()]);
+        let script = self_delete_script(&dir.join("app"), &[logs.clone(), report.clone()], 4321);
         assert!(script.contains("PostBootWorker"));
         assert!(script.contains("keep protected"));
         assert!(!script.contains(&format!("rd /s /q \"{}\"", logs.display())));
+        // 等待 worker PID 退出、保留 logs、由删除助手重启、清理临时脚本自身。
+        assert!(script.contains("set \"WPID=4321\""));
+        assert!(script.contains("tasklist /FI \"PID eq %WPID%\""));
+        assert!(script.contains("goto wait_worker"));
+        assert!(script.contains("shutdown /r /t 0 /f"));
+        assert!(script.contains("PalingenesisSelfDeleteRetry"));
+        assert!(script.contains("if /I not \"%%~nxD\"==\"logs\""));
+        assert!(script.contains("del /f /q \"%SELF%\""));
+        let app = dir.join("app");
+        assert!(
+            !script.contains(&format!("rd /s /q \"{}\"", app.display())),
+            "绝不能对 program_dir 整个 rd /s /q"
+        );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn f2_marker_writes_exit_code_and_state_keeps_f2_pending() {
+        let body = f2_marker_body("call f2.cmd");
+        assert!(body.contains(">> \"%SystemDrive%\\Palingenesis-hook.log\" 2>&1"));
+        assert!(body.contains("echo [PalingenesisExitCode=%errorlevel%] >> \"%SystemDrive%\\Palingenesis-hook.log\""));
+        assert_eq!(parse_exit_code_marker("x\n[PalingenesisExitCode=7]\n"), Some(7));
+        assert_eq!(parse_exit_code_marker("[PalingenesisExitCode=0]"), Some(0));
+        assert_eq!(parse_exit_code_marker("no marker"), None);
+        let opts = InstallOptions {
+            hook_setup: Some(crate::options::HookCmd {
+                cmd: "f2.cmd".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let st = PostbootState::new(PostbootPlan::from_task(&task_with(opts)));
+        assert_eq!(st.task_status(TaskKind::HookF2), Some(TaskStatus::Pending));
+        assert!(!st.f2_done_before_desktop);
     }
 
     #[test]

@@ -211,6 +211,15 @@ impl AppState {
         if self.adv_g9 && self.adv_g9_ok && self.g9_available() {
             add("清空其他硬盘", "已确认".into());
         }
+        if self.adv_pe_rescue {
+            add("注入 PE 修复箱", "开".into());
+        }
+        if self.adv_single_c_plan2 {
+            add("单 C 盘方案②", "开".into());
+        }
+        if self.adv_full_wipe && self.adv_full_wipe_ok && self.full_wipe_available() {
+            add("全盘清理软件护航", "已确认".into());
+        }
         out
     }
 
@@ -229,6 +238,61 @@ impl AppState {
         let exe = palingenesis_core::exe_drive().chars().next();
         !palingenesis_core::options::clearable_other_disks(hw, store, p.disk_index, exe, sys)
             .is_empty()
+    }
+
+    /// 全盘清理软件护航可清空的磁盘（磁盘号、型号、稳定标识）。
+    /// 排除目标盘、当前系统盘/C 盘、含 EFI/恢复分区的盘、可移动/动态盘；软件所在数据盘允许显式确认护航。
+    pub fn full_wipe_candidates(&self) -> Vec<(u32, String, String)> {
+        let Some(p) = self.target() else {
+            return Vec::new();
+        };
+        let Some(hw) = self.hw.as_ref() else {
+            return Vec::new();
+        };
+        let sys = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|s| s.chars().next());
+        let mut out = Vec::new();
+        for d in &hw.disks {
+            if d.index == p.disk_index || d.removable || d.dynamic {
+                continue;
+            }
+            let protected = d.parts.iter().any(|x| {
+                x.current
+                    || matches!(
+                        x.kind,
+                        palingenesis_core::hw::PartKind::Esp
+                            | palingenesis_core::hw::PartKind::Recovery
+                    )
+                    || x.letter
+                        .map(|c| {
+                            c.eq_ignore_ascii_case(&'C')
+                                || sys.map(|s| c.eq_ignore_ascii_case(&s)).unwrap_or(false)
+                        })
+                        .unwrap_or(false)
+            });
+            if protected {
+                continue;
+            }
+            let sig = palingenesis_core::hw::disk_signature(d.index);
+            let id = palingenesis_core::escort::disk_stable_id(d, sig);
+            out.push((
+                d.index,
+                d.model.clone().unwrap_or_else(|| "未知型号".into()),
+                id,
+            ));
+        }
+        out
+    }
+
+    pub fn full_wipe_available(&self) -> bool {
+        !self.full_wipe_candidates().is_empty()
+    }
+
+    /// 破坏性选项未完成显式确认时阻止保存/部署。
+    pub fn adv_confirmation_blocked(&self) -> bool {
+        (self.adv_g9 && self.g9_available() && !self.adv_g9_ok)
+            || (self.adv_full_wipe && self.full_wipe_available() && !self.adv_full_wipe_ok)
     }
 
     /// 目标镜像主版本 + 架构（兼容旧调用，未知返回 (0, "")）。
@@ -289,14 +353,18 @@ impl AppState {
         self.driver_snapshot = Some(snap);
     }
 
-    /// G9/护航永远排除的保护盘稳定标识：目标盘、可移动盘、含 ESP/恢复/当前系统分区的盘、
-    /// 以及程序/PE 启动盘（exe 所在盘）与 C 盘系统盘。
-    fn protected_disk_ids_for_g9(&self) -> Vec<String> {
+    /// G9/护航永远排除的保护盘稳定标识：目标盘、可移动/动态盘、含 ESP/恢复/当前系统分区的盘、
+    /// C 盘/系统盘；G9 还保护程序/PE 启动盘（护航时允许用户显式确认软件所在数据盘）。
+    fn protected_disk_ids_for(&self, protect_exe: bool) -> Vec<String> {
         let Some(snap) = self.hw.as_ref() else {
             return Vec::new();
         };
         let target_disk = self.target().map(|p| p.disk_index);
-        let exe_drive = palingenesis_core::exe_drive().chars().next();
+        let exe_drive = if protect_exe {
+            palingenesis_core::exe_drive().chars().next()
+        } else {
+            None
+        };
         let sys_drive = std::env::var("SystemDrive")
             .ok()
             .and_then(|s| s.chars().next());
@@ -304,6 +372,7 @@ impl AppState {
         for d in &snap.disks {
             let protected = target_disk == Some(d.index)
                 || d.removable
+                || d.dynamic
                 || d.parts.iter().any(|p| {
                     p.current
                         || matches!(
@@ -329,6 +398,10 @@ impl AppState {
             }
         }
         ids
+    }
+
+    fn protected_disk_ids_for_g9(&self) -> Vec<String> {
+        self.protected_disk_ids_for(true)
     }
 
     /// 组装写入 task.json 的高级安装选项。
@@ -380,6 +453,28 @@ impl AppState {
         } else {
             (Vec::new(), Vec::new())
         };
+        let full_wipe = self.adv_full_wipe && self.adv_full_wipe_ok && self.full_wipe_available();
+        let escort_disk_ids: Vec<String> = if full_wipe {
+            self.full_wipe_candidates()
+                .into_iter()
+                .map(|(_, _, id)| id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let escort_source_dir = if full_wipe {
+            palingenesis_core::exe_dir()
+                .trim_end_matches(['\\', '/'])
+                .to_string()
+        } else {
+            String::new()
+        };
+        let protected_disk_ids = if full_wipe {
+            // 护航允许软件所在盘在确认目标内，但仍排除目标/C/EFI/恢复/系统/可移动盘。
+            self.protected_disk_ids_for(false)
+        } else {
+            self.protected_disk_ids_for_g9()
+        };
         InstallOptions {
             // 关掉无人值守时，计算机名/账户/密码/自动登录即使还留在输入框里也不生效，
             // 更不会进入 Task 或暂存密码文件。
@@ -415,13 +510,17 @@ impl AppState {
             clear_other_disks: self.adv_g9 && self.adv_g9_ok && self.g9_available(),
             g9_disk_ids,
             g9_disk_names,
-            pe_rescue: false,
-            single_c_plan2: false,
-            d_partition: String::new(),
-            full_disk_wipe: false,
-            escort_source_dir: String::new(),
-            escort_disk_ids: Vec::new(),
-            protected_disk_ids: self.protected_disk_ids_for_g9(),
+            pe_rescue: self.adv_pe_rescue,
+            single_c_plan2: self.adv_single_c_plan2,
+            d_partition: if self.adv_single_c_plan2 {
+                "D:".into()
+            } else {
+                String::new()
+            },
+            full_disk_wipe: full_wipe,
+            escort_source_dir,
+            escort_disk_ids,
+            protected_disk_ids,
             force_nvme: {
                 let (major, arch) = self.driver_target_info();
                 self.adv_force_nvme && major == 6 && arch.eq_ignore_ascii_case("amd64")
@@ -453,6 +552,10 @@ impl AppState {
             adv_f3: self.adv_f3.clone(),
             adv_g9: self.adv_g9,
             adv_g9_ok: self.adv_g9_ok,
+            adv_pe_rescue: self.adv_pe_rescue,
+            adv_single_c_plan2: self.adv_single_c_plan2,
+            adv_full_wipe: self.adv_full_wipe,
+            adv_full_wipe_ok: self.adv_full_wipe_ok,
             adv_force_nvme: self.adv_force_nvme,
             adv_force_usb3: self.adv_force_usb3,
             adv_force_storage: self.adv_force_storage,
@@ -480,6 +583,10 @@ impl AppState {
         self.adv_f3 = s.adv_f3;
         self.adv_g9 = s.adv_g9;
         self.adv_g9_ok = s.adv_g9_ok;
+        self.adv_pe_rescue = s.adv_pe_rescue;
+        self.adv_single_c_plan2 = s.adv_single_c_plan2;
+        self.adv_full_wipe = s.adv_full_wipe;
+        self.adv_full_wipe_ok = s.adv_full_wipe_ok;
         self.adv_force_nvme = s.adv_force_nvme;
         self.adv_force_usb3 = s.adv_force_usb3;
         self.adv_force_storage = s.adv_force_storage;
@@ -505,6 +612,10 @@ impl AppState {
         self.adv_f3 = palingenesis_core::options::HookCmd::new();
         self.adv_g9 = false;
         self.adv_g9_ok = false;
+        self.adv_pe_rescue = false;
+        self.adv_single_c_plan2 = false;
+        self.adv_full_wipe = false;
+        self.adv_full_wipe_ok = false;
         let (n, u, s) = self
             .driver_snapshot
             .as_ref()
@@ -743,8 +854,13 @@ impl AppState {
                 sd,
                 palingenesis_core::hw::disk_signature(sd.index),
             );
-            if !task.install.protected_disk_ids.contains(&id) {
+            let escort_explicit = task.install.full_disk_wipe
+                && task.install.escort_disk_ids.iter().any(|x| x == &id);
+            if !escort_explicit && !task.install.protected_disk_ids.contains(&id) {
                 task.install.protected_disk_ids.push(id.clone());
+            }
+            if !escort_explicit {
+                task.install.escort_disk_ids.retain(|x| x != &id);
             }
             task.install.g9_disk_ids.retain(|x| x != &id);
         }

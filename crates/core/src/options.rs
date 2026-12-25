@@ -994,6 +994,13 @@ fn take_staged_password_at(path: &Path) -> Result<Option<String>, String> {
     Ok((!pw.is_empty()).then_some(pw))
 }
 
+/// 只读取桌面侧暂存的密码（不删除，仅供日志脱敏等只读用途）；文件不存在返回 None。
+pub fn peek_staged_password(store: char) -> Option<String> {
+    let bytes = std::fs::read(secret_file_path(store)).ok()?;
+    let pw = String::from_utf8(bytes).ok()?;
+    (!pw.is_empty()).then_some(pw)
+}
+
 /// 读取并删除桌面侧暂存的密码（PE 应用前调用一次）；没有暂存文件返回 None。
 fn take_staged_password(store: char) -> Result<Option<String>, String> {
     let path = secret_file_path(store);
@@ -1302,6 +1309,14 @@ fn f3_wrapper_name(h: &HookCmd) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("first-logon.cmd");
     format!("f3_{name}.run.cmd")
+}
+
+/// F3 包装脚本正文：执行命令并把输出与真实退出码标记写入用户日志文件。
+fn f3_wrapper_body(inner: &str) -> String {
+    format!(
+        "@echo off\r\n{} >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\" 2>&1\r\necho [PalingenesisExitCode=%errorlevel%] >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\"\r\n",
+        inner
+    )
 }
 
 fn first_logon_commands(cmds: &[(String, String)]) -> String {
@@ -2215,10 +2230,7 @@ fn setup_hook_f3(
     let wrapper_name = f3_wrapper_name(h);
     let wrapper = format!("{pal}\\{wrapper_name}");
     let inner = hook_invocation(&format!("f3_{name}"), &h.args);
-    let body = format!(
-        "@echo off\r\n{} >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\" 2>&1\r\n",
-        inner
-    );
+    let body = f3_wrapper_body(&inner);
     std::fs::write(&wrapper, body.as_bytes())
         .map_err(|e| format!("写 F3 包装脚本失败：{e}"))?;
     if unattended {
@@ -4539,5 +4551,11 @@ mod tests {
         assert!(f3_pos < clean_pos, "F3 必须先于自动登录清理执行");
         let wrapper = f3_wrapper_name(opt.hook_first_logon.as_ref().unwrap());
         assert_eq!(wrapper, "f3_f3_my.cmd.run.cmd");
+        let body = f3_wrapper_body("call \"%~dp0f3_my.cmd\"");
+        assert!(body.contains("Palingenesis-first-logon.log"));
+        assert!(
+            body.contains("echo [PalingenesisExitCode=%errorlevel%] >> \"%LOCALAPPDATA%\\Palingenesis-first-logon.log\""),
+            "F3 包装脚本必须写入真实退出码标记：{body}"
+        );
     }
 }

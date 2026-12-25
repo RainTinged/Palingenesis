@@ -729,12 +729,17 @@ pub fn footer_model(app: &AppState) -> FooterModel {
             buttons.push((label, BtnVariant::Primary, enabled, Action::RestartNow));
         }
     } else if app.adv_open && app.page == PAGE_INSTALL {
-        let blocked = app.adv_g9 && app.g9_available() && !app.adv_g9_ok;
+        let blocked = app.adv_confirmation_blocked();
         if let Some(err) = app.adv_validation_error() {
             hint = Some(err);
             hint_danger = true;
         } else if blocked {
-            hint = Some("已开启清空其他硬盘，请先勾选确认".into());
+            let g9_blocked = app.adv_g9 && app.g9_available() && !app.adv_g9_ok;
+            hint = Some(if g9_blocked {
+                "已开启清空其他硬盘，请先勾选确认".into()
+            } else {
+                "已开启全盘清理软件护航，请先勾选确认".into()
+            });
             hint_danger = true;
         }
         buttons.push((

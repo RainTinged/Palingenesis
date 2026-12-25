@@ -294,11 +294,8 @@ unsafe fn paint(hwnd: HWND) {
         hits.push((later, "restart_later"));
         let now = RECT { left: w - PAD - 92, top: foot_y, right: w - PAD, bottom: foot_y + 26 };
         fill_round_rect(hdc, now, C_PRIMARY, C_PRIMARY);
-        let label = match m.countdown_secs {
-            Some(s) => format!("立即重启 · {s} 秒"),
-            None => "立即重启".into(),
-        };
-        draw_text(hdc, now.left, now.top, 92, 26, &label, C_BG, 11, true, false);
+        // 倒计时仍在任务行/标题显示；按钮文案固定为“立即重启”。
+        draw_text(hdc, now.left, now.top, 92, 26, "立即重启", C_BG, 11, true, false);
         hits.push((now, "restart_now"));
     } else if m.can_retry_logs {
         let retry = RECT { left: w - PAD - 108, top: foot_y, right: w - PAD, bottom: foot_y + 26 };
@@ -404,8 +401,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let _ = InvalidateRect(hwnd, None, false);
                 }
                 Some("view_logs") => {
+                    // 根据 state.log_files 的首个归档文件父目录打开；为空再回退 LOGS_DIR。
+                    let dir = g
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.log_files.first())
+                        .and_then(|f| PathBuf::from(&f.target).parent().map(|p| p.to_path_buf()))
+                        .filter(|p| p.is_dir())
+                        .unwrap_or_else(|| PathBuf::from(postboot::LOGS_DIR));
                     drop(g);
-                    open_path(&PathBuf::from(postboot::LOGS_DIR));
+                    open_path(&dir);
                 }
                 Some("view_report") => {
                     let p = ui()
@@ -437,6 +442,10 @@ pub fn run_postboot_ui() -> i32 {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("PalingenesisPostbootToast");
+        // 同一交互会话已有通知条时直接退出，避免 SYSTEM 跨会话检查漏掉时重复注入。
+        if FindWindowW(class_name, PCWSTR::null()).is_ok() {
+            return 0;
+        }
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wnd_proc),
