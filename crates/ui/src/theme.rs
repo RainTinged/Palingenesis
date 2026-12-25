@@ -44,6 +44,8 @@ pub struct Theme {
     pub accent_soft: u32,
     pub accent_line: u32,
     pub danger: u32,
+    /// 危险色实底上的前景色：浅色用白，深色亮红用深色（保证对比度）。
+    pub danger_ink: u32,
     pub danger_soft: u32,
     pub danger_line: u32,
     pub ok: u32,
@@ -93,9 +95,8 @@ pub const LIGHT: Theme = Theme {
     card: rgb(0xFF, 0xFF, 0xFF),
     ink: rgb(0x20, 0x20, 0x20),
     ink2: rgb(0x5D, 0x60, 0x66),
-    // 三级文字：原来 #8A8D93 在浅底上只有 3.2:1，小字号配灰阶抗锯齿会"发虚"。
-    // 压到 #71757C（约 4.9:1），仍是明确的次要层级。
-    ink3: rgb(0x71, 0x75, 0x7C),
+    // 三级文字：按设计规范 / 各页预览稿保持 #8A8D93（浅色辅助文字层级）。
+    ink3: rgb(0x8A, 0x8D, 0x93),
     line: rgb(0xE5, 0xE6, 0xE8),
     line_strong: rgb(0xD5, 0xD7, 0xDA),
     accent: rgb(0x00, 0x67, 0xC0),
@@ -103,6 +104,7 @@ pub const LIGHT: Theme = Theme {
     accent_soft: rgb(0xEA, 0xF3, 0xFB),
     accent_line: rgb(0xB9, 0xD7, 0xF0),
     danger: rgb(0xC4, 0x2B, 0x1C),
+    danger_ink: rgb(0xFF, 0xFF, 0xFF),
     danger_soft: rgb(0xFD, 0xEC, 0xEA),
     danger_line: rgb(0xF0, 0xB9, 0xB2),
     ok: rgb(0x0F, 0x7B, 0x0F),
@@ -155,6 +157,7 @@ pub const DARK: Theme = Theme {
     accent_soft: rgb(0x0E, 0x2A, 0x33),
     accent_line: rgb(0x15, 0x5E, 0x6E),
     danger: rgb(0xF8, 0x71, 0x71),
+    danger_ink: rgb(0x0B, 0x0D, 0x12),
     danger_soft: rgb(0x3A, 0x15, 0x12),
     // 存档色板未列 danger-line；由 danger / danger-soft 之间的深红派生。
     danger_line: rgb(0x6E, 0x2D, 0x28),
@@ -261,13 +264,28 @@ impl Theme {
         }
         self.accent = a;
         let white = rgb(0xFF, 0xFF, 0xFF);
-        let black = rgb(0, 0, 0);
-        self.accent_ink = if contrast_ratio(a, white) >= contrast_ratio(a, black) {
-            white
-        } else if self.is_dark {
+        let dark_ink = if self.is_dark {
             rgb(0x06, 0x1A, 0x20)
         } else {
             rgb(0x10, 0x14, 0x1C)
+        };
+        self.accent_ink = if self.is_dark {
+            // 深色主题：亮强调色（默认青、系统里的亮蓝等）配深字，偏暗强调色改配白字。
+            // 必须拿实际使用的深色前景去比，而不能只和纯黑比：纯黑的对比度虚高，
+            // 会让中等亮度的系统强调色误配深字。
+            if contrast_ratio(a, dark_ink) >= contrast_ratio(a, white) {
+                dark_ink
+            } else {
+                white
+            }
+        } else if contrast_ratio(a, white) >= 3.0 {
+            // 浅色主题按设计规范：强调色已压暗到与白色卡片 >= 3:1，实底按钮配白字。
+            // 典型 Windows 强调色（如 #0078D4）白字对比度约 4.5:1，不能误选深字。
+            white
+        } else if contrast_ratio(a, dark_ink) > contrast_ratio(a, white) {
+            dark_ink
+        } else {
+            white
         };
         self.accent_soft = mix_color(base, a, if self.is_dark { 0.18 } else { 0.12 });
         self.accent_line = mix_color(base, a, if self.is_dark { 0.45 } else { 0.32 });
@@ -376,6 +394,13 @@ mod tests {
     }
 
     #[test]
+    fn light_ink_tokens_match_design_tokens() {
+        assert_eq!(LIGHT.ink, rgb(0x20, 0x20, 0x20));
+        assert_eq!(LIGHT.ink2, rgb(0x5D, 0x60, 0x66));
+        assert_eq!(LIGHT.ink3, rgb(0x8A, 0x8D, 0x93));
+    }
+
+    #[test]
     fn resolve_uses_light_without_dark_or_accent() {
         let t = Theme::resolve(false, None);
         assert!(!t.is_dark);
@@ -407,6 +432,48 @@ mod tests {
         assert!(contrast_ratio(light.accent, light.card) >= 3.0);
         // 无效的纯黑不覆盖默认强调色。
         assert_eq!(Theme::resolve(false, Some(0)).accent, LIGHT.accent);
+    }
+
+    #[test]
+    fn light_system_accent_uses_white_ink() {
+        // Windows 默认强调色：浅色主题下主按钮必须是白字（旧实现误判成深色字）。
+        let win_blue = rgb(0x00, 0x78, 0xD4);
+        let t = Theme::resolve(false, Some(win_blue));
+        assert_eq!(t.accent, win_blue);
+        assert_eq!(t.accent_ink, rgb(0xFF, 0xFF, 0xFF));
+        assert!(contrast_ratio(t.accent_ink, t.accent) >= 4.5);
+
+        // 过亮强调色被压暗后仍用白字，且对比度达标。
+        let yellow = rgb(0xFF, 0xEB, 0x3C);
+        let t = Theme::resolve(false, Some(yellow));
+        assert_eq!(t.accent_ink, rgb(0xFF, 0xFF, 0xFF));
+        assert!(contrast_ratio(t.accent_ink, t.accent) >= 3.0);
+
+        // 深色主题：默认亮青用深字；Windows 蓝在深底上白字对比略高，用白字；均需可读。
+        let cyan = Theme::resolve(true, Some(rgb(0x22, 0xD3, 0xEE)));
+        assert_eq!(cyan.accent_ink, rgb(0x06, 0x1A, 0x20));
+        assert!(contrast_ratio(cyan.accent_ink, cyan.accent) >= 3.0);
+
+        let blue = Theme::resolve(true, Some(win_blue));
+        assert_eq!(blue.accent_ink, rgb(0xFF, 0xFF, 0xFF));
+        assert!(contrast_ratio(blue.accent_ink, blue.accent) >= 4.5);
+
+        let dim = Theme::resolve(true, Some(rgb(0x0A, 0x1E, 0x3C)));
+        assert_eq!(dim.accent_ink, rgb(0xFF, 0xFF, 0xFF));
+        assert!(contrast_ratio(dim.accent_ink, dim.accent) >= 3.0);
+    }
+
+    #[test]
+    fn danger_ink_is_readable_in_both_themes() {
+        for t in [LIGHT, DARK] {
+            assert!(
+                contrast_ratio(t.danger_ink, t.danger) >= 4.5,
+                "is_dark={} danger_ink={:08X} danger={:08X}",
+                t.is_dark,
+                t.danger_ink,
+                t.danger
+            );
+        }
     }
 
     #[test]

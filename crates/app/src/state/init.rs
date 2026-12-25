@@ -627,9 +627,11 @@ impl AppState {
         }
     }
 
-    /// 当前生效主题：深浅模式 + 系统强调色（Win7 无强调色，保持默认浅色）。
+    /// 当前生效主题：仅「跟随系统」时套用系统强调色；手动浅色/深色使用设计规范固定色板。
     pub fn resolved_theme(&self) -> palingenesis_ui::theme::Theme {
-        palingenesis_ui::theme::Theme::resolve(self.dark_theme(), self.sys_theme.accent)
+        let follow = self.dd_sel[DD_SET_THEME as usize] == 0;
+        let accent = if follow { self.sys_theme.accent } else { None };
+        palingenesis_ui::theme::Theme::resolve(self.dark_theme(), accent)
     }
 
     /// 当前选中的安装目标。

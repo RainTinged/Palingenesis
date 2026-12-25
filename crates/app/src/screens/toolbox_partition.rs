@@ -512,7 +512,7 @@ unsafe fn pt_button(
             }
             2 => {
                 let bg = if hover { brighten(t.danger, 1.10) } else { t.danger };
-                (bg, bg, rgb(0xFF, 0xFF, 0xFF))
+                (bg, bg, t.danger_ink)
             }
             3 => {
                 if hover {

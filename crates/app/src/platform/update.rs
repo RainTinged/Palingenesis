@@ -1722,12 +1722,13 @@ unsafe fn paint_update_helper(hwnd: HWND) {
     let hdc = BeginPaint(hwnd, &mut ps);
     let (w, h) = client_size(hwnd);
     let sys = os_theme::system_theme();
-    let dark = match helper_theme_mode() {
-        1 => false,
-        2 => true,
-        _ => sys.dark,
+    let mode = helper_theme_mode();
+    let (dark, accent) = match mode {
+        1 => (false, None),
+        2 => (true, None),
+        _ => (sys.dark, sys.accent),
     };
-    let t = Theme::resolve(dark, sys.accent).scaled(ui.dpi);
+    let t = Theme::resolve(dark, accent).scaled(ui.dpi);
     let c = Canvas::begin(hdc, w, h, ui.dpi);
     c.set_dark_theme(t.is_dark);
     c.fill(

@@ -62,7 +62,12 @@ pub unsafe fn button(
                 } else {
                     base
                 };
-                (f, f, t.accent_ink)
+                let fg = if variant == BtnVariant::Danger {
+                    t.danger_ink
+                } else {
+                    t.accent_ink
+                };
+                (f, f, fg)
             }
             BtnVariant::Ghost => {
                 let f = if st.pressed { t.bg } else { t.card };
@@ -196,8 +201,8 @@ pub unsafe fn checkbox(c: &Canvas, t: &Theme, x: i32, y: i32, checked: bool, dan
             (x + d * 45 / 100, y + d * 7 / 10),
             (x + d * 72 / 100, y + d * 3 / 10),
         ];
-        // 复选框实底上的勾：深色主题的强调色/危险色更亮，用深色前景更清晰。
-        let fg = if t.is_dark { t.accent_ink } else { 0xFFFFFF };
+        // 复选框实底上的勾：普通强调色和危险色分别取各自实底前景。
+        let fg = if danger { t.danger_ink } else { t.accent_ink };
         c.polyline(&pts, fg, t.px(2));
     } else {
         c.round_rect(&rc, t.card, t.line_strong, t.radius_sm);
@@ -520,12 +525,7 @@ pub unsafe fn phase_row(
     let (dbg, dborder, dfg, mark) = match state {
         PhaseState::Done => (t.ok_soft, t.ok, t.ok, String::new()),
         PhaseState::Run => (t.accent, t.accent, t.accent_ink, (idx + 1).to_string()),
-        PhaseState::Fail => (
-            t.danger,
-            t.danger,
-            if t.is_dark { t.bg } else { 0xFFFFFF },
-            String::new(),
-        ),
+        PhaseState::Fail => (t.danger, t.danger, t.danger_ink, String::new()),
         PhaseState::Wait => (t.bg, t.line_strong, t.ink3, (idx + 1).to_string()),
     };
     c.round_rect(&dot, dbg, dborder, d / 2);

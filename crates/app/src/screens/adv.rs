@@ -25,12 +25,14 @@ unsafe fn adv_draw_switch(c: &Canvas, t: &Theme, right: i32, cy: i32, on: bool, 
         right - w + px(2)
     };
     let kr = rc(kx, cy - d / 2, d, d);
-    let knob = if enabled {
-        0xFFFFFF
-    } else if t.is_dark {
+    let knob = if !enabled {
         t.ink3
+    } else if on {
+        t.accent_ink
+    } else if t.is_dark {
+        t.ink
     } else {
-        0xF3F4F6
+        t.card
     };
     c.round_rect(&kr, knob, knob, d / 2);
 }

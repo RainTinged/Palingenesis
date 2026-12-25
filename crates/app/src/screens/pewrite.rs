@@ -128,13 +128,13 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
     // 插头 + 本体
     c.round_rect(
         &rc(x + u(83.0), y + u(35.0), u(62.0), u(25.0)),
-        0x00FF_FFFF,
+        t.card,
         t.ink3,
         u(5.0),
     );
     c.round_rect(
         &rc(x + u(69.0), y + u(60.0), u(91.0), u(260.0)),
-        0x00FF_FFFF,
+        t.card,
         t.ink2,
         u(17.0),
     );
@@ -173,7 +173,7 @@ pub(crate) unsafe fn st_device(c: &Canvas, t: &Theme, x: i32, y: i32, w: i32, st
             inner.left + (inner.right - inner.left - sz.cx) / 2,
             ty,
             &s,
-            if in_fill { 0x00FF_FFFF } else { t.accent },
+            if in_fill { t.accent_ink } else { t.accent },
             t.font_mini,
             W_STRONG,
         );

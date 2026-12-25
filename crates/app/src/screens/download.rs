@@ -31,12 +31,15 @@ fn life_dot(c: &Canvas, t: &Theme, x: i32, cy: i32, life: u8) {
         1 => t.warn,
         _ => t.ink3,
     };
-    let halo = pxv(t, 10);
-    c.round_rect(
-        &rc(x - (halo - d) / 2, cy - halo / 2, halo, halo),
-        t.card,
-        t.card,
+    // 状态点 6px 实心 + 3px 同色 14% 光晕（预览规范；不要再画白色圆底，
+    // 否则在浅色模式选中行/浅色底上会出现突兀的白圈）。
+    let halo = pxv(t, 12);
+    let cx = x + d / 2;
+    c.round_rect_alpha(
+        &rc(cx - halo / 2, cy - halo / 2, halo, halo),
+        color,
         halo / 2,
+        36,
     );
     c.round_rect(&rc(x, cy - d / 2, d, d), color, color, d / 2);
 }
@@ -1136,7 +1139,8 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 .clamp(pxv(t, 10), pxv(t, 52));
             let mut cur = act_x - g;
             if show_size {
-                c.text_right(cur, ty, v.size, t.ink2, t.font_mini, W_STRONG, false);
+                // 预览 .sz：主文字色（ink）+ 600，不是次要灰。
+                c.text_right(cur, ty, v.size, t.ink, t.font_mini, W_STRONG, false);
                 cur -= size_w + g;
             }
             if show_date {
@@ -1185,7 +1189,8 @@ pub(super) unsafe fn download(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 c.text_ellipsis(
                     &rc(li, row.top + pxv(t, 27), ver_w, bm.cy),
                     major,
-                    t.ink3,
+                    // 预览 .bi：内部版本号用次要文字色 ink2。
+                    t.ink2,
                     t.font_mini,
                     W_BODY,
                     true,

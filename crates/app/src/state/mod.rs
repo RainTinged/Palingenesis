@@ -2412,8 +2412,31 @@ mod tests {
 
 #[cfg(test)]
 mod window_env_title_tests {
-    use super::{pe_task_window_suffix, window_title_suffix, AppState};
+    use super::{pe_task_window_suffix, window_title_suffix, AppState, DD_SET_THEME};
     use palingenesis_core::mock::Ctx;
+
+    #[test]
+    fn manual_light_and_dark_modes_use_fixed_design_palette() {
+        let mut s = AppState::new(Ctx::Desktop);
+        s.sys_theme = crate::platform::os_theme::SystemTheme {
+            dark: true,
+            accent: Some(palingenesis_ui::theme::rgb(0x00, 0x78, 0xD4)),
+        };
+        s.dd_sel[DD_SET_THEME as usize] = 1;
+        let light = s.resolved_theme();
+        assert!(!light.is_dark);
+        assert_eq!(light.accent, palingenesis_ui::theme::LIGHT.accent);
+        assert_eq!(light.ink3, palingenesis_ui::theme::LIGHT.ink3);
+        s.dd_sel[DD_SET_THEME as usize] = 2;
+        let dark = s.resolved_theme();
+        assert!(dark.is_dark);
+        assert_eq!(dark.accent, palingenesis_ui::theme::DARK.accent);
+        // 只有「跟随系统」才套用系统强调色
+        s.dd_sel[DD_SET_THEME as usize] = 0;
+        let follow = s.resolved_theme();
+        assert!(follow.is_dark);
+        assert_eq!(follow.accent, palingenesis_ui::theme::rgb(0x00, 0x78, 0xD4));
+    }
 
     #[test]
     fn title_suffix_follows_runtime_environment_not_a_hardcoded_label() {

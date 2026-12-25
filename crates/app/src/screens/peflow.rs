@@ -181,7 +181,7 @@ unsafe fn draw_stage_cards(
         let (c_fill, c_border, c_ink) = match cell.state {
             "done" => (t.ok_soft, t.ok, t.ok),
             "active" => (t.accent, t.accent, t.accent_ink),
-            "failed" => (t.danger, t.danger, 0xFFFFFF),
+            "failed" => (t.danger, t.danger, t.danger_ink),
             "cancelled" => (t.warn_soft, t.warn, t.warn),
             "skipped" => (t.surface, t.line_strong, t.ink3),
             _ => (t.card, t.line_strong, t.ink2),

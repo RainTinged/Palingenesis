@@ -2315,7 +2315,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             c.round_rect(b, bg, bg, t.px(5));
         }
         let fg = if hovered && is_close {
-            0xFFFFFF
+            t.danger_ink
         } else {
             t.ink2
         };

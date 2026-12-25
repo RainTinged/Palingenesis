@@ -457,18 +457,12 @@ pub(crate) unsafe fn update_notice_modal(app: &mut AppState, c: &Canvas, t: &The
     let content_w = label_sz.cx + if show_arrow { icon_gap + arrow_sz } else { 0 };
     let content_x = open.left + ((open_w - content_w) / 2).max(0);
     let label_y = open.top + (btn_h - label_sz.cy) / 2;
-    c.text(
-        content_x,
-        label_y,
-        &accept,
-        if busy { t.ink3 } else { t.accent_ink },
-        btn_size,
-        W_STRONG,
-    );
+    let fg = if busy { t.ink3 } else { t.accent_ink };
+    c.text(content_x, label_y, &accept, fg, btn_size, W_STRONG);
     let arrow_x = content_x + label_sz.cx + icon_gap;
     let arrow_y = open.top + (btn_h - arrow_sz) / 2;
     if show_arrow {
-        external_arrow(c, arrow_x, arrow_y, arrow_sz, t.accent_ink);
+        external_arrow(c, arrow_x, arrow_y, arrow_sz, fg);
     }
     app.push(ElemKind::Act(primary_action), open, !busy, false);
 }
