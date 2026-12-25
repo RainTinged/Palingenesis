@@ -214,13 +214,32 @@ impl AppState {
         if self.adv_pe_rescue {
             add("注入 PE 修复箱", "开".into());
         }
-        if self.adv_single_c_plan2 {
-            add("单 C 盘方案②", "开".into());
-        }
         if self.adv_full_wipe && self.adv_full_wipe_ok && self.full_wipe_available() {
             add("全盘清理软件护航", "已确认".into());
         }
         out
+    }
+
+    /// 单 C 盘方案②自动检测结果：
+    /// - `Some(true)`：桌面重装当前系统盘，且当前没有任何可用的非目标存储分区（仅 C 盘场景）；
+    /// - `Some(false)`：已检测到可用存储分区，直接使用现有分区，不启用方案②；
+    /// - `None`：尚未选择目标或磁盘信息未就绪。
+    ///
+    /// 方案②不是用户开关：由部署准备阶段按同一规则自动判断并执行，失败即停止。
+    pub fn single_c_plan2_status(&self) -> Option<bool> {
+        if !self.prepare_mode() {
+            return None;
+        }
+        let p = self.target()?;
+        if self.parts.is_empty() {
+            return None;
+        }
+        Some(pick_store_part(&self.parts, p).is_none())
+    }
+
+    /// 当前是否会自动启用单 C 盘方案②（信息未就绪时返回 false）。
+    pub fn single_c_plan2_auto(&self) -> bool {
+        self.single_c_plan2_status().unwrap_or(false)
     }
 
     /// 当前能否使用 G9（磁盘信息已知且存在可清空的其他非保护磁盘）。
@@ -475,6 +494,9 @@ impl AppState {
         } else {
             self.protected_disk_ids_for_g9()
         };
+        // 方案②由软件按当前分区情况自动判断：仅当桌面重装当前系统盘且没有可用存储分区时启用。
+        // 真正执行 plan2 的 build_setup_job 会在新建 D 后再次确认写入这两个字段。
+        let single_c_plan2 = self.single_c_plan2_auto();
         InstallOptions {
             // 关掉无人值守时，计算机名/账户/密码/自动登录即使还留在输入框里也不生效，
             // 更不会进入 Task 或暂存密码文件。
@@ -511,8 +533,8 @@ impl AppState {
             g9_disk_ids,
             g9_disk_names,
             pe_rescue: self.adv_pe_rescue,
-            single_c_plan2: self.adv_single_c_plan2,
-            d_partition: if self.adv_single_c_plan2 {
+            single_c_plan2,
+            d_partition: if single_c_plan2 {
                 "D:".into()
             } else {
                 String::new()
@@ -553,7 +575,6 @@ impl AppState {
             adv_g9: self.adv_g9,
             adv_g9_ok: self.adv_g9_ok,
             adv_pe_rescue: self.adv_pe_rescue,
-            adv_single_c_plan2: self.adv_single_c_plan2,
             adv_full_wipe: self.adv_full_wipe,
             adv_full_wipe_ok: self.adv_full_wipe_ok,
             adv_force_nvme: self.adv_force_nvme,
@@ -584,7 +605,6 @@ impl AppState {
         self.adv_g9 = s.adv_g9;
         self.adv_g9_ok = s.adv_g9_ok;
         self.adv_pe_rescue = s.adv_pe_rescue;
-        self.adv_single_c_plan2 = s.adv_single_c_plan2;
         self.adv_full_wipe = s.adv_full_wipe;
         self.adv_full_wipe_ok = s.adv_full_wipe_ok;
         self.adv_force_nvme = s.adv_force_nvme;
@@ -613,7 +633,6 @@ impl AppState {
         self.adv_g9 = false;
         self.adv_g9_ok = false;
         self.adv_pe_rescue = false;
-        self.adv_single_c_plan2 = false;
         self.adv_full_wipe = false;
         self.adv_full_wipe_ok = false;
         let (n, u, s) = self

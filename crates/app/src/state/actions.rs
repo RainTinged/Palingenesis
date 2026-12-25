@@ -276,9 +276,6 @@ impl AppState {
                     ADV_T_PE_RESCUE => {
                         self.adv_pe_rescue = !self.adv_pe_rescue;
                     }
-                    ADV_T_SINGLE_C_PLAN2 => {
-                        self.adv_single_c_plan2 = !self.adv_single_c_plan2;
-                    }
                     ADV_T_FULL_WIPE => {
                         if self.full_wipe_available() {
                             self.adv_full_wipe = !self.adv_full_wipe;
@@ -1605,15 +1602,17 @@ mod adv_confirm_tests {
         assert!(d.d_partition.is_empty());
 
         s.do_action(Action::AdvToggle(ADV_T_PE_RESCUE));
-        s.do_action(Action::AdvToggle(ADV_T_SINGLE_C_PLAN2));
-        assert!(s.adv_pe_rescue && s.adv_single_c_plan2);
+        assert!(s.adv_pe_rescue);
         let d = s.build_install_options();
         assert!(d.pe_rescue);
-        assert!(d.single_c_plan2);
-        assert_eq!(d.d_partition, "D:");
+        assert!(!d.single_c_plan2);
+        assert!(d.d_partition.is_empty());
         let items = s.adv_changed_items(None);
         assert!(items.iter().any(|(k, _)| k == "注入 PE 修复箱"));
-        assert!(items.iter().any(|(k, _)| k == "单 C 盘方案②"));
+        assert!(
+            !items.iter().any(|(k, _)| k == "单 C 盘方案②"),
+            "方案②是软件自动判断，不属于用户改动项"
+        );
 
         // 让高级选项快照/重置/恢复也包含新字段。
         s.adv_initial = Some(s.capture_adv());
@@ -1621,7 +1620,64 @@ mod adv_confirm_tests {
         s.do_action(Action::AdvCancel);
         assert!(s.adv_pe_rescue, "取消应恢复进入前的字段");
         s.adv_reset_options();
-        assert!(!s.adv_pe_rescue && !s.adv_single_c_plan2 && !s.adv_full_wipe);
+        assert!(!s.adv_pe_rescue && !s.adv_full_wipe);
+    }
+
+    #[test]
+    fn single_c_plan2_is_detected_automatically_from_disk_layout() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let mut s = AppState::new(Ctx::Desktop);
+        let mut c = fake_part(0, 'C', true, "NTFS");
+        c.free_bytes = Some(400 * GIB);
+        let mut d = fake_part(0, 'D', false, "NTFS");
+        d.number = 2;
+        d.offset = 800 * GIB;
+        d.free_bytes = Some(400 * GIB);
+
+        // 未选目标/无分区信息：不启用，也不误报。
+        assert_eq!(s.single_c_plan2_status(), None);
+        assert!(!s.single_c_plan2_auto());
+        assert!(!s.build_install_options().single_c_plan2);
+
+        // 只有 C 盘（桌面重装当前系统盘）：自动判定启用。
+        s.parts = vec![c.clone()];
+        s.part_sel = 0;
+        assert_eq!(s.single_c_plan2_status(), Some(true));
+        assert!(s.single_c_plan2_auto());
+        let opt = s.build_install_options();
+        assert!(opt.single_c_plan2);
+        assert_eq!(opt.d_partition, "D:");
+        assert!(
+            !s.adv_changed_items(None)
+                .iter()
+                .any(|(k, _)| k.contains("单 C")),
+            "自动判断不应进入用户改动清单"
+        );
+
+        // 同盘已有足够的 NTFS 存储分区：自动判定无需启用。
+        s.parts.push(d.clone());
+        assert_eq!(s.single_c_plan2_status(), Some(false));
+        assert!(!s.single_c_plan2_auto());
+        let opt = s.build_install_options();
+        assert!(!opt.single_c_plan2);
+        assert!(opt.d_partition.is_empty());
+
+        // 存储分区空间不足 4 GB：按同一存储分区规则视为不可用，自动启用方案②。
+        s.parts[1].free_bytes = Some(GIB);
+        assert_eq!(s.single_c_plan2_status(), Some(true));
+        assert!(s.build_install_options().single_c_plan2);
+
+        // 非当前系统盘目标 / PE 环境不走桌面方案②。
+        let mut other = AppState::new(Ctx::Desktop);
+        other.parts = vec![fake_part(0, 'D', false, "NTFS")];
+        other.part_sel = 0;
+        assert_eq!(other.single_c_plan2_status(), None);
+        assert!(!other.single_c_plan2_auto());
+        let mut pe = AppState::new(Ctx::PeFresh);
+        pe.parts = vec![c];
+        pe.part_sel = 0;
+        assert_eq!(pe.single_c_plan2_status(), None);
+        assert!(!pe.build_install_options().single_c_plan2);
     }
 
     #[test]

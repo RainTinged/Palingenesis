@@ -503,8 +503,9 @@ impl AppState {
     }
 
     /// 桌面准备：校验目标/存储/PE/镜像，组装一份一次性部署作业。
-    /// 单 C 盘方案②：pick_store_part 返回 None 且用户勾选方案②时，真实执行 diskpart
-    /// 压缩 C 新建 NTFS D，校验后作为存储分区继续；失败明确回退，绝不继续格式化 C。
+    /// 单 C 盘方案②由软件自动识别：pick_store_part 返回 None（只有目标盘可用）时，
+    /// 自动执行 diskpart 压缩 C 新建 NTFS D，校验后作为存储分区继续；失败明确回退，
+    /// 绝不继续格式化 C。
     pub(super) fn build_setup_job(&mut self) -> Result<SetupJob, String> {
         if !palingenesis_core::is_admin() {
             return Err("需要管理员权限：请右键 palingenesis.exe →「以管理员身份运行」".into());
@@ -542,10 +543,11 @@ impl AppState {
         let disk_sig =
             palingenesis_core::hw::disk_signature(p.disk_index).ok_or("读不到目标磁盘签名")?;
         // 存储分区（镜像 / 驱动 / 任务）：保持原规则——非目标、≥4 GB、优先另一块盘、剩余空间最大
+        let mut used_plan2 = false;
         let store_part: palingenesis_core::target::Part = match pick_store_part(&self.parts, &p) {
             Some(s) => s.clone(),
             None => {
-                // 单 C 盘桌面预检：不在格式化后才发现；给出方案②条件校验结果与回退提示。
+                // 自动识别到没有可用存储分区：先做方案②预检，不在格式化后才发现。
                 let image_bytes = self
                     .selected_source()
                     .and_then(|s| std::fs::metadata(&s.path).ok())
@@ -578,16 +580,10 @@ impl AppState {
                         ));
                     }
                 };
-                if !self.adv_single_c_plan2 {
-                    return Err(format!(
-                        "检测到只有 C 盘：没有可用的非目标存储分区。方案②可用（压缩 C 新建 D，约需 {} MB，部署完成后自动融回 C）；请在高级选项勾选「单 C 盘方案②」后重试，也可在工具箱磁盘分区页手动压缩 C 新建 NTFS 分区，或使用外部 U 盘/移动硬盘（方案①）",
-                        plan.d_size_mb
-                    ));
-                }
                 palingenesis_core::log::info(
                     "prepare",
                     &format!(
-                        "单 C 盘方案②：压缩 C 新建 D（约 {} MB）后作为临时存储分区",
+                        "自动检测到没有可用的非目标存储分区，启用单 C 盘方案②：压缩 C 新建 D（约 {} MB）后作为临时存储分区",
                         plan.d_size_mb
                     ),
                 );
@@ -626,6 +622,7 @@ impl AppState {
                 if !d_ok {
                     return Err("单 C 盘方案②失败：新建 D 分区不可用作存储分区（需未加密 NTFS 且 ≥4 GB）；已停止，不会继续格式化 C。请回退手动创建 D 后重试。".into());
                 }
+                used_plan2 = true;
                 palingenesis_core::log::info(
                     "prepare",
                     &format!(
@@ -724,6 +721,12 @@ impl AppState {
         let image_index = sel_img.map(|i| i.index).unwrap_or(1);
         let (target_os_major, target_os_build, target_arch) = self.driver_target_version();
         let mut install = self.build_install_options();
+        // 方案②刚创建完 D 后，快照里已经有可用存储分区，自动检测会翻成 false；
+        // 这里按实际执行的路径把方案②标记写入任务，供系统端收尾把 D 融回 C。
+        if used_plan2 {
+            install.single_c_plan2 = true;
+            install.d_partition = "D:".into();
+        }
         // 存储盘通常在 G9/护航保护清单内；但用户显式确认全盘护航该软件/存储所在盘时，
         // 允许它留在 escort_disk_ids 中，同时仍排除目标 C/EFI/恢复/PE/可移动盘。
         if let Some(sd) = self.hw.as_ref().and_then(|h| {

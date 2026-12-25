@@ -81,7 +81,6 @@ impl AppState {
             adv_g9: false,
             adv_g9_ok: false,
             adv_pe_rescue: false,
-            adv_single_c_plan2: false,
             adv_full_wipe: false,
             adv_full_wipe_ok: false,
             adv_force_nvme: false,
