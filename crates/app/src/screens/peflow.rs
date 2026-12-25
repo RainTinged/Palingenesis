@@ -2174,10 +2174,28 @@ fn card_surface(t: &Theme, p: &PeProgView) -> (u32, u32) {
     }
 }
 
-unsafe fn draw_text_spaced(
+/// CSS 显式 line-height 对应的行盒高度（如 big-num 1.05 / big-pct 1.6）。
+fn text_line_box(size: i32, multiplier: f32) -> i32 {
+    (size as f32 * multiplier).ceil() as i32
+}
+
+/// CSS `line-height: normal` 的近似行盒高度：字体 ascent + descent。
+fn normal_line_box(c: &Canvas, size: i32, weight: i32) -> i32 {
+    let (asc, desc) = c.ink_metrics(size, weight);
+    (asc + desc).ceil() as i32
+}
+
+/// 在指定 CSS 行盒内计算基线（半行距 + ascent，和浏览器 inline 排版一致）。
+fn baseline_in_line_box(c: &Canvas, top: i32, box_h: i32, size: i32, weight: i32) -> i32 {
+    let (asc, desc) = c.ink_metrics(size, weight);
+    top + ((box_h as f32 - (asc + desc)) * 0.5 + asc).round() as i32
+}
+
+/// 基线定位 + 可选字距的文字绘制（s 为空时返回 0）。
+unsafe fn draw_text_spaced_baseline(
     c: &Canvas,
     x: i32,
-    y: i32,
+    baseline: i32,
     s: &str,
     color: u32,
     size: i32,
@@ -2185,14 +2203,14 @@ unsafe fn draw_text_spaced(
     spacing: i32,
 ) -> i32 {
     if spacing <= 0 {
-        c.text(x, y, s, color, size, weight);
+        c.text_baseline(x, baseline, s, color, size, weight, false);
         return c.measure(s, size, weight).cx;
     }
     let mut cx = x;
     for ch in s.chars() {
         let mut buf = [0u8; 4];
         let g = ch.encode_utf8(&mut buf);
-        c.text(cx, y, g, color, size, weight);
+        c.text_baseline(cx, baseline, g, color, size, weight, false);
         cx += c.measure(g, size, weight).cx + spacing;
     }
     (cx - x - spacing).max(0)
@@ -2245,7 +2263,9 @@ unsafe fn draw_task_card(
     } else {
         t.accent
     };
-    let label_lh = c.measure("汉", t.font_caption, W_STRONG).cy;
+    // phase-label 行高用字体本身行盒（CSS line-height: normal），
+    // 避免沿用全局 1.55 行高把大数字整体往下推。
+    let label_lh = normal_line_box(c, t.font_caption, W_STRONG);
 
     let big = if failed {
         "失败".to_string()
@@ -2261,9 +2281,10 @@ unsafe fn draw_task_card(
     } else {
         (px(40), t.ink, 0)
     };
-    let big_lh = c.measure(&big, big_size, W_STRONG).cy;
+    // 预览 .big-num { font-size:40px; line-height:1.05 }：行盒约 42px，不是全局 1.55 行高。
+    let big_lh = text_line_box(big_size, 1.05);
     let meta_font = px(14);
-    let meta_lh = c.measure("汉", meta_font, W_BODY).cy;
+    let meta_lh = normal_line_box(c, meta_font, W_BODY);
     let msg_font = t.font_mini;
     let msg_lh = c.measure("汉", msg_font, W_BODY).cy;
     let msg_h = msg_lh.max(px(20));
@@ -2299,29 +2320,53 @@ unsafe fn draw_task_card(
     let mut cy = y + pad_top;
 
     // phase-label（13/600；confirm warn / fail danger / done ok / running accent）
-    c.text(pad_x, cy, &label, label_color, t.font_caption, W_STRONG);
+    c.text_baseline(
+        pad_x,
+        baseline_in_line_box(c, cy, label_lh, t.font_caption, W_STRONG),
+        &label,
+        label_color,
+        t.font_caption,
+        W_STRONG,
+        false,
+    );
     cy += label_lh + px(2);
 
     // 大数字 + 18px %（底部对齐，间距 10px；confirm 32px warn + 1px 字距）
-    let pw = draw_text_spaced(c, pad_x, cy, &big, big_color, big_size, W_STRONG, big_spacing);
+    // 大数字与 % 都按 CSS 行盒（1.05 / 1.6）定位基线，紧贴标题。
+    let big_baseline = baseline_in_line_box(c, cy, big_lh, big_size, W_STRONG);
+    let pw = draw_text_spaced_baseline(
+        c,
+        pad_x,
+        big_baseline,
+        &big,
+        big_color,
+        big_size,
+        W_STRONG,
+        big_spacing,
+    );
     if !failed {
         let pct_size = px(18);
-        let pct_lh = c.measure("%", pct_size, W_STRONG).cy;
-        c.text(
+        let pct_lh = text_line_box(pct_size, 1.6);
+        let pct_top = cy + big_lh - pct_lh;
+        let pct_baseline = baseline_in_line_box(c, pct_top, pct_lh, pct_size, W_STRONG);
+        c.text_baseline(
             pad_x + pw + px(10),
-            cy + big_lh - pct_lh,
+            pct_baseline,
             "%",
             t.ink3,
             pct_size,
             W_STRONG,
+            false,
         );
     }
     cy += big_lh + px(2);
 
     // meta 行
     let meta = meta_line(p);
-    c.text_ellipsis(
+    let meta_baseline = baseline_in_line_box(c, cy, meta_lh, meta_font, W_BODY);
+    c.text_baseline_ellipsis(
         &rc(pad_x, cy, w - pad_x * 2, meta_lh),
+        meta_baseline,
         &meta,
         t.ink2,
         meta_font,
@@ -2449,7 +2494,8 @@ unsafe fn draw_fresh_card(
     let pad_x = px(20);
     let pad_top = px(13);
     let pad_bot = px(14);
-    let title_lh = c.measure("汉", t.font_caption, W_STRONG).cy;
+    // 标题行盒与 CSS 一致（normal），wp-head 高度取标题/徽标（18px）较大者。
+    let title_lh = normal_line_box(c, t.font_caption, W_STRONG);
     let badge_font = px(11);
     let badge_lh = c.measure("汉", badge_font, W_STRONG).cy;
     let badge_h = px(18).max(badge_lh);
@@ -2462,7 +2508,8 @@ unsafe fn draw_fresh_card(
     } else {
         format!("{}", p.pct.max(0.0) as i32)
     };
-    let big_lh = c.measure(&big, big_size, W_STRONG).cy;
+    // 预览 .wp-direct-card .big-num { font-size:38px; line-height:1.05 }。
+    let big_lh = text_line_box(big_size, 1.05);
     let msg_font = t.font_mini;
     let msg_lh = c.measure("汉", msg_font, W_BODY).cy;
     let msg_h = msg_lh.max(px(19));
@@ -2507,7 +2554,16 @@ unsafe fn draw_fresh_card(
     } else {
         t.accent
     };
-    c.text(pad_x, mid - title_lh / 2, title, title_color, t.font_caption, W_STRONG);
+    let title_top = mid - title_lh / 2;
+    c.text_baseline(
+        pad_x,
+        baseline_in_line_box(c, title_top, title_lh, t.font_caption, W_STRONG),
+        title,
+        title_color,
+        t.font_caption,
+        W_STRONG,
+        false,
+    );
     let title_w = c.measure(title, t.font_caption, W_STRONG).cx;
     let (bfg, bbg, bborder) = tone_colors(t, badge_tone);
     let bm = c.measure(badge, badge_font, W_STRONG);
@@ -2526,10 +2582,12 @@ unsafe fn draw_fresh_card(
     let log_label = if open_log { "收起日志" } else { "展开日志" };
     let link_font = px(12);
     let link_w = c.measure(log_label, link_font, W_STRONG).cx;
-    let link_lh = c.measure("汉", link_font, W_STRONG).cy;
+    let link_lh = normal_line_box(c, link_font, W_STRONG);
     let link_x = w - pad_x - link_w;
-    c.text_ellipsis(
-        &rc(link_x, mid - link_lh / 2, link_w.max(1), link_lh),
+    let link_top = mid - link_lh / 2;
+    c.text_baseline_ellipsis(
+        &rc(link_x, link_top, link_w.max(1), link_lh),
+        baseline_in_line_box(c, link_top, link_lh, link_font, W_STRONG),
         log_label,
         t.accent,
         link_font,
@@ -2544,20 +2602,30 @@ unsafe fn draw_fresh_card(
     );
     cy += head_h + px(3);
 
-    // big-row（38 / fail 31；% 18 ink3 底部对齐；间距 10px）
+    // big-row（38 / fail 31；% 18 ink3 底部对齐；间距 10px；按 CSS 1.05/1.6 行盒紧贴标题）
     let big_color = if failed { t.danger } else { t.ink };
-    c.text(pad_x, cy, &big, big_color, big_size, W_STRONG);
+    c.text_baseline(
+        pad_x,
+        baseline_in_line_box(c, cy, big_lh, big_size, W_STRONG),
+        &big,
+        big_color,
+        big_size,
+        W_STRONG,
+        false,
+    );
     if !failed {
         let big_w = c.measure(&big, big_size, W_STRONG).cx;
         let pct_size = px(18);
-        let pct_lh = c.measure("%", pct_size, W_STRONG).cy;
-        c.text(
+        let pct_lh = text_line_box(pct_size, 1.6);
+        let pct_top = cy + big_lh - pct_lh;
+        c.text_baseline(
             pad_x + big_w + px(10),
-            cy + big_lh - pct_lh,
+            baseline_in_line_box(c, pct_top, pct_lh, pct_size, W_STRONG),
             "%",
             t.ink3,
             pct_size,
             W_STRONG,
+            false,
         );
     }
     cy += big_lh + px(6);
