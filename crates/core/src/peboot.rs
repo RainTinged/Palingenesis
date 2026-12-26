@@ -1099,7 +1099,7 @@ pub struct Entry {
 }
 
 /// 生成一个新 GUID（自建 ramdisk 选项对象用）。
-fn new_guid() -> Result<String, String> {
+pub(crate) fn new_guid() -> Result<String, String> {
     use windows::Win32::System::Com::CoCreateGuid;
     let g = unsafe { CoCreateGuid() }.map_err(|e| format!("生成 GUID 失败：{e}"))?;
     Ok(format!(
@@ -1139,7 +1139,7 @@ fn volume_device(vol: char) -> Option<String> {
 
 /// 写 ramdisksdidevice：先 `partition=X:`，失败再试 NT 设备路径两种写法。
 /// 全部失败时，返回**第一条**原始错误（它就是根因），其余尝试写进日志。
-fn set_sdi_device(rd: &str, vol: char, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+pub(crate) fn set_sdi_device(rd: &str, vol: char, log: &mut dyn FnMut(&str)) -> Result<(), String> {
     let part = format!("partition={vol}:");
     let first = match run("bcdedit.exe", &["/set", rd, "ramdisksdidevice", &part]) {
         Ok(o) => {
@@ -1861,7 +1861,7 @@ fn probe_temp_osloader(
 
 /// 从 bcdedit 输出里找第一个严格形态的 `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`。
 /// P2-18：复用 owns_ramdisk 的段长校验；旧实现只数 5 段，`{----...}` 也会被当成 GUID。
-fn find_guid(text: &str) -> Option<String> {
+pub(crate) fn find_guid(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i + 38 <= chars.len() {

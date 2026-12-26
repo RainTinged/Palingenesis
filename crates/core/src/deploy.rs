@@ -2721,14 +2721,136 @@ fn adv_detail(it: &crate::options::AdvItem) -> String {
     it.detail.clone()
 }
 
+/// 从 bcdedit 输出行中取第一个 `{...}` 标记（兼容中文标点/尾随句号）。
+fn brace_token(text: &str) -> Option<String> {
+    let start = text.find('{')?;
+    let rel = text[start..].find('}')?;
+    Some(text[start..=start + rel].to_string())
+}
+
+/// 把 `bcdedit /enum all /v` 输出切成 (identifier, block) 列表。
+fn bcd_blocks(out: &str) -> Vec<(String, String)> {
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_block = String::new();
+    let flush = |id: &mut Option<String>, block: &mut String, blocks: &mut Vec<(String, String)>| {
+        if let Some(i) = id.take() {
+            if !block.is_empty() {
+                blocks.push((i, std::mem::take(block)));
+            }
+        } else {
+            block.clear();
+        }
+    };
+    for line in out.lines() {
+        let t = line.trim();
+        let is_id = (t.starts_with("identifier") || t.starts_with("标识符")) && t.contains('{');
+        if is_id {
+            flush(&mut cur_id, &mut cur_block, &mut blocks);
+            cur_id = brace_token(t);
+            if cur_id.is_some() {
+                cur_block.push_str(line);
+                cur_block.push('\n');
+            }
+        } else if cur_id.is_some() {
+            cur_block.push_str(line);
+            cur_block.push('\n');
+        }
+    }
+    flush(&mut cur_id, &mut cur_block, &mut blocks);
+    blocks
+}
+
+/// 在 BCD 枚举结果中找 PE 修复箱 osloader 入口（精确匹配 description，排除 ramdisk 设备对象）。
+fn rescue_osloader(out: &str) -> Option<(String, String)> {
+    bcd_blocks(out).into_iter().find(|(_, block)| {
+        block.lines().any(|l| {
+            let t = l.trim();
+            t.ends_with("Palingenesis PE Rescue")
+        })
+    })
+}
+
+/// 设置启动菜单：3 秒倒计时、把救援入口加入菜单并保持默认项为新 Windows。
+/// bcdedit 在中文 / 英文系统上输出字段名和标点不同，GUID 统一用严格的 `{GUID}` 形状解析。
+fn ensure_rescue_boot_menu(id: &str, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    run("bcdedit.exe", &["/timeout", "3"])
+        .map_err(|e| format!("设置 3 秒倒计时失败：{e}"))?;
+    let bm = run("bcdedit.exe", &["/enum", "{bootmgr}"]).unwrap_or_default();
+    if !bm.contains(id) {
+        let add = run(
+            "bcdedit.exe",
+            &["/set", "{bootmgr}", "displayorder", id, "/addlast"],
+        )
+        .or_else(|_| run("bcdedit.exe", &["/displayorder", id, "/addlast"]));
+        match add {
+            Ok(o) => {
+                if !o.trim().is_empty() {
+                    log(&o);
+                }
+            }
+            Err(e) => return Err(format!("设置 3 秒倒计时与启动菜单顺序失败：{e}")),
+        }
+    }
+    // 默认项不应是救援入口：若被设成救援入口，切回第一个非救援的 Windows winload 项。
+    let default_id = bm
+        .lines()
+        .find(|l| {
+            let t = l.trim();
+            t.to_ascii_lowercase().starts_with("default") || t.starts_with("默认")
+        })
+        .and_then(brace_token);
+    if default_id.as_deref() == Some(id) {
+        let all = run("bcdedit.exe", &["/enum", "all", "/v"]).unwrap_or_default();
+        let win_id = bcd_blocks(&all)
+            .into_iter()
+            .find(|(bid, block)| {
+                bid != id
+                    && !block.contains("Palingenesis PE Rescue ramdisk")
+                    && block.contains("winload")
+                    && !block.to_ascii_lowercase().contains("ramdisk")
+            })
+            .map(|(bid, _)| bid);
+        if let Some(wid) = win_id {
+            run("bcdedit.exe", &["/default", &wid])
+                .map_err(|e| format!("设置 3 秒倒计时与默认新系统失败：{e}"))?;
+            log(&format!("启动菜单默认项保持为新 Windows：{wid}"));
+        } else {
+            return Err(
+                "设置 3 秒倒计时与默认新系统失败：默认启动项指向 PE 修复箱，且找不到可恢复的 Windows 引导项"
+                    .into(),
+            );
+        }
+    }
+    log(&format!(
+        "启动菜单已设置：3 秒倒计时，救援入口已加入启动菜单，默认项为新 Windows：{id}"
+    ));
+    Ok(())
+}
+
+fn rollback_rescue_entry(entry: &str, rd: &str, dst_dir: &str) {
+    if !entry.is_empty() {
+        let _ = run(
+            "bcdedit.exe",
+            &["/set", "{bootmgr}", "displayorder", entry, "/remove"],
+        );
+        let _ = run("bcdedit.exe", &["/delete", entry, "/f"]);
+    }
+    if !rd.is_empty() {
+        let _ = run("bcdedit.exe", &["/delete", rd, "/f"]);
+    }
+    let _ = std::fs::remove_dir_all(dst_dir);
+}
+
 /// 安装 PE 修复箱（第 3 张卡 PE 内附加操作）：复制 PE 负载到目标盘并写入独立引导菜单项。
 /// 该项可能被第 4 步 bcdboot 重建引导覆盖，最终以 [`verify_pe_rescue`] 为准。
 pub(crate) fn install_pe_rescue(
     store: char,
     target: char,
-    _task: &Task,
+    task: &Task,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
+    // 第 1 步：复制 PE 救援文件。
     let src_dir = format!("{store}:\\Palingenesis\\boot");
     let wim = format!("{src_dir}\\pe.wim");
     let sdi = format!("{src_dir}\\boot.sdi");
@@ -2737,24 +2859,102 @@ pub(crate) fn install_pe_rescue(
     }
     let dst_dir = format!("{target}:\\Palingenesis\\rescue");
     std::fs::create_dir_all(&dst_dir).map_err(|e| format!("创建 PE 修复箱目录失败：{e}"))?;
-    std::fs::copy(&wim, format!("{dst_dir}\\pe.wim")).map_err(|e| format!("复制 pe.wim 失败：{e}"))?;
-    std::fs::copy(&sdi, format!("{dst_dir}\\boot.sdi")).map_err(|e| format!("复制 boot.sdi 失败：{e}"))?;
-    // 复制当前默认启动项为独立救援入口；失败则清理本次复制的文件。
+    log(&format!("复制 PE 救援文件：{wim} → {dst_dir}\\pe.wim"));
+    let wim_bytes = std::fs::copy(&wim, format!("{dst_dir}\\pe.wim"))
+        .map_err(|e| format!("复制 pe.wim 失败：{e}"))?;
+    if wim_bytes == 0 {
+        let _ = std::fs::remove_dir_all(&dst_dir);
+        return Err("复制 pe.wim 失败：文件为空".into());
+    }
+    log(&format!("复制 PE 救援文件：{sdi} → {dst_dir}\\boot.sdi"));
+    let sdi_bytes = std::fs::copy(&sdi, format!("{dst_dir}\\boot.sdi"))
+        .map_err(|e| format!("复制 boot.sdi 失败：{e}"))?;
+    if sdi_bytes == 0 {
+        let _ = std::fs::remove_dir_all(&dst_dir);
+        return Err("复制 boot.sdi 失败：文件为空".into());
+    }
+
+    // 第 2 步：创建私有 ramdisk 设备对象与独立救援 osloader 入口。
+    let mut rd = String::new();
+    let mut entry = String::new();
     let r = (|| -> Result<(), String> {
-        let out = run("bcdedit.exe", &["/copy", "{current}", "/d", "Palingenesis PE Rescue"])?;
-        let guid = out
-            .split_whitespace()
-            .find(|t| t.starts_with('{') && t.ends_with('}'))
-            .ok_or_else(|| format!("无法解析 bcdedit /copy 输出：{out}"))?
-            .to_string();
-        let path = "\\Palingenesis\\rescue\\pe.wim".to_string();
-        run("bcdedit.exe", &["/set", &guid, "path", &path])?;
-        run("bcdedit.exe", &["/set", &guid, "winpe", "yes"])?;
-        log(&format!("PE 修复箱引导项已写入：{guid} → {path}"));
+        rd = crate::peboot::new_guid().map_err(|e| format!("生成修复箱 ramdisk GUID 失败：{e}"))?;
+        let out = run(
+            "bcdedit.exe",
+            &[
+                "/create",
+                &rd,
+                "/d",
+                "Palingenesis PE Rescue ramdisk",
+                "/device",
+            ],
+        )
+        .map_err(|e| format!("写入引导菜单项失败（创建 ramdisk 设备）：{e}"))?;
+        log(&out);
+        crate::peboot::set_sdi_device(&rd, target, log)
+            .map_err(|e| format!("写入引导菜单项失败（ramdisksdidevice）：{e}"))?;
+        run(
+            "bcdedit.exe",
+            &[
+                "/set",
+                &rd,
+                "ramdisksdipath",
+                "\\Palingenesis\\rescue\\boot.sdi",
+            ],
+        )
+        .map_err(|e| format!("写入引导菜单项失败（ramdisksdipath）：{e}"))?;
+
+        let out = run(
+            "bcdedit.exe",
+            &[
+                "/create",
+                "/d",
+                "Palingenesis PE Rescue",
+                "/application",
+                "osloader",
+            ],
+        )
+        .map_err(|e| format!("写入引导菜单项失败（创建救援入口）：{e}"))?;
+        log(&out);
+        entry = crate::peboot::find_guid(&out).ok_or_else(|| {
+            format!(
+                "写入引导菜单项失败：解析 bcdedit 输出的 GUID 失败（{}）",
+                out.trim()
+            )
+        })?;
+        log(&format!("PE 修复箱引导项 GUID：{entry}"));
+
+        let loader = if task.uefi {
+            "\\Windows\\System32\\boot\\winload.efi"
+        } else {
+            "\\Windows\\System32\\boot\\winload.exe"
+        };
+        let device = format!("ramdisk=[{target}:]\\Palingenesis\\rescue\\pe.wim,{rd}");
+        for (k, v) in [
+            ("device", device.as_str()),
+            ("osdevice", device.as_str()),
+            ("path", loader),
+            ("systemroot", "\\Windows"),
+            ("winpe", "Yes"),
+            ("detecthal", "Yes"),
+            ("ems", "No"),
+            ("locale", "zh-CN"),
+        ] {
+            run("bcdedit.exe", &["/set", &entry, k, v]).map_err(|e| {
+                format!("写入引导菜单项失败（设置 {k}）：{e}")
+            })?;
+        }
+        log(&format!("PE 修复箱引导项已写入：{entry} → {device}"));
         Ok(())
     })();
     if let Err(e) = r {
-        let _ = std::fs::remove_dir_all(&dst_dir);
+        rollback_rescue_entry(&entry, &rd, &dst_dir);
+        return Err(e);
+    }
+
+    // 第 3 步：3 秒倒计时、把救援入口加入启动菜单，并保持新 Windows 为默认。
+    if let Err(e) = ensure_rescue_boot_menu(&entry, log) {
+        rollback_rescue_entry(&entry, &rd, &dst_dir);
         return Err(e);
     }
     Ok(())
@@ -2763,17 +2963,33 @@ pub(crate) fn install_pe_rescue(
 /// 最终校验 PE 修复箱引导项是否仍在（被 bcdboot 重建覆盖则返回 false）。
 pub(crate) fn verify_pe_rescue(target: char, log: &mut dyn FnMut(&str)) -> bool {
     let dst = format!("{target}:\\Palingenesis\\rescue\\pe.wim");
-    if !Path::new(&dst).is_file() {
+    let sdi = format!("{target}:\\Palingenesis\\rescue\\boot.sdi");
+    if !Path::new(&dst).is_file() || !Path::new(&sdi).is_file() {
         log("PE 修复箱文件不存在（校验失败）");
         return false;
     }
-    match run("bcdedit.exe", &["/enum", "all"]) {
+    match run("bcdedit.exe", &["/enum", "all", "/v"]) {
         Ok(out) => {
-            let ok = out.contains("Palingenesis PE Rescue") && out.contains("pe.wim");
-            if !ok {
+            let Some((id, block)) = rescue_osloader(&out) else {
                 log("BCD 中找不到 PE 修复箱入口（可能已被重建引导覆盖）");
+                return false;
+            };
+            if !block
+                .to_ascii_lowercase()
+                .contains("\\palingenesis\\rescue\\pe.wim")
+            {
+                log("PE 修复箱入口的设备路径不是 \\Palingenesis\\rescue\\pe.wim（校验失败）");
+                return false;
             }
-            ok
+            // bcdboot 重建后可能重置 timeout / displayorder，最终以这里的回读和补齐为准。
+            if let Err(e) = ensure_rescue_boot_menu(&id, log) {
+                log(&format!("校验 PE 修复箱启动菜单失败：{e}"));
+                return false;
+            }
+            log(&format!(
+                "PE 修复箱引导项校验通过：{id} → \\Palingenesis\\rescue\\pe.wim"
+            ));
+            true
         }
         Err(e) => {
             log(&format!("校验 PE 修复箱引导项失败：{e}"));
@@ -2785,23 +3001,35 @@ pub(crate) fn verify_pe_rescue(target: char, log: &mut dyn FnMut(&str)) -> bool 
 /// 清理本次 PE 修复箱复制的文件与引导菜单项（失败只记录残留，不影响新 Windows 默认项）。
 pub(crate) fn cleanup_pe_rescue(target: char, log: &mut dyn FnMut(&str)) {
     let dir = format!("{target}:\\Palingenesis\\rescue");
-    if let Ok(out) = run("bcdedit.exe", &["/enum", "all"]) {
-        let mut current_id: Option<String> = None;
-        for line in out.lines() {
-            let t = line.trim();
-            if t.starts_with("identifier") || t.starts_with("标识符") {
-                if let Some(id) = t.split_whitespace().find(|x| x.starts_with('{') && x.ends_with('}')) {
-                    current_id = Some(id.to_string());
-                }
+    if let Ok(out) = run("bcdedit.exe", &["/enum", "all", "/v"]) {
+        let blocks = bcd_blocks(&out);
+        let mut entries: Vec<String> = Vec::new();
+        let mut devices: Vec<String> = Vec::new();
+        for (id, block) in blocks {
+            let is_entry = block.lines().any(|l| {
+                let t = l.trim();
+                t.ends_with("Palingenesis PE Rescue")
+            });
+            let is_rd = block.lines().any(|l| {
+                let t = l.trim();
+                t.ends_with("Palingenesis PE Rescue ramdisk")
+            });
+            if is_entry {
+                entries.push(id);
+            } else if is_rd {
+                devices.push(id);
             }
-            if t.contains("Palingenesis PE Rescue") {
-                if let Some(id) = current_id.clone() {
-                    if let Err(e) = run("bcdedit.exe", &["/delete", &id]) {
-                        log(&format!("[!] 删除 PE 修复箱引导项 {id} 失败：{e}"));
-                    } else {
-                        log(&format!("已删除 PE 修复箱引导项 {id}"));
-                    }
-                }
+        }
+        // 先删 osloader 入口，再删不再被引用的私有 ramdisk 设备对象。
+        for id in entries.into_iter().chain(devices) {
+            let _ = run(
+                "bcdedit.exe",
+                &["/set", "{bootmgr}", "displayorder", &id, "/remove"],
+            );
+            if let Err(e) = run("bcdedit.exe", &["/delete", &id, "/f"]) {
+                log(&format!("[!] 删除 PE 修复箱引导项 {id} 失败：{e}"));
+            } else {
+                log(&format!("已删除 PE 修复箱引导项 {id}"));
             }
         }
     }
@@ -3681,10 +3909,35 @@ mod tests {
 
     #[test]
     fn find_guid_parses_bcd_output() {
-        let s = "已成功创建项 {2fc43d4c-cdd3-11f1-94c3-f02f74b07dad}。";
-        // 复用 peboot 的解析逻辑在那边有测试，这里只验证格式假设
-        assert!(s.contains('{'));
-        assert_eq!(s.matches('-').count(), 4);
+        let cn = "已成功创建项 {2fc43d4c-cdd3-11f1-94c3-f02f74b07dad}。";
+        assert_eq!(
+            crate::peboot::find_guid(cn).as_deref(),
+            Some("{2fc43d4c-cdd3-11f1-94c3-f02f74b07dad}")
+        );
+        let en = "The entry was successfully copied to {2fc43d4c-cdd3-11f1-94c3-f02f74b07dad}.";
+        assert_eq!(
+            crate::peboot::find_guid(en).as_deref(),
+            Some("{2fc43d4c-cdd3-11f1-94c3-f02f74b07dad}")
+        );
+        assert!(crate::peboot::find_guid("已成功创建项 {not-a-guid}。").is_none());
+        // 修复箱入口解析必须命中 description 精确为 Palingenesis PE Rescue 的 osloader，
+        // 不能把 "Palingenesis PE Rescue ramdisk" 设备对象当成入口。
+        let enum_out = "\
+标识符                  {bootmgr}\n\
+description             Windows Boot Manager\n\
+\n\
+标识符                  {11111111-2222-3333-4444-555555555555}\n\
+description             Palingenesis PE Rescue ramdisk\n\
+ramdisksdidevice        partition=D:\n\
+\n\
+标识符                  {aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\n\
+description             Palingenesis PE Rescue\n\
+device                  ramdisk=[D:]\\Palingenesis\\rescue\\pe.wim,{11111111-2222-3333-4444-555555555555}\n";
+        let (id, block) = rescue_osloader(enum_out).expect("应定位到修复箱入口");
+        assert_eq!(id, "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}");
+        assert!(block.contains("Palingenesis\\rescue\\pe.wim"));
+        assert!(!id.contains("11111111"));
+        assert_eq!(bcd_blocks(enum_out).len(), 3);
     }
 
     #[test]
