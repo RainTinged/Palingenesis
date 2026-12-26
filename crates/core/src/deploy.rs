@@ -3162,7 +3162,7 @@ fn copy_dir_all(src: &Path, dst: &Path, log: &mut dyn FnMut(&str)) -> Result<(),
         }
     }
     log(&format!(
-        "复制驱动目录 {} → {}（{} 个文件，{:.1} MB）",
+        "复制目录 {} → {}（{} 个文件，{:.1} MB）",
         src.display(),
         dst.display(),
         count,
@@ -3445,6 +3445,41 @@ pub fn stage_payload(
     // 高级选项文件在桌面准备阶段就暂存到存储分区并改写为相对 payload 路径，
     // 避免重启进 PE 后盘符变化导致原路径失效。
     crate::options::stage_assets(store, task, log)?;
+    // 全盘清理软件护航：目标盘会被格式化，原软件目录若在目标盘/旧系统盘或后续盘符变化都会失效。
+    // 在桌面准备阶段就把完整软件主体（exe / Tools / Licenses / 配置）暂存到存储分区负载目录，
+    // 进入新系统后由收尾器优先读原目录、原目录不存在则读这份暂存副本。
+    if task.install.full_disk_wipe {
+        let src = PathBuf::from(task.install.escort_source_dir.trim());
+        if task.install.escort_source_dir.trim().is_empty() || !src.is_dir() {
+            return Err(format!(
+                "全盘清理软件护航：未找到软件主体目录 {}",
+                src.display()
+            ));
+        }
+        let payload = Path::new(&root).join("payload");
+        std::fs::create_dir_all(&payload)
+            .map_err(|e| format!("创建护航暂存目录失败：{e}"))?;
+        let stage_dir = payload.join("escort-source");
+        if stage_dir.exists() {
+            std::fs::remove_dir_all(&stage_dir)
+                .map_err(|e| format!("清理旧护航暂存目录失败：{e}"))?;
+        }
+        copy_dir_all(&src, &stage_dir, log)?;
+        let marker = payload.join("escort-stage.txt");
+        std::fs::write(
+            &marker,
+            format!(
+                "attempt={}\nsource={}\n",
+                task.attempt.max(1),
+                task.install.escort_source_dir.trim()
+            ),
+        )
+        .map_err(|e| format!("写入护航暂存标记失败：{e}"))?;
+        log(&format!(
+            "全盘清理软件护航：软件主体已暂存到 {}（防目标盘格式化后源目录丢失）",
+            stage_dir.display()
+        ));
+    }
     std::fs::create_dir_all(format!("{root}\\logs")).map_err(|e| e.to_string())?;
     write_task(&format!("{root}\\task.json"), task)?;
     log(&format!("任务文件：{root}\\task.json"));

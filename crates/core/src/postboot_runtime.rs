@@ -740,6 +740,74 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
+fn parse_escort_stage_marker(text: &str, attempt: u32, source: &str) -> bool {
+    let mut got_attempt = None;
+    let mut got_source: Option<&str> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("attempt=") {
+            got_attempt = v.trim().parse::<u32>().ok();
+        } else if let Some(v) = t.strip_prefix("source=") {
+            got_source = Some(v.trim());
+        }
+    }
+    got_attempt == Some(attempt.max(1)) && got_source == Some(source.trim())
+}
+
+/// 在桌面准备阶段已把护航源暂存到 `<存储分区>\Palingenesis\payload\escort-source`。
+/// 进入新系统后存储分区盘符可能变化，按标记里的 attempt/source 扫描盘符找回，避免误用旧副本。
+fn locate_escort_staged_source(plan: &PostbootPlan) -> Option<PathBuf> {
+    let source = plan.escort_source_dir.trim();
+    if source.is_empty() {
+        return None;
+    }
+    let mut letters: Vec<char> = Vec::new();
+    if let Some(c) = plan.store_vol.trim().chars().next() {
+        if c.is_ascii_alphabetic() {
+            letters.push(c.to_ascii_uppercase());
+        }
+    }
+    for b in b'C'..=b'Z' {
+        let c = (b as char).to_ascii_uppercase();
+        if !letters.contains(&c) {
+            letters.push(c);
+        }
+    }
+    for c in letters {
+        let root = PathBuf::from(format!("{c}:\\"));
+        if !root.exists() {
+            continue;
+        }
+        let payload = root.join("Palingenesis").join("payload");
+        let marker = payload.join("escort-stage.txt");
+        let Ok(text) = std::fs::read_to_string(&marker) else {
+            continue;
+        };
+        if !parse_escort_stage_marker(&text, plan.attempt, source) {
+            continue;
+        }
+        let dir = payload.join("escort-source");
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// 拆出盘符根与盘符内相对路径（`D:\Apps\Pal` → `('D', "Apps\\Pal")`）。
+fn split_drive_relative(path: &Path) -> Option<(char, String)> {
+    let s = path.to_string_lossy();
+    let b = s.as_bytes();
+    if b.len() >= 3 && b[1] == b':' && b[0].is_ascii_alphabetic() && (b[2] == b'\\' || b[2] == b'/') {
+        Some((
+            (b[0] as char).to_ascii_uppercase(),
+            s[3..].trim_start_matches(['\\', '/']).to_string(),
+        ))
+    } else {
+        None
+    }
+}
+
 /// 全盘护航：复制软件到 C:\Palingenesis\escort\<attempt> 并校验哈希。
 pub fn run_escort_copy(state: &mut PostbootState, paths: &RuntimePaths) -> (TaskStatus, String) {
     if !state.log_ok() {
@@ -749,7 +817,29 @@ pub fn run_escort_copy(state: &mut PostbootState, paths: &RuntimePaths) -> (Task
         state.escort_stage = StagePhase::Failed;
         return (TaskStatus::Failed, "未配置软件主体目录，护航中止".into());
     }
-    let src = PathBuf::from(&state.plan.escort_source_dir);
+    let original = PathBuf::from(&state.plan.escort_source_dir);
+    let src = if original.is_dir() {
+        original
+    } else if let Some(staged) = locate_escort_staged_source(&state.plan) {
+        write_log(
+            paths,
+            &format!(
+                "护航源目录不存在（{}），改用存储分区暂存副本：{}",
+                state.plan.escort_source_dir,
+                staged.display()
+            ),
+        );
+        staged
+    } else {
+        state.escort_stage = StagePhase::Failed;
+        return (
+            TaskStatus::Failed,
+            format!(
+                "未找到软件主体目录，且没有可用的护航暂存副本：{}",
+                state.plan.escort_source_dir
+            ),
+        );
+    };
     let software_bytes = dir_size(&src);
     let snap = crate::hw::probe();
     let c_part = snap
@@ -758,13 +848,23 @@ pub fn run_escort_copy(state: &mut PostbootState, paths: &RuntimePaths) -> (Task
         .flat_map(|d| d.parts.iter())
         .find(|p| p.letter.map(|c| c.eq_ignore_ascii_case(&'C')).unwrap_or(false));
     let c_free = c_part.and_then(|p| p.free).unwrap_or(0);
-    let bitlocker = c_part.and_then(|p| p.bitlocker).unwrap_or(false);
+    // 只把「已加密且不可读」当作 BitLocker 锁定；已解锁的加密卷可以正常复制到护航目录。
+    let bitlocker = c_part.map(|p| p.locked).unwrap_or(false);
     let readonly = std::fs::metadata(&src).map(|m| m.permissions().readonly()).unwrap_or(true);
     if let Err(e) = escort::check_escort_preflight(software_bytes, c_free, bitlocker, readonly, false) {
         state.escort_stage = StagePhase::Failed;
         return (TaskStatus::Failed, e);
     }
     let escort_dir = paths.escort_root.join(state.attempt.to_string());
+    write_log(
+        paths,
+        &format!(
+            "全盘护航：复制软件主体 {}（{} 字节）→ {}",
+            src.display(),
+            software_bytes,
+            escort_dir.display()
+        ),
+    );
     match escort::copy_escort(&src, &escort_dir) {
         Ok(manifest) => {
             state.escort_manifest = manifest;
@@ -776,10 +876,12 @@ pub fn run_escort_copy(state: &mut PostbootState, paths: &RuntimePaths) -> (Task
                 }
             }
             state.escort_stage = StagePhase::Staged;
+            write_log(paths, "全盘护航：软件主体已复制并逐文件校验");
             (TaskStatus::Done, "已校验".into())
         }
         Err(e) => {
             state.escort_stage = StagePhase::Failed;
+            write_log(paths, &format!("全盘护航：复制软件主体失败：{e}"));
             (TaskStatus::Failed, format!("护航复制失败，保留现场：{e}"))
         }
     }
@@ -841,9 +943,30 @@ pub fn run_escort_wipe(state: &mut PostbootState, paths: &RuntimePaths, simulate
         &signatures,
     );
     let sel = escort::select_g9_targets(&snap, &state.plan.escort_disk_ids, &protected, &signatures);
+    for s in &sel.skipped {
+        write_log(paths, &format!("全盘护航跳过：{}（{}）", s.id, s.reason));
+    }
     if sel.selected.is_empty() {
         state.escort_stage = StagePhase::Skipped;
+        write_log(
+            paths,
+            &format!(
+                "全盘护航无匹配清盘磁盘：已确认 {} 个标识，保护盘 {:?}",
+                state.plan.escort_disk_ids.len(),
+                protected
+            ),
+        );
         return (TaskStatus::Skipped, "无匹配清盘磁盘（C/EFI/恢复/PE/可移动盘永远排除）".into());
+    }
+    for d in &sel.selected {
+        write_log(
+            paths,
+            &format!(
+                "全盘护航将清盘：磁盘 {}（{}）",
+                d.index,
+                d.model.clone().unwrap_or_default()
+            ),
+        );
     }
     // 清盘前记录原分区布局（按原布局重建分区/文件系统后拷回软件）。
     state.escort_layouts = sel.selected.iter().map(escort::capture_layout).collect();
@@ -872,7 +995,7 @@ pub fn run_escort_restore(state: &mut PostbootState, paths: &RuntimePaths) -> (T
         );
     }
     let escort_dir = paths.escort_root.join(state.attempt.to_string());
-    let target = PathBuf::from(&state.plan.escort_source_dir);
+    let mut target = PathBuf::from(&state.plan.escort_source_dir);
     // 先按原布局重建分区与文件系统（只针对清盘前记录的已确认磁盘），失败则保留 escort 与日志。
     for layout in &state.escort_layouts {
         let script = escort::rebuild_layout_script(layout);
@@ -883,6 +1006,36 @@ pub fn run_escort_restore(state: &mut PostbootState, paths: &RuntimePaths) -> (T
                 TaskStatus::Failed,
                 format!("重建分区/文件系统失败，保留 escort 与日志：{}", r.detail),
             );
+        }
+    }
+    // 重装后原数据盘盘符可能变化（例如原 D: 变为 E:）：若原根盘符不存在且重建分区唯一，
+    // 把目标路径映射到重建后的盘符，保持原目录结构。
+    if let Some((old_letter, rel)) = split_drive_relative(&target) {
+        if !Path::new(&format!("{old_letter}:\\")).exists() && !rel.is_empty() {
+            let mut letters: Vec<char> = Vec::new();
+            for layout in &state.escort_layouts {
+                for p in &layout.partitions {
+                    if let Some(c) = p.letter {
+                        if c.is_ascii_alphabetic() {
+                            let u = c.to_ascii_uppercase();
+                            if !letters.contains(&u) {
+                                letters.push(u);
+                            }
+                        }
+                    }
+                }
+            }
+            if letters.len() == 1 {
+                let mapped = PathBuf::from(format!("{}:\\{}", letters[0], rel));
+                write_log(
+                    paths,
+                    &format!(
+                        "原软件路径根盘符 {old_letter}: 不存在，按重建分区盘符映射到 {}",
+                        mapped.display()
+                    ),
+                );
+                target = mapped;
+            }
         }
     }
     match escort::restore_escort(&escort_dir, &target, &state.escort_manifest) {
@@ -2902,5 +3055,34 @@ mod tests {
         let done = "    OOBEInProgress    REG_DWORD    0x0\r\n    SetupPhase    REG_DWORD    0x0\r\n    SystemSetupInProgress    REG_DWORD    0x0\r\n";
         assert!(legacy_setup_blocker_from(done, false).is_some(), "ImageState 未完成仍应等待");
         assert!(legacy_setup_blocker_from(done, true).is_none());
+    }
+
+    #[test]
+    fn escort_stage_marker_and_restore_path_helpers() {
+        let marker = "attempt=2\nsource=C:\\Users\\Test\\Desktop\\Palingenesis\n";
+        assert!(parse_escort_stage_marker(
+            marker,
+            2,
+            "C:\\Users\\Test\\Desktop\\Palingenesis"
+        ));
+        assert!(!parse_escort_stage_marker(
+            marker,
+            3,
+            "C:\\Users\\Test\\Desktop\\Palingenesis"
+        ));
+        assert!(!parse_escort_stage_marker(
+            marker,
+            2,
+            "D:\\Other\\Palingenesis"
+        ));
+        assert_eq!(
+            split_drive_relative(Path::new(r"D:\Apps\Palingenesis")),
+            Some(('D', "Apps\\Palingenesis".to_string()))
+        );
+        assert_eq!(
+            split_drive_relative(Path::new(r"c:/Tools/Palingenesis")),
+            Some(('C', "Tools/Palingenesis".to_string()))
+        );
+        assert!(split_drive_relative(Path::new(r"relative\path")).is_none());
     }
 }
