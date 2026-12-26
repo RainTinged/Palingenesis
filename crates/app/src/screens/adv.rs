@@ -1553,7 +1553,13 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 app.push(ElemKind::Act(Action::AdvToggle(ADV_T_G9OK)), r, true, true);
                 py += px(52) + px(10);
             }
-            // PE 修复箱（PE 内附加操作；bcdboot 重建引导后以最终校验为准）
+            // PE 修复箱（仅桌面模式启用；WinPE 直接部署模式不开放）
+            let rescue_desktop = app.ctx == Ctx::Desktop;
+            let rescue_desc = if rescue_desktop {
+                "PE 内附加操作：把 PE 负载写入目标盘并注册救援入口；bcdboot 重建引导后以最终校验为准，未生效会清理并记录。"
+            } else {
+                "仅桌面模式可用：在 Windows 桌面发起重装时可用；当前为 WinPE 直接部署模式，此项不可用。"
+            };
             py = adv_toggle_card(
                 app,
                 c,
@@ -1562,12 +1568,12 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 py,
                 pane_w,
                 "注入 PE 修复箱",
-                "PE 内附加操作：把 PE 负载写入目标盘并注册救援入口；bcdboot 重建引导后以最终校验为准，未生效会清理并记录。",
-                "仅 PE 内",
+                rescue_desc,
+                if rescue_desktop { "仅桌面" } else { "WinPE 不可用" },
                 4,
-                app.adv_pe_rescue,
+                rescue_desktop && app.adv_pe_rescue,
                 ADV_T_PE_RESCUE,
-                true,
+                rescue_desktop,
             );
             // 单 C 盘方案②完全由软件在部署准备阶段按当前磁盘自动判断，不在界面上暴露任何条目。
             // 全盘清理软件护航（显式确认不可恢复）

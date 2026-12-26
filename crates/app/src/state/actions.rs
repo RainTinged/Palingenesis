@@ -274,7 +274,10 @@ impl AppState {
                         }
                     }
                     ADV_T_PE_RESCUE => {
-                        self.adv_pe_rescue = !self.adv_pe_rescue;
+                        // PE 修复箱仅面向桌面模式；WinPE 直接部署模式不开放。
+                        if self.ctx == Ctx::Desktop {
+                            self.adv_pe_rescue = !self.adv_pe_rescue;
+                        }
                     }
                     ADV_T_FULL_WIPE => {
                         if self.full_wipe_available() {
@@ -1606,6 +1609,19 @@ mod adv_confirm_tests {
             old_system: false,
             removable: false,
         }
+    }
+
+    #[test]
+    fn pe_rescue_only_enabled_in_desktop_mode() {
+        let mut d = AppState::new(Ctx::Desktop);
+        d.do_action(Action::AdvToggle(ADV_T_PE_RESCUE));
+        assert!(d.adv_pe_rescue);
+        assert!(d.build_install_options().pe_rescue);
+
+        let mut pe = AppState::new(Ctx::PeFresh);
+        pe.do_action(Action::AdvToggle(ADV_T_PE_RESCUE));
+        assert!(!pe.adv_pe_rescue, "WinPE 模式不应能开启 PE 修复箱");
+        assert!(!pe.build_install_options().pe_rescue);
     }
 
     #[test]

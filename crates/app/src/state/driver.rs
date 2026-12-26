@@ -211,7 +211,7 @@ impl AppState {
         if self.adv_g9 && self.adv_g9_ok && self.g9_available() {
             add("清空其他硬盘", "已确认".into());
         }
-        if self.adv_pe_rescue {
+        if self.ctx == Ctx::Desktop && self.adv_pe_rescue {
             add("注入 PE 修复箱", "开".into());
         }
         if self.adv_full_wipe && self.adv_full_wipe_ok && self.full_wipe_available() {
@@ -532,7 +532,8 @@ impl AppState {
             clear_other_disks: self.adv_g9 && self.adv_g9_ok && self.g9_available(),
             g9_disk_ids,
             g9_disk_names,
-            pe_rescue: self.adv_pe_rescue,
+            // 仅桌面模式启用；WinPE 直接部署模式即使状态残留也不下发。
+            pe_rescue: self.ctx == Ctx::Desktop && self.adv_pe_rescue,
             single_c_plan2,
             d_partition: if single_c_plan2 {
                 "D:".into()

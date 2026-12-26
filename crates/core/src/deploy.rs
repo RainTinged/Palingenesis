@@ -3187,6 +3187,15 @@ pub fn stage_payload(
     std::fs::create_dir_all(&boot).map_err(|e| e.to_string())?;
     copy_file(work_pe_wim, &format!("{boot}\\pe.wim"), log)?;
     copy_file(work_boot_sdi, &format!("{boot}\\boot.sdi"), log)?;
+    // 桌面模式：PE 修复箱在 PE 内从 store:\Palingenesis\boot 取源负载；
+    // 若 boot_store 与 store 不同（常见：boot_store=C: 目标盘会被格式化，store=D: 存储区），
+    // 必须把 PE 负载额外保留在持久存储分区一份，否则修复箱找不到 pe.wim/boot.sdi。
+    if store != boot_store {
+        let store_boot = format!("{store}:\\Palingenesis\\boot");
+        std::fs::create_dir_all(&store_boot).map_err(|e| e.to_string())?;
+        copy_file(work_pe_wim, &format!("{store_boot}\\pe.wim"), log)?;
+        copy_file(work_boot_sdi, &format!("{store_boot}\\boot.sdi"), log)?;
+    }
     copy_file(exe_src, &format!("{root}\\palingenesis.exe"), log)?;
     if let Some(dir) = Path::new(exe_src).parent() {
         for name in ["libwim-15.dll", "wimlib-imagex.exe"] {
