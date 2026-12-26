@@ -816,6 +816,39 @@ impl Canvas {
             .draw_pixmap(0, 0, pref, &paint, ts, None);
     }
 
+    /// 内嵌彩色图标（透明底 PNG）：保留原色与 alpha，按目标尺寸面积平均缩小后合成。
+    /// 复用 `icon_png` 的缓存与 1:1 合成路径。
+    pub fn image_png(&self, png: &'static [u8], rc: &RECT) {
+        let (x, y, w, h) = self.rect_f(rc);
+        let (dw, dh) = (w.round() as u32, h.round() as u32);
+        if dw == 0 || dh == 0 {
+            return;
+        }
+        let key: IconKey = (png.as_ptr() as usize, u32::MAX, dw as i32, dh as i32);
+        let cached = ICONS.with(|cache| {
+            let hit = cache.borrow().get(&key).cloned();
+            if let Some(hit) = hit {
+                return Some(hit);
+            }
+            let src = Pixmap::decode_png(png).ok()?;
+            let out = Rc::new(area_resample(&src, dw, dh)?);
+            cache.borrow_mut().insert(key, out.clone());
+            Some(out)
+        });
+        let Some(img) = cached else { return };
+        let Some(pref) = PixmapRef::from_bytes(img.data(), img.width(), img.height()) else {
+            return;
+        };
+        let paint = tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Nearest,
+            ..Default::default()
+        };
+        let ts = Transform::from_translate(x.round(), y.round());
+        self.pm
+            .borrow_mut()
+            .draw_pixmap(0, 0, pref, &paint, ts, None);
+    }
+
     /// 字形墨迹度量：(ascent, descent)，单位像素，不含半行距。
     pub fn ink_metrics(&self, size: i32, weight: i32) -> (f32, f32) {
         let role = role_for(weight, false);

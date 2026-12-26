@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use palingenesis_core::postboot::{self, PostbootState, ToastModel, ToastTone};
 use palingenesis_ui::canvas::Canvas;
@@ -25,6 +26,10 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+/// 软件应用图标（与 exe/任务栏同一份 256px 资产）。
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
+/// 状态文件轮询间隔；动画本身按 16ms 定时器以约 60fps 重绘。
+const STATE_POLL_MS: u64 = 80;
 
 // 权威预览色板（COLORREF 0x00BBGGRR）。
 const C_BG: u32 = rgb(0xFF, 0xFF, 0xFF);
@@ -55,8 +60,6 @@ const C_DANGER_LINE: u32 = rgb(0xF0, 0xB9, 0xB2);
 const C_MARK_BORDER: u32 = rgb(0xC8, 0xCC, 0xD2);
 const C_GHOST_HOVER_BG: u32 = rgb(0xF3, 0xF4, 0xF6);
 const C_GHOST_HOVER_BORDER: u32 = rgb(0xC8, 0xCC, 0xD2);
-const C_ICON_BLUE: u32 = rgb(0x2F, 0x8B, 0xE6);
-const C_ICON_DARK: u32 = rgb(0x00, 0x57, 0x9F);
 
 fn state_path() -> PathBuf {
     if let Ok(p) = std::env::var("PAL_POSTBOOT_STATE") {
@@ -86,6 +89,8 @@ struct UiState {
     cur_w: i32,
     cur_h: i32,
     tracking_mouse: bool,
+    last_poll: Option<Instant>,
+    last_raw: Option<Vec<u8>>,
 }
 
 fn ui() -> &'static Mutex<UiState> {
@@ -101,6 +106,8 @@ fn ui() -> &'static Mutex<UiState> {
             cur_w: 0,
             cur_h: 0,
             tracking_mouse: false,
+            last_poll: None,
+            last_raw: None,
         })
     })
 }
@@ -111,6 +118,13 @@ fn reload_state() -> Option<PostbootState> {
 
 fn model_of(st: &PostbootState) -> ToastModel {
     st.toast_model(st.elapsed_secs())
+}
+
+/// 当前是否有需要连续重绘的动画（spinner / 进度扫光 / 倒计时秒数变化）。
+fn has_running_animation(m: &ToastModel) -> bool {
+    m.progress_running
+        || m.rows.iter().any(|r| r.state == "run")
+        || m.countdown_secs.is_some()
 }
 
 /// 96 DPI 设计像素 → 当前 DPI 设备像素。
@@ -705,15 +719,18 @@ unsafe fn draw_link(
 unsafe fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let hdc = BeginPaint(hwnd, &mut ps);
-    let (dpi, expanded, hover) = match ui().lock() {
-        Ok(g) => (g.dpi, g.expanded, g.hover),
+    let mut ui_g = match ui().lock() {
+        Ok(g) => g,
         Err(_) => {
             let _ = EndPaint(hwnd, &ps);
             return;
         }
     };
-    let st = reload_state();
-    let m = st.as_ref().map(model_of);
+    let dpi = ui_g.dpi;
+    let expanded = ui_g.expanded;
+    let hover = ui_g.hover;
+    // 状态由 WM_TIMER 按 ~80ms 轮询更新；paint 只读内存，不在 60fps 动画帧里读盘。
+    let m = ui_g.state.as_ref().map(model_of);
     let mut hits: Vec<(RECT, &'static str)> = Vec::new();
 
     if let Some(m) = m.as_ref() {
@@ -732,16 +749,8 @@ unsafe fn paint(hwnd: HWND) {
         let outer_w = (dpi as f32 / 96.0).max(1.0);
         stroke_rounded(&c, &outer, s(10.0, dpi), C_BORDER, outer_w);
 
-        // 应用图标：蓝渐变圆角方块 + P
-        c.round_rect_gradient(
-            &g.icon,
-            s(9.0, dpi),
-            C_ICON_BLUE,
-            C_ICON_DARK,
-            (0.12, 0.0),
-            (0.88, 1.0),
-        );
-        c.text_center(&g.icon, "P", C_BG, line_font(16.0, dpi), 700);
+        // 软件应用图标（与 exe / 任务栏同一份图标资产）
+        c.image_png(APP_ICON_PNG, &g.icon);
 
         // 标题区右侧状态 pill
         let (pill_rc, ..) = pill_layout(&c, m, &g);
@@ -1069,13 +1078,12 @@ unsafe fn paint(hwnd: HWND) {
         c.present();
     }
     let _ = EndPaint(hwnd, &ps);
-
-    if let Ok(mut g) = ui().lock() {
-        g.state = st;
-        g.hits = hits;
-        if g.hover.is_some_and(|a| !g.hits.iter().any(|(_, x)| *x == a)) {
-            g.hover = None;
-        }
+    ui_g.hits = hits;
+    if ui_g
+        .hover
+        .is_some_and(|a| !ui_g.hits.iter().any(|(_, x)| *x == a))
+    {
+        ui_g.hover = None;
     }
 }
 
@@ -1133,22 +1141,42 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => {
-            let (dpi, expanded, cur_w, cur_h) = match ui().lock() {
-                Ok(g) => (g.dpi, g.expanded, g.cur_w, g.cur_h),
-                Err(_) => return LRESULT(0),
-            };
-            if let Ok(st) = postboot::load_state(&state_path()) {
-                let m = model_of(&st);
-                let g = geom_for(dpi, &m, expanded);
-                if g.w != cur_w || g.h != cur_h {
-                    reposition(hwnd, g.w, g.h, dpi);
-                    if let Ok(mut ui_g) = ui().lock() {
-                        ui_g.cur_w = g.w;
-                        ui_g.cur_h = g.h;
+            let now = Instant::now();
+            let mut need_invalidate = false;
+            let mut resize: Option<(i32, i32, u32)> = None;
+            let mut animating = false;
+            if let Ok(mut g) = ui().lock() {
+                let poll_due = g
+                    .last_poll
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(STATE_POLL_MS));
+                if poll_due {
+                    g.last_poll = Some(now);
+                    let raw = std::fs::read(state_path()).ok();
+                    if raw != g.last_raw {
+                        g.last_raw = raw;
+                        g.state = reload_state();
+                        need_invalidate = true;
                     }
                 }
+                let dpi = g.dpi;
+                let expanded = g.expanded;
+                if let Some(st) = g.state.as_ref() {
+                    let m = model_of(st);
+                    let geo = geom_for(dpi, &m, expanded);
+                    if geo.w != g.cur_w || geo.h != g.cur_h {
+                        resize = Some((geo.w, geo.h, dpi));
+                        g.cur_w = geo.w;
+                        g.cur_h = geo.h;
+                    }
+                    animating = has_running_animation(&m);
+                }
             }
-            let _ = InvalidateRect(hwnd, None, false);
+            if let Some((w, h, dpi)) = resize {
+                reposition(hwnd, w, h, dpi);
+            }
+            if need_invalidate || animating || resize.is_some() {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -1267,8 +1295,11 @@ pub fn run_postboot_ui() -> i32 {
     unsafe {
         let dpi = crate::platform::system_dpi().max(96);
         let w = s(392.0, dpi);
-        let h0 = reload_state()
-            .map(|st| toast_height(dpi, &model_of(&st), true))
+        let initial_raw = std::fs::read(state_path()).ok();
+        let initial_state = reload_state();
+        let h0 = initial_state
+            .as_ref()
+            .map(|st| toast_height(dpi, &model_of(st), true))
             .unwrap_or(s(150.0, dpi));
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("PalingenesisPostbootToast");
@@ -1309,10 +1340,14 @@ pub fn run_postboot_ui() -> i32 {
             g.dpi = dpi;
             g.cur_w = w;
             g.cur_h = h0;
+            g.state = initial_state;
+            g.last_raw = initial_raw;
+            g.last_poll = Some(Instant::now());
         }
         reposition(hwnd, w, h0, dpi);
-        // 100ms 刷新：任务状态、倒计时、旋转 spinner 与进度扫光。
-        let _ = SetTimer(hwnd, 1, 100, None);
+        // 16ms 定时器（约 60fps）：spinner 旋转 / 进度扫光 / 倒计时秒数平滑刷新；
+        // 状态文件读取与解析仍限频到 STATE_POLL_MS，避免每帧读盘。
+        let _ = SetTimer(hwnd, 1, 16, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
