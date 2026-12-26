@@ -1892,7 +1892,11 @@ pub fn cleanup_residue_paths(paths: &[PathBuf]) -> (Vec<String>, Vec<String>) {
 /// 自销毁删除助手脚本：倒计时到期后由 worker 启动，先等待 worker 进程退出（最多约 30 秒），
 /// 再把本工具创建过的目录整个递归删除（含 logs / RegBackup / libwim / pe-ok 等全部文件），
 /// 最后调用 shutdown 重启；删除不完全时保留一次性 RunOnce 重试项；脚本结束时删除临时脚本自身。
-pub fn self_delete_script(purge_dirs: &[PathBuf], worker_pid: u32) -> String {
+pub fn self_delete_script(
+    purge_dirs: &[PathBuf],
+    preserve_logs_under: Option<&Path>,
+    worker_pid: u32,
+) -> String {
     let mut s = String::new();
     s.push_str("@echo off\r\n");
     s.push_str("setlocal EnableExtensions\r\n");
@@ -1928,6 +1932,22 @@ pub fn self_delete_script(purge_dirs: &[PathBuf], worker_pid: u32) -> String {
             "if exist \"{clean}\" rd /s /q \"{clean}\" >nul 2>&1\r\n"
         ));
         s.push_str(&format!("if exist \"{clean}\" set \"LEFT=1\"\r\n"));
+    }
+    // 用户软件日志目录（%LOCALAPPDATA%\Palingenesis\logs）是永久日志储存地：
+    // 只清理同级其他残留，保留 logs 子目录，避免日志整合与回写完成后又被自销毁删掉。
+    if let Some(parent) = preserve_logs_under {
+        let clean = parent
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .replace(['\r', '\n'], "");
+        if !clean.is_empty() {
+            s.push_str(&format!("if exist \"{clean}\" (\r\n"));
+            s.push_str(&format!("  for /d %%D in (\"{clean}\\*\") do (\r\n"));
+            s.push_str("    if /I not \"%%~nxD\"==\"logs\" rd /s /q \"%%D\" >nul 2>&1\r\n");
+            s.push_str("  )\r\n");
+            s.push_str(&format!("  for %%F in (\"{clean}\\*\") do del /f /q \"%%F\" >nul 2>&1\r\n"));
+            s.push_str(")\r\n");
+        }
     }
     s.push_str("if \"%LEFT%\"==\"1\" goto retry_cleanup\r\n");
     s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisSelfDeleteRetry /f >nul 2>&1\r\n");
@@ -2404,16 +2424,21 @@ mod tests {
         let (removed2, _) = cleanup_residue_paths(&[temp, payload]);
         assert!(removed2.is_empty());
         let app = dir.join("app");
-        let purge = vec![app.clone(), dir.join("store/Palingenesis"), logs.parent().unwrap().to_path_buf()];
-        let script = self_delete_script(&purge, 4321);
+        let user_logs = dir.join("user/Palingenesis/logs");
+        let purge = vec![app.clone(), dir.join("store/Palingenesis")];
+        let script = self_delete_script(&purge, user_logs.parent(), 4321);
         assert!(script.contains("PostBootWorker"));
-        // 整个目录（含 logs/RegBackup/运行库等）都要在 worker 退出后递归删除。
+        // ProgramData/目标盘/存储盘 Palingenesis（含 logs/RegBackup/运行库等）整目录删除。
         for p in &purge {
             let clean = p.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
             assert!(script.contains(&format!("if exist \"{clean}\" rd /s /q \"{clean}\" >nul 2>&1")));
         }
+        // 用户软件日志目录只清残留，logs 子目录必须保留（日志整合回写成果）。
+        let user_pal = user_logs.parent().unwrap().to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+        assert!(script.contains("if /I not \"%%~nxD\"==\"logs\""));
+        assert!(!script.contains(&format!("rd /s /q \"{user_pal}\"")));
+        assert!(script.contains("store/Palingenesis"));
         assert!(!script.contains("keep protected"));
-        assert!(!script.contains("logs directory is permanently preserved"));
         // 等待 worker PID 退出、由删除助手重启、失败时记录 RunOnce 重试、清理临时脚本自身。
         assert!(script.contains("set \"WPID=4321\""));
         assert!(script.contains("tasklist /FI \"PID eq %WPID%\""));

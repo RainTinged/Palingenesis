@@ -391,6 +391,31 @@ pub fn run_log_archive(state: &mut PostbootState, paths: &RuntimePaths) -> bool 
         state.log_files = out.files;
         state.log_errors = out.errors;
         state.log_retained.clear();
+        // 除整合日志外，再把 PE 阶段原件（含 advanced-report）与目标盘上的
+        // advanced-report.txt 复制到用户永久日志目录；自销毁后这些文件仍可查看。
+        if let Some(user) = &paths.user_logs {
+            let archive_dir = user.join(format!("deploy-{}", state.attempt));
+            let src_stage = paths
+                .logs_dir
+                .join("pe-stage")
+                .join(format!("attempt-{}", state.attempt));
+            let dst_stage = archive_dir.join("pe-stage").join(format!("attempt-{}", state.attempt));
+            if src_stage.is_dir() {
+                copy_dir_files(&src_stage, &dst_stage);
+            }
+            let adv = paths
+                .target_root
+                .join("Palingenesis")
+                .join("advanced-report.txt");
+            if let Ok(raw) = std::fs::read(&adv) {
+                let text = log_archive::redact_log_text(
+                    &String::from_utf8_lossy(&raw),
+                    &known_secrets(paths),
+                );
+                let _ = std::fs::create_dir_all(&archive_dir);
+                let _ = std::fs::write(archive_dir.join("advanced-report.txt"), text.as_bytes());
+            }
+        }
         state.set_task(
             TaskKind::LogArchive,
             TaskStatus::Done,
@@ -414,12 +439,19 @@ pub fn run_log_archive(state: &mut PostbootState, paths: &RuntimePaths) -> bool 
 }
 
 /// 写入最终报告；日志回写失败时也写“失败现场”报告（但不解锁清理/自毁/重启）。
+/// 永久副本优先进用户软件日志目录（自销毁保留），C:\Palingenesis 与 ProgramData 仅作临时副本。
 pub fn run_final_report(state: &mut PostbootState, paths: &RuntimePaths) -> bool {
     let text = final_report_text(state, &now_stamp());
     let archive_dir = paths
         .logs_dir
         .join(format!("deploy-{}", state.attempt));
-    let mut targets = vec![paths.final_report.clone()];
+    let mut targets = Vec::new();
+    if let Some(user) = &paths.user_logs {
+        let user_dir = user.join(format!("deploy-{}", state.attempt));
+        let _ = std::fs::create_dir_all(&user_dir);
+        targets.push(user_dir.join("final-report.txt"));
+    }
+    targets.push(paths.final_report.clone());
     targets.push(archive_dir.join("final-report.txt"));
     let _ = std::fs::create_dir_all(&archive_dir);
     match write_final_report(&targets, &text) {
@@ -1498,8 +1530,9 @@ fn volume_root_path(vol: &str) -> Option<PathBuf> {
     Some(PathBuf::from(format!("{c}:\\")))
 }
 
-/// 自销毁要整个删除的目录集合：ProgramData、C:\Palingenesis、存储盘 Palingenesis、
-/// 用户目录 Palingenesis（全部含日志/备份/运行库/临时文件，不留残骸）。
+/// 自销毁要整个删除的目录集合：ProgramData、C:\Palingenesis、存储盘 Palingenesis。
+/// 用户目录 `%LOCALAPPDATA%\Palingenesis` 不整体删除：日志整合与回写已把永久日志写入
+/// 其 `logs` 子目录，自删除助手只清掉该目录下除 `logs` 外的残留，确保日志/报告可追溯。
 fn self_delete_purge_dirs(state: &PostbootState, paths: &RuntimePaths) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
@@ -1526,12 +1559,33 @@ fn self_delete_purge_dirs(state: &PostbootState, paths: &RuntimePaths) -> Vec<Pa
     if let Some(root) = volume_root_path(&state.plan.store_vol) {
         push(root.join("Palingenesis"));
     }
-    if let Some(u) = &paths.user_logs {
-        if let Some(p) = u.parent() {
-            push(p.to_path_buf());
+    out
+}
+
+/// 递归复制日志目录中的普通文件（不跟随符号链接），失败忽略但返回是否全部成功。
+fn copy_dir_files(src: &Path, dst: &Path) -> bool {
+    let mut ok = true;
+    let Ok(rd) = std::fs::read_dir(src) else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            ok &= copy_dir_files(&p, &dst.join(ent.file_name()));
+        } else if meta.is_file()
+            && (std::fs::create_dir_all(dst).is_err()
+                || std::fs::copy(&p, dst.join(ent.file_name())).is_err())
+        {
+            ok = false;
         }
     }
-    out
+    ok
 }
 
 /// 生成独立删除助手脚本并启动（worker 退出后由助手把全部 Palingenesis 目录整个删除并重启）。
@@ -1540,7 +1594,8 @@ pub fn spawn_self_delete(state: &PostbootState, paths: &RuntimePaths) -> Result<
         return Err("日志回写未校验通过，禁止自销毁".into());
     }
     let purge_dirs = self_delete_purge_dirs(state, paths);
-    let script = self_delete_script(&purge_dirs, std::process::id());
+    let preserve_logs = paths.user_logs.as_ref().and_then(|u| u.parent());
+    let script = self_delete_script(&purge_dirs, preserve_logs, std::process::id());
     let p = std::env::temp_dir().join(format!("pal-selfdelete-{}.cmd", state.attempt));
     std::fs::write(&p, script.as_bytes()).map_err(|e| format!("写删除助手失败：{e}"))?;
     let mut c = std::process::Command::new(crate::system32("cmd.exe"));
@@ -2275,7 +2330,7 @@ mod tests {
             state_file: root.join("ProgramData/Palingenesis/state/postboot.json"),
             logs_dir: root.join("ProgramData/Palingenesis/logs"),
             fallback_logs: root.join("Palingenesis/logs"),
-            user_logs: Some(base.join("userlogs")),
+            user_logs: Some(base.join("userprofile/Palingenesis/logs")),
             exe_logs: Some(base.join("exelogs")),
             final_report: root.join("Palingenesis/final-report.txt"),
             target_root: root.clone(),
@@ -2335,6 +2390,13 @@ mod tests {
         let text = std::fs::read_to_string(&deploy_log).unwrap();
         assert!(text.contains("attempt 1"));
         assert!(text.contains("advanced-report.txt"));
+        // 用户软件日志目录（自销毁保留）也必须拿到整合日志、原件与最终报告。
+        let user = paths.user_logs.as_ref().unwrap();
+        let user_deploy_log = user.join("deploy-1").join("deploy-1.log");
+        assert!(user_deploy_log.is_file(), "用户目录缺少整合日志");
+        assert!(user.join("deploy-1").join("advanced-report.txt").is_file());
+        assert!(st.final_report_path.contains("Palingenesis"));
+        assert!(user.join("deploy-1").join("final-report.txt").is_file());
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -2752,7 +2814,8 @@ mod tests {
         assert!(dirs.contains(&paths.program_data));
         assert!(dirs.contains(&paths.target_root.join("Palingenesis")));
         assert!(dirs.contains(&paths.store_root.clone().unwrap().join("Palingenesis")));
-        assert!(dirs.contains(&paths.user_logs.as_ref().unwrap().parent().unwrap().to_path_buf()));
+        // 用户软件日志目录不能整目录删除：只清残留并保留 logs（永久日志）。
+        assert!(!dirs.contains(&paths.user_logs.as_ref().unwrap().parent().unwrap().to_path_buf()));
         assert!(names.iter().any(|s| s.eq_ignore_ascii_case("D:\\Palingenesis")));
         assert_eq!(
             dirs.iter()

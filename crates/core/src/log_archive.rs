@@ -580,48 +580,72 @@ pub fn archive_logs(
         content_bytes: bytes.len() as u64,
         ..Default::default()
     };
-    // ① 机器级 + 用户级
-    match try_write_target(&paths.program_data_logs, attempt, bytes, &sha) {
-        Ok(f) => {
-            out.targets.push(paths.program_data_logs.to_string_lossy().to_string());
-            out.files.push(f);
-            if let Some(user) = &paths.user_local_logs {
-                match try_write_target(user, attempt, bytes, &sha) {
-                    Ok(f) => {
-                        out.targets.push(user.to_string_lossy().to_string());
-                        out.files.push(f);
-                    }
-                    Err(e) => out.errors.push(format!("用户目录归档失败：{e}")),
+    // ① 机器级 ProgramData（自销毁后会被清理，但保留供系统端/调试读取）
+    let pd_file = match try_write_target(&paths.program_data_logs, attempt, bytes, &sha) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            out.errors.push(format!("ProgramData 归档失败：{e}"));
+            None
+        }
+    };
+    // ② 当前交互用户 %LOCALAPPDATA%\Palingenesis\logs：软件永久日志储存地。
+    // 自销毁会保留该目录下的 logs，因此这是“日志永久保留”的最终目标；只要该目标
+    // 可用且写入失败，就不能把本次归档判为成功，避免日志随后被一起删掉。
+    // 排在记录首位，UI“查看日志”与最终报告优先指向永久副本。
+    let user_attempted = paths.user_local_logs.is_some();
+    let user_file = if let Some(user) = &paths.user_local_logs {
+        match try_write_target(user, attempt, bytes, &sha) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                out.errors.push(format!("用户目录归档失败：{e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(f) = &user_file {
+        out.targets
+            .push(paths.user_local_logs.as_ref().unwrap().to_string_lossy().to_string());
+        out.files.push(f.clone());
+    }
+    if let Some(f) = &pd_file {
+        out.targets
+            .push(paths.program_data_logs.to_string_lossy().to_string());
+        out.files.push(f.clone());
+    }
+    if user_attempted {
+        out.ok = user_file.is_some();
+    } else {
+        out.ok = pd_file.is_some();
+    }
+    if !out.ok && !user_attempted {
+        // ③ 无可用用户目录时沿用旧回退链：软件目录 → 保底目录。
+        if let Some(exe) = &paths.exe_logs {
+            match try_write_target(exe, attempt, bytes, &sha) {
+                Ok(f) => {
+                    out.targets.push(exe.to_string_lossy().to_string());
+                    out.files.push(f);
+                    out.ok = true;
                 }
+                Err(e) => out.errors.push(format!("软件目录归档失败：{e}")),
             }
-            out.ok = true;
-            return out;
         }
-        Err(e) => out.errors.push(format!("ProgramData 归档失败：{e}")),
-    }
-    // ② 软件目录
-    if let Some(exe) = &paths.exe_logs {
-        match try_write_target(exe, attempt, bytes, &sha) {
-            Ok(f) => {
-                out.targets.push(exe.to_string_lossy().to_string());
-                out.files.push(f);
-                out.ok = true;
-                return out;
+        if !out.ok {
+            match try_write_target(&paths.fallback_logs, attempt, bytes, &sha) {
+                Ok(f) => {
+                    out.targets
+                        .push(paths.fallback_logs.to_string_lossy().to_string());
+                    out.files.push(f);
+                    out.ok = true;
+                }
+                Err(e) => out.errors.push(format!("保底目录归档失败：{e}")),
             }
-            Err(e) => out.errors.push(format!("软件目录归档失败：{e}")),
         }
-    }
-    // ③ 保底目录
-    match try_write_target(&paths.fallback_logs, attempt, bytes, &sha) {
-        Ok(f) => {
-            out.targets
-                .push(paths.fallback_logs.to_string_lossy().to_string());
-            out.files.push(f);
-            out.ok = true;
-        }
-        Err(e) => out.errors.push(format!("保底目录归档失败：{e}")),
     }
     if !out.ok {
+        out.files.clear();
+        out.targets.clear();
         out.retained_originals = sources.iter().map(|s| s.path.clone()).collect();
     }
     out
@@ -721,6 +745,29 @@ mod tests {
         assert!(content.contains("结果: 失败"));
         assert!(!content.contains("topsecret"));
         assert!(content.contains("[已脱敏]"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn archive_fails_when_durable_user_target_present_but_unwritable() {
+        let base = temp_dir("userfail");
+        let src = base.join("a.log");
+        std::fs::write(&src, "应用映像完成\n").unwrap();
+        let sources = vec![LogSource {
+            path: src.to_string_lossy().to_string(),
+            label: "a.log".into(),
+        }];
+        let user_blocker = base.join("user-blocker");
+        std::fs::write(&user_blocker, b"x").unwrap();
+        let paths = ArchivePaths {
+            program_data_logs: base.join("pd"),
+            user_local_logs: Some(user_blocker),
+            exe_logs: Some(base.join("exe")),
+            fallback_logs: base.join("fallback"),
+        };
+        let out = archive_logs(1, &sources, &[], &paths, "t");
+        assert!(!out.ok, "用户永久日志目录写不进去时不能报成功，否则自销毁会丢日志");
+        assert!(!out.retained_originals.is_empty());
         let _ = std::fs::remove_dir_all(base);
     }
 
