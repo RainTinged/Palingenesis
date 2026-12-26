@@ -67,7 +67,110 @@ fn profile_name_is_oobe_default(name: &str) -> bool {
         || matches!(low.as_str(), "systemprofile" | "localservice" | "networkservice")
 }
 
-/// 官方 OOBE 完成检测：kernel32!OOBEComplete（Win10+ 存在；Win7 动态取不到返回 None）。
+/// 当前运行中的 Windows build（RtlGetVersion，避免 GetVersionEx 被兼容性垫片欺骗）。
+fn running_windows_build() -> u32 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::s;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        #[repr(C)]
+        struct RtlOsVersionInfoW {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform_id: u32,
+            csd: [u16; 128],
+        }
+        let Ok(ntdll) = GetModuleHandleW(windows::core::w!("ntdll.dll")) else {
+            return 0;
+        };
+        let Some(p) = GetProcAddress(ntdll, s!("RtlGetVersion")) else {
+            return 0;
+        };
+        let f: unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32 =
+            std::mem::transmute(p);
+        let mut info = RtlOsVersionInfoW {
+            size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+            major: 0,
+            minor: 0,
+            build: 0,
+            platform_id: 0,
+            csd: [0; 128],
+        };
+        if f(&mut info) == 0 {
+            info.build
+        } else {
+            0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// Windows 11 以 build 22000 为界；Win10 1904x/2004+ 均低于该值。
+fn is_windows11_build(build: u32) -> bool {
+    build >= 22000
+}
+
+/// 解析 `reg query` 输出里的 DWORD（支持 0x 十六进制与十进制）。
+fn reg_value_dword(output: &str, name: &str) -> Option<u32> {
+    for line in output.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() != Some(name) {
+            continue;
+        }
+        if !it
+            .next()
+            .map(|t| t.eq_ignore_ascii_case("REG_DWORD"))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let v = it.next()?.trim();
+        if let Some(hex) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+            return u32::from_str_radix(hex, 16).ok();
+        }
+        return v.parse::<u32>().ok();
+    }
+    None
+}
+
+/// Windows 10 / 旧版 Setup 策略：以 HKLM\SYSTEM\Setup 状态 + ImageState 为准。
+/// Win10 的 OOBE 由 msoobe.exe/windeploy 驱动，清理阶段结束后这些注册表标志会归零。
+fn legacy_setup_blocker_from(reg_output: &str, image_state_complete: bool) -> Option<&'static str> {
+    if reg_value_dword(reg_output, "OOBEInProgress") == Some(1) {
+        return Some("Windows 10 OOBE 尚未完成（OOBEInProgress=1）");
+    }
+    if reg_value_dword(reg_output, "SystemSetupInProgress") == Some(1) {
+        return Some("Windows Setup 仍在进行（SystemSetupInProgress=1）");
+    }
+    if let Some(phase) = reg_value_dword(reg_output, "SetupPhase") {
+        if (1..=5).contains(&phase) {
+            return Some("Windows Setup 阶段未完成（SetupPhase=1..5）");
+        }
+    }
+    if !image_state_complete {
+        return Some("Windows Setup 映像状态尚未完成");
+    }
+    None
+}
+
+fn legacy_setup_blocker() -> Option<&'static str> {
+    let Ok(out) = run_cmd("reg.exe", &["query", r"HKLM\SYSTEM\Setup"]) else {
+        // 读不到 Setup 键（老系统/受限环境）时退回 ImageState 判断。
+        return if setup_image_state_complete() {
+            None
+        } else {
+            Some("Windows Setup 映像状态尚未完成")
+        };
+    };
+    legacy_setup_blocker_from(&out, setup_image_state_complete())
+}
+
+/// 官方 OOBE 完成检测：kernel32!OOBEComplete（Win11 使用；动态取不到返回 None）。
 fn oobe_is_complete() -> Option<bool> {
     #[cfg(windows)]
     unsafe {
@@ -1490,13 +1593,22 @@ fn desktop_ready_blocker() -> Option<&'static str> {
     if matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
         return Some("活动会话仍是 SYSTEM/服务账户");
     }
-    match oobe_is_complete() {
-        Some(false) => return Some("OOBE 尚未完成（OOBEComplete=false）"),
-        Some(true) => {}
-        None => {
-            if !setup_image_state_complete() {
-                return Some("Windows Setup 映像状态尚未完成");
+    let build = running_windows_build();
+    if is_windows11_build(build) {
+        // Windows 11：现代 OOBE（OOBEComplete API）+ CloudExperienceHost 进程策略。
+        match oobe_is_complete() {
+            Some(false) => return Some("OOBE 尚未完成（OOBEComplete=false）"),
+            Some(true) => {}
+            None => {
+                if let Some(b) = legacy_setup_blocker() {
+                    return Some(b);
+                }
             }
+        }
+    } else {
+        // Windows 10 及旧系统：沿用 Setup 注册表状态策略（Win10 OOBE 完成会清掉 OOBEInProgress/SetupPhase）。
+        if let Some(b) = legacy_setup_blocker() {
+            return Some(b);
         }
     }
     let Some(profile) = active_user_profile_dir() else {
@@ -1519,19 +1631,24 @@ fn desktop_ready_blocker() -> Option<&'static str> {
     if procs.is_empty() {
         return Some("读取活动会话进程列表失败");
     }
-    // Windows 11 首次登录还会显示“海内存知己 / 正在准备 Windows”：
-    // 即使 OOBEComplete 已为 true / 无人值守自动登录，FirstLogonAnim.exe 仍会盖住桌面，
-    // 必须等它（以及残留 OOBE 进程）退出后再弹通知条、执行收尾。
-    for (exe, reason) in [
+    // 两个系统的首次登录都会出现“海内存知己 / 正在准备 Windows”：
+    // 即使 OOBE 已完成 / 无人值守自动登录，FirstLogonAnim.exe 仍盖住桌面，必须等它退出。
+    let mut proc_gate: Vec<(&str, &'static str)> = vec![
         (
             "firstlogonanim.exe",
             "首次登录动画/“准备 Windows”画面仍未结束（FirstLogonAnim.exe）",
         ),
-        ("oobeshellhost.exe", "OOBE 界面仍在运行（OobeShellHost.exe）"),
         ("msoobe.exe", "OOBE 仍在运行（msoobe.exe）"),
         ("oobeldr.exe", "OOBE 仍在运行（oobeldr.exe）"),
         ("windeploy.exe", "Windows Setup/OOBE 仍在运行（windeploy.exe）"),
-    ] {
+    ];
+    if is_windows11_build(build) {
+        proc_gate.push((
+            "oobeshellhost.exe",
+            "OOBE 界面仍在运行（OobeShellHost.exe）",
+        ));
+    }
+    for (exe, reason) in proc_gate {
         if procs.contains(exe) {
             return Some(reason);
         }
@@ -1550,9 +1667,17 @@ fn wait_for_interactive_desktop(
     let deadline = std::time::Instant::now() + max_wait;
     let mut ready_streak = 0u8;
     let mut last_reason: Option<(std::time::Instant, &'static str)> = None;
+    let build = running_windows_build();
+    let strategy = if is_windows11_build(build) {
+        "Windows 11：OOBEComplete + OobeShellHost/FirstLogonAnim"
+    } else {
+        "Windows 10/旧版：SetupFlags/ImageState + msoobe/FirstLogonAnim"
+    };
     write_log(
         paths,
-        "SYSTEM worker 已启动，等待交互桌面真正就绪（必须 OOBEComplete=true + 真实用户 + explorer.exe）…",
+        &format!(
+            "SYSTEM worker 已启动，等待交互桌面真正就绪（build={build}，策略={strategy}）…"
+        ),
     );
     loop {
         match desktop_ready_blocker() {
@@ -2554,5 +2679,29 @@ mod tests {
         assert!(profile_name_is_oobe_default("NetworkService"));
         assert!(!profile_name_is_oobe_default("Administrator"));
         assert!(!profile_name_is_oobe_default("RedemptionRain"));
+    }
+
+    #[test]
+    fn oobe_strategy_separates_windows10_and_windows11() {
+        assert!(!is_windows11_build(0));
+        assert!(!is_windows11_build(19045)); // Win10 22H2
+        assert!(!is_windows11_build(21999));
+        assert!(is_windows11_build(22000)); // Win11 21H2
+        assert!(is_windows11_build(26100));
+    }
+
+    #[test]
+    fn windows10_setup_registry_strategy_blocks_until_oobe_flags_clear() {
+        let oobe = "HKEY_LOCAL_MACHINE\\SYSTEM\\Setup\r\n    OOBEInProgress    REG_DWORD    0x1\r\n    SetupPhase    REG_DWORD    0x5\r\n    SystemSetupInProgress    REG_DWORD    0x1\r\n";
+        assert!(legacy_setup_blocker_from(oobe, true)
+            .unwrap()
+            .contains("OOBEInProgress"));
+        let phase5 = "    OOBEInProgress    REG_DWORD    0x0\r\n    SetupPhase    REG_DWORD    0x5\r\n    SystemSetupInProgress    REG_DWORD    0x0\r\n";
+        assert!(legacy_setup_blocker_from(phase5, true).is_some());
+        let sys = "    OOBEInProgress    REG_DWORD    0x0\r\n    SetupPhase    REG_DWORD    0x0\r\n    SystemSetupInProgress    REG_DWORD    0x1\r\n";
+        assert!(legacy_setup_blocker_from(sys, true).is_some());
+        let done = "    OOBEInProgress    REG_DWORD    0x0\r\n    SetupPhase    REG_DWORD    0x0\r\n    SystemSetupInProgress    REG_DWORD    0x0\r\n";
+        assert!(legacy_setup_blocker_from(done, false).is_some(), "ImageState 未完成仍应等待");
+        assert!(legacy_setup_blocker_from(done, true).is_none());
     }
 }
