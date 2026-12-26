@@ -2,6 +2,29 @@
 
 use super::*;
 
+fn full_wipe_disk_model(d: &palingenesis_core::hw::DiskInfo) -> String {
+    d.model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("未知型号")
+        .to_string()
+}
+
+fn full_wipe_disk_drives(d: &palingenesis_core::hw::DiskInfo) -> String {
+    let letters: Vec<String> = d
+        .parts
+        .iter()
+        .filter_map(|x| x.letter)
+        .map(|c| format!("{}:", c.to_ascii_uppercase()))
+        .collect();
+    if letters.is_empty() {
+        "无盘符分区".to_string()
+    } else {
+        letters.join("、")
+    }
+}
+
 impl AppState {
     /// 当前选中目标镜像的 Windows 版本（主版本、build、架构）；未知返回 (0, 0, "")。
     pub fn driver_target_version(&self) -> (u32, u32, String) {
@@ -294,18 +317,15 @@ impl AppState {
             }
             let sig = palingenesis_core::hw::disk_signature(d.index);
             let id = palingenesis_core::escort::disk_stable_id(d, sig);
-            let letters: Vec<String> = d
-                .parts
-                .iter()
-                .filter_map(|x| x.letter)
-                .map(|c| format!("{}:", c.to_ascii_uppercase()))
-                .collect();
-            let drives = if letters.is_empty() {
-                "无盘符分区".to_string()
-            } else {
-                letters.join("、")
-            };
-            out.push((d.index, format!("磁盘 {}（{}）", d.index, drives), id));
+            out.push((
+                d.index,
+                format!(
+                    "{}（{}）",
+                    full_wipe_disk_model(d),
+                    full_wipe_disk_drives(d)
+                ),
+                id,
+            ));
         }
         // 目标物理盘上除系统/EFI/恢复/安装目标分区外的其他数据分区（例如同一块盘上的 D:）
         // 也属于“全盘格式化”应清空的范围；id 以 `part:` 开头，仅用于 UI 列出与确认，
@@ -318,6 +338,12 @@ impl AppState {
             target_vol,
             sys,
         );
+        let target_model = hw
+            .disks
+            .iter()
+            .find(|d| d.index == p.disk_index)
+            .map(full_wipe_disk_model)
+            .unwrap_or_else(|| "未知型号".into());
         for e in extras {
             let letter = e
                 .letter
@@ -330,7 +356,7 @@ impl AppState {
             };
             out.push((
                 e.disk_index,
-                format!("磁盘 {} · {label}（目标盘其他分区）", e.disk_index),
+                format!("{target_model} · {label}（目标盘其他分区）"),
                 format!("part:{}:{}:{}", e.disk_index, e.number, e.offset),
             ));
         }
@@ -355,12 +381,14 @@ impl AppState {
         let target_vol = p.vol.trim().chars().next();
         let mut out = Vec::new();
         for d in &hw.disks {
+            let model = full_wipe_disk_model(d);
+            let drives = full_wipe_disk_drives(d);
             if d.index == p.disk_index {
                 let vol = p.vol.trim();
                 let mut line = format!(
-                    "磁盘 {} 是当前安装目标盘{}，目标盘本身不会被整盘清空",
-                    d.index,
-                    if vol.is_empty() {
+                    "{model}（{}）是当前安装目标盘{}，目标盘本身不会被整盘清空",
+                    drives,
+                    if vol.is_empty() || drives == vol {
                         String::new()
                     } else {
                         format!("（{vol}）")
@@ -399,9 +427,9 @@ impl AppState {
             rs.sort();
             rs.dedup();
             if rs.is_empty() {
-                out.push(format!("磁盘 {} 未进入候选（候选枚举异常，请反馈日志）", d.index));
+                out.push(format!("{model}（{drives}）未进入候选（候选枚举异常，请反馈日志）"));
             } else {
-                out.push(format!("磁盘 {}：{}", d.index, rs.join("、")));
+                out.push(format!("{model}（{drives}）：{}", rs.join("、")));
             }
         }
         out

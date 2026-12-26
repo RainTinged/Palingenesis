@@ -1758,7 +1758,7 @@ mod adv_confirm_tests {
         let cands = s.full_wipe_candidates();
         assert_eq!(cands.len(), 1);
         assert_eq!(cands[0].0, 1);
-        assert!(cands[0].1.contains("磁盘 1"));
+        assert!(cands[0].1.contains("DataDisk"));
         assert!(cands[0].1.contains("E:"));
         assert!(!cands[0].1.contains("sig="));
         assert!(cands[0].2.contains("model=DataDisk"));
