@@ -42,6 +42,8 @@ impl Level {
 
 struct Sink {
     path: PathBuf,
+    /// 固定文件名的 session sink（PE 本次运行日志）；普通按天 sink 为 None。
+    session_file: Option<PathBuf>,
     file: Option<File>,
     day: String,
     /// 当前打开日志文件的长度缓存（含 BOM）。每行写入成功后按写入字节数递增，
@@ -53,9 +55,61 @@ impl Sink {
     fn new(dir: &Path) -> Self {
         Self {
             path: dir.to_path_buf(),
+            session_file: None,
             file: None,
             day: String::new(),
             len: 0,
+        }
+    }
+
+    fn new_session(file: PathBuf) -> Self {
+        let path = file
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            path,
+            session_file: Some(file),
+            file: None,
+            day: "__session__".to_string(),
+            len: 0,
+        }
+    }
+
+    /// 打开当前日志文件；失败返回 false，下一次写入会再次尝试。
+    /// 不能把「一次打开失败」钉死成整个进程/整天都不再记录——日志文件被编辑器短暂
+    /// 占用、杀软扫描或目录刚刚创建时，恢复后必须能自动续写。
+    fn ensure_open(&mut self) -> bool {
+        if self.file.is_some() {
+            return true;
+        }
+        if let Some(file) = &self.session_file {
+            let _ = std::fs::create_dir_all(&self.path);
+            match OpenOptions::new().create(true).append(true).open(file) {
+                Ok(f) => {
+                    self.len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                    self.file = Some(f);
+                    true
+                }
+                Err(_) => {
+                    self.file = None;
+                    self.len = 0;
+                    false
+                }
+            }
+        } else {
+            match open_rotated(&self.path, &self.day) {
+                Some((f, len)) => {
+                    self.file = Some(f);
+                    self.len = len;
+                    true
+                }
+                None => {
+                    self.file = None;
+                    self.len = 0;
+                    false
+                }
+            }
         }
     }
 
@@ -64,57 +118,50 @@ impl Sink {
         if self.day != day {
             self.day.clear();
             self.day.push_str(day);
+            self.file = None;
+            self.len = 0;
             // 跨天时按保留期清理（本机 / 存储分区镜像 / 旧部署目录都走这里）：
             // 长期运行时旧日志不会无限累积。session 文件固定 day，不进此分支。
             let _ = prune(&self.path, KEEP_DAYS);
-            match open_rotated(&self.path, day) {
-                Some((f, len)) => {
-                    self.file = Some(f);
-                    self.len = len;
-                }
-                None => {
-                    self.file = None;
-                    self.len = 0;
-                }
-            }
         }
         self.write_current(line);
     }
 
-    /// session 文件固定文件名 / 固定 day：不做按天滚动与 prune，只保留 4 MB 滚动。
+    /// session 文件固定文件名：不做按天滚动、prune 或改名滚动，避免生成异常的 app-__session__.log。
     fn write_session(&mut self, line: &str) {
         self.write_current(line);
     }
 
     fn write_current(&mut self, line: &str) {
-        // 与旧实现一致：只有 day 切换时尝试打开；打开失败的 sink 后续不再重试。
-        if self.file.is_none() {
+        if !self.ensure_open() {
             return;
         }
-        // 旧实现每行用 metadata().len() 判断；这里用缓存长度，判定条件保持同样是「> MAX_BYTES」。
-        if self.len > MAX_BYTES {
+        // 普通按天文件超 4 MB 滚动到 .1；session 文件固定文件名，不滚动到 app-__session__.log。
+        if self.session_file.is_none() && self.len > MAX_BYTES {
+            self.file = None;
+            self.len = 0;
             match open_rotated(&self.path, &self.day) {
                 Some((f, len)) => {
                     self.file = Some(f);
                     self.len = len;
                 }
-                None => {
-                    self.file = None;
-                    self.len = 0;
-                    return;
-                }
+                None => return,
             }
         }
+        let mut failed = false;
         if let Some(f) = self.file.as_mut() {
-            let ok = f.write_all(line.as_bytes()).is_ok()
-                && f.write_all(b"\n").is_ok()
-                && f.flush().is_ok();
+            let ok =
+                f.write_all(line.as_bytes()).is_ok() && f.write_all(b"\n").is_ok() && f.flush().is_ok();
             if ok {
                 self.len = self.len.saturating_add(line.len() as u64 + 1);
             } else {
-                // 写入失败（例如磁盘满）后缓存长度可能落后，重新读一次句柄长度校准。
-                self.len = f.metadata().map(|m| m.len()).unwrap_or(self.len);
+                failed = true;
             }
+        }
+        if failed {
+            // 磁盘满/句柄失效：放开句柄，下一次写入重新打开并续写，而不是永久静默。
+            self.file = None;
+            self.len = 0;
         }
     }
 }
@@ -185,9 +232,74 @@ fn state() -> &'static Mutex<Option<State>> {
     S.get_or_init(|| Mutex::new(None))
 }
 
+/// Cargo 测试进程（含 app 测试二进制链接进来的本 crate）不能污染用户真实日志目录。
+/// 正常 exe 名为 `palingenesis.exe` / `postboot.exe`；cargo 测试进程为
+/// `<crate>-<16位hash>.exe`。同时允许 `PALINGENESIS_LOG_DIR` 显式覆盖，便于隔离验证。
+fn is_test_process() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some((name, hash)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    matches!(name, "palingenesis" | "palingenesis_core" | "palingenesis_ui")
+        && hash.len() >= 8
+        && hash.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    let ok = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&probe)
+        .is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+fn local_log_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("PALINGENESIS_LOG_DIR") {
+        let dir = PathBuf::from(dir.trim());
+        if !dir.as_os_str().is_empty() && dir_writable(&dir) {
+            return dir;
+        }
+    }
+    if is_test_process() {
+        return std::env::temp_dir().join(format!(
+            "palingenesis-test-logs-{}",
+            std::process::id()
+        ));
+    }
+    let primary = PathBuf::from(format!("{}logs", crate::data_dir()));
+    if dir_writable(&primary) {
+        return primary;
+    }
+    // 主目录（%LOCALAPPDATA%）不可写时退到 exe\logs / %TEMP%，保证日志系统不会静默丢失。
+    let exe_logs = Path::new(&crate::exe_dir()).join("logs");
+    if dir_writable(&exe_logs) {
+        return exe_logs;
+    }
+    let temp_logs = std::env::temp_dir().join("Palingenesis").join("logs");
+    if dir_writable(&temp_logs) {
+        return temp_logs;
+    }
+    primary
+}
+
 /// 初始化（幂等）。创建本机日志目录并清理 7 天前的旧文件。
 pub fn init() {
-    let dir = PathBuf::from(format!("{}logs", crate::data_dir()));
+    let dir = local_log_dir();
     let _ = std::fs::create_dir_all(&dir);
     let removed = prune(&dir, KEEP_DAYS);
     let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
@@ -211,7 +323,7 @@ pub fn init() {
 
 /// 本机日志目录（设置页/提示用）。
 pub fn local_dir() -> String {
-    format!("{}logs", crate::data_dir())
+    local_log_dir().to_string_lossy().to_string()
 }
 
 /// 安装 panic 钩子：崩溃也留一条记录（随后照常走默认处理）。
@@ -264,21 +376,12 @@ pub fn set_session_file(path: Option<String>) {
     let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(st) = g.as_mut() {
         st.session = path.map(|p| {
-            let mut s = Sink::new(Path::new("."));
-            if let Some(parent) = Path::new(&p).parent() {
-                s.path = parent.to_path_buf();
+            let p = PathBuf::from(&p);
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
-            s.day = String::new();
-            // session 文件固定名字：直接打开
-            let _ = std::fs::create_dir_all(&s.path);
-            s.file = OpenOptions::new().create(true).append(true).open(&p).ok();
-            s.len = s
-                .file
-                .as_ref()
-                .and_then(|f| f.metadata().ok())
-                .map(|m| m.len())
-                .unwrap_or(0);
-            s.day = "__session__".to_string();
+            let mut s = Sink::new_session(p);
+            let _ = s.ensure_open();
             s
         });
     }
@@ -531,6 +634,52 @@ mod tests {
         assert_eq!(&content[..3], &[0xEF, 0xBB, 0xBF]);
         assert_eq!(&content[3..], b"tail\nnext\n");
         assert_eq!(sink.len, std::fs::metadata(&p1).unwrap().len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 首次打开失败（例如日志目录暂时不可建/被短暂占用）后，目录恢复时必须能自动续写，
+    /// 不能把整个进程的日志永久静默。
+    #[test]
+    fn sink_retries_open_after_transient_failure() {
+        let base = std::env::temp_dir().join(format!(
+            "palingenesis-log-retry-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let blocked = base.join("blocked");
+        std::fs::write(&blocked, b"file").unwrap();
+        let day = "20990104";
+        let mut sink = Sink::new(&blocked);
+        sink.write(day, "lost");
+        assert!(sink.file.is_none());
+
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir_all(&blocked).unwrap();
+        sink.write(day, "recovered");
+        let p = blocked.join(format!("app-{day}.log"));
+        let content = std::fs::read(&p).unwrap();
+        assert_eq!(&content[..3], &[0xEF, 0xBB, 0xBF]);
+        assert_eq!(&content[3..], b"recovered\n");
+        assert_eq!(sink.len, std::fs::metadata(&p).unwrap().len());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn session_sink_keeps_fixed_file_without_bogus_day_rotation() {
+        let dir = std::env::temp_dir().join(format!(
+            "palingenesis-log-session-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("pe-20990101-1200.log");
+        let mut sink = Sink::new_session(p.clone());
+        sink.write_session("first");
+        sink.len = MAX_BYTES + 1;
+        sink.write_session("second");
+        assert_eq!(std::fs::read(&p).unwrap(), b"first\nsecond\n");
+        assert!(!dir.join("app-__session__.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

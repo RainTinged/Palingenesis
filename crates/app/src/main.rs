@@ -143,6 +143,9 @@ fn main() {
         && !args.iter().any(|a| a == "--elevated")
         && !palingenesis_core::is_admin()
     {
+        // 提权前的父进程也先落一条日志：即使随后退出，当前用户的日志里也能看到这次启动。
+        palingenesis_core::log::init();
+        palingenesis_core::log::info("app", "当前非管理员，正在请求以管理员身份重新启动");
         if relaunch_as_admin(&args) {
             return;
         }
