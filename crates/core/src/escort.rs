@@ -49,22 +49,84 @@ pub fn is_windows_filesystem(fs: &str) -> bool {
     )
 }
 
+/// 分区不能进入“全盘格式化”的全部原因（空 = 是可安全清空的 Windows 数据分区）。
+pub fn partition_wipe_protection_reasons(p: &PartInfo) -> Vec<String> {
+    let mut r = Vec::new();
+    if p.current {
+        r.push("当前系统分区".into());
+    }
+    match p.kind {
+        PartKind::Esp => r.push("EFI 系统分区".into()),
+        PartKind::Msr => r.push("MSR 保留分区".into()),
+        PartKind::Recovery => r.push("恢复分区".into()),
+        PartKind::System => r.push("系统分区".into()),
+        PartKind::Other => r.push("非 Windows 数据分区类型（扩展/未知/OEM）".into()),
+        PartKind::Data => {}
+    }
+    if p.foreign {
+        r.push("外部系统分区（Linux/macOS/ChromeOS/BSD 等）或未知类型".into());
+    }
+    if p.has_windows {
+        r.push("含已有 Windows 安装".into());
+    }
+    if p.active {
+        r.push("活动引导分区".into());
+    }
+    if p.locked {
+        r.push("锁定加密卷".into());
+    }
+    if p.kind == PartKind::Data && p.letter.is_none() {
+        r.push("无盘符隐藏分区".into());
+    }
+    if let Some(fs) = p
+        .fs
+        .as_deref()
+        .map(str::trim)
+        .filter(|fs| !fs.is_empty() && *fs != "—")
+    {
+        if !is_windows_filesystem(fs) {
+            r.push(format!("文件系统 {fs} 非 Windows 数据文件系统"));
+        }
+    }
+    r.sort();
+    r.dedup();
+    r
+}
+
 /// 是否是“可安全全盘格式化的 Windows 数据分区”：
 /// 只接受 Windows 基本数据分区类型（GPT Basic Data / MBR 07/0B/0C 等），
 /// 拒绝 Linux/macOS/ChromeOS/BSD/OEM/未知分区、已有 Windows 安装、活动引导分区、
 /// 无盘符隐藏分区、锁定/加密不可读分区，以及任何非 Windows 文件系统。
 pub fn is_wipeable_windows_data_partition(p: &PartInfo) -> bool {
-    if p.kind != PartKind::Data || p.foreign || p.has_windows || p.active || p.locked {
-        return false;
+    partition_wipe_protection_reasons(p).is_empty()
+}
+
+/// 目标盘“其他数据分区”不能原地格式化的全部原因（空 = 可以原地格式化）。
+pub fn partition_extra_wipe_protection_reasons(
+    p: &PartInfo,
+    target_offset: Option<u64>,
+    target_vol: Option<char>,
+    sys_drive: Option<char>,
+) -> Vec<String> {
+    let mut r = partition_wipe_protection_reasons(p);
+    if target_offset.is_some_and(|off| p.offset == off) {
+        r.push("本次安装目标分区".into());
     }
-    // 只处理明确带盘符的可见数据分区；无盘符/隐藏卷可能是恢复、厂商、加密或外部系统数据。
-    if p.letter.is_none() {
-        return false;
+    if let Some(c) = p.letter {
+        if c.eq_ignore_ascii_case(&'C') {
+            r.push("C 盘/当前系统盘符".into());
+        } else {
+            if target_vol.is_some_and(|t| c.eq_ignore_ascii_case(&t)) {
+                r.push("目标系统卷盘符".into());
+            }
+            if sys_drive.is_some_and(|s| c.eq_ignore_ascii_case(&s)) {
+                r.push("当前系统盘符".into());
+            }
+        }
     }
-    match p.fs.as_deref().map(str::trim) {
-        Some(fs) if !fs.is_empty() && fs != "—" => is_windows_filesystem(fs),
-        _ => true,
-    }
+    r.sort();
+    r.dedup();
+    r
 }
 
 /// 整盘不能进入“全盘格式化”的具体保护原因（供 UI/日志诊断；空 = 可以清空）。
@@ -89,39 +151,12 @@ pub fn disk_full_wipe_protection_reasons(d: &DiskInfo) -> Vec<String> {
         r.push("容量未知".into());
     }
     for p in &d.parts {
-        let pn = p.number;
-        if p.foreign {
-            r.push(format!("分区 {pn} 为外部系统/未知类型"));
+        // MBR 扩展分区容器只是结构分区，本身不会被格式化，也不因此保护整盘。
+        if p.kind == PartKind::Other && !p.foreign {
+            continue;
         }
-        if p.has_windows {
-            r.push(format!("分区 {pn} 含已有 Windows 安装"));
-        }
-        if p.active {
-            r.push(format!("分区 {pn} 为活动引导分区"));
-        }
-        if p.locked {
-            r.push(format!("分区 {pn} 为锁定加密卷"));
-        }
-        match p.kind {
-            PartKind::Esp => r.push(format!("分区 {pn} 为 EFI 系统分区")),
-            PartKind::Msr => r.push(format!("分区 {pn} 为 MSR 保留分区")),
-            PartKind::Recovery => r.push(format!("分区 {pn} 为恢复分区")),
-            PartKind::System => r.push(format!("分区 {pn} 为系统分区")),
-            PartKind::Data if p.letter.is_none() => {
-                r.push(format!("分区 {pn} 为无盘符隐藏数据分区"))
-            }
-            _ => {}
-        }
-        if p.fs
-            .as_deref()
-            .map(str::trim)
-            .filter(|fs| !fs.is_empty() && *fs != "—")
-            .is_some_and(|fs| !is_windows_filesystem(fs))
-        {
-            r.push(format!(
-                "分区 {pn} 文件系统 {} 非 Windows",
-                p.fs.as_deref().unwrap_or("").trim()
-            ));
+        for reason in partition_wipe_protection_reasons(p) {
+            r.push(format!("分区 {}：{reason}", p.number));
         }
     }
     r.sort();
@@ -285,23 +320,13 @@ pub fn extra_partitions_on_target_disk(
     disk.parts
         .iter()
         .filter(|p| {
-            if p.current {
-                return false;
-            }
-            if !is_wipeable_windows_data_partition(p) {
-                return false;
-            }
-            if target_offset.is_some_and(|off| p.offset == off) {
-                return false;
-            }
-            if p.letter.is_some_and(|c| {
-                c.eq_ignore_ascii_case(&'C')
-                    || target_vol.is_some_and(|t| c.eq_ignore_ascii_case(&t))
-                    || sys_drive.is_some_and(|s| c.eq_ignore_ascii_case(&s))
-            }) {
-                return false;
-            }
-            true
+            partition_extra_wipe_protection_reasons(
+                p,
+                target_offset,
+                target_vol,
+                sys_drive,
+            )
+            .is_empty()
         })
         .map(|p| ExtraPartition {
             disk_index: disk.index,
