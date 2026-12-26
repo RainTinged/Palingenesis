@@ -1579,9 +1579,9 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             // 全盘清理软件护航（显式确认不可恢复）
             let fw_ok = app.full_wipe_available();
             let fw_desc = if fw_ok {
-                "清空目标盘上除系统/EFI/MSR/恢复分区外的 Windows 数据分区，以及其他固定磁盘；Linux/macOS 等外部系统分区、未知/OEM 分区、可移动/动态盘永远排除。先从 C 盘护航本软件（含 Tools/配置），清盘后按原布局重建并拷回。不可恢复。"
+                "清空目标盘上除系统/EFI/MSR/恢复分区外的可见 Windows 数据分区，以及其他固定内置磁盘；Linux/macOS 等外部系统、旧 Windows、引导/隐藏/加密锁定分区、未知/OEM 分区、USB/可移动/动态/RAW 盘永远排除。先从 C 盘护航本软件（含 Tools/配置），清盘后按原布局重建并拷回。不可恢复。"
             } else {
-                "当前没有可护航清理的其他磁盘或 Windows 数据分区（目标/C/EFI/MSR/恢复、外部系统/未知分区、可移动/动态盘均已排除）。"
+                "当前没有可护航清理的其他磁盘或 Windows 数据分区（目标/C/EFI/MSR/恢复、外部系统/旧 Windows、引导/隐藏/加密锁定/未知/OEM 分区、USB/可移动/动态/RAW 盘均已排除）。"
             };
             py = adv_toggle_card(
                 app,
@@ -1617,7 +1617,7 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                     .iter()
                     .flat_map(|s| widgets::wrap_lines(c, s, t.font_caption, W_BODY, inner_w2))
                     .collect();
-                let note = "未勾选时无法保存；清空不可恢复，请确认已备份重要数据。目标盘上其他 Windows 数据分区将原地快速格式化；目标 C/EFI/MSR/恢复/系统盘、Linux/macOS 等外部系统与未知/OEM 分区、可移动/动态盘已排除。";
+                let note = "未勾选时无法保存；清空不可恢复，请确认已备份重要数据。目标盘上其他可见 Windows 数据分区将原地快速格式化；目标 C/EFI/MSR/恢复/系统盘、Linux/macOS 等外部系统、旧 Windows、引导/隐藏/加密锁定分区、未知/OEM 分区、USB/可移动/动态/RAW 盘已排除。";
                 let note_lines =
                     widgets::wrap_lines(c, note, t.font_mini, W_BODY, inner_w2);
                 let block_h = pad

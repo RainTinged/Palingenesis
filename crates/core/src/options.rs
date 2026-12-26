@@ -3876,29 +3876,34 @@ mod tests {
             disks: vec![
                 DiskInfo {
                     index: 0,
+                    size: 1000,
                     style: PartStyle::Gpt,
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 1,
+                    size: 1000,
                     style: PartStyle::Gpt,
                     removable: true,
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 2,
+                    size: 1000,
                     style: PartStyle::Gpt,
                     parts: vec![mk_part(Some('W'))],
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 3,
+                    size: 1000,
                     style: PartStyle::Gpt,
                     parts: vec![mk_part(Some('D'))],
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 4,
+                    size: 1000,
                     style: PartStyle::Gpt,
                     parts: vec![mk_part(None)],
                     ..Default::default()
@@ -3906,6 +3911,7 @@ mod tests {
                 // 含 Linux 外部系统分区的磁盘：G9 也不能整盘清空。
                 DiskInfo {
                     index: 5,
+                    size: 1000,
                     style: PartStyle::Gpt,
                     parts: vec![PartInfo {
                         kind: PartKind::Other,
@@ -3915,11 +3921,21 @@ mod tests {
                     }],
                     ..Default::default()
                 },
+                // USB 外置硬盘通常 RemovableMedia=false，但总线是 USB，也必须保护。
+                DiskInfo {
+                    index: 6,
+                    size: 1000,
+                    style: PartStyle::Gpt,
+                    bus: crate::hw::BusKind::Usb,
+                    parts: vec![mk_part(Some('H'))],
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
+        // 磁盘 4 是无盘符隐藏数据分区：不能确认是普通数据盘，按保护处理。
         let ids = clearable_other_disks(&snap, Some('W'), 0, Some('X'), Some('C'));
-        assert_eq!(ids, vec![3, 4]);
+        assert_eq!(ids, vec![3]);
     }
 
     #[cfg(windows)]

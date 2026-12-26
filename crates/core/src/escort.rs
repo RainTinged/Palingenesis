@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::hw::{DiskInfo, PartInfo, PartKind, PartStyle, Snapshot};
+use crate::hw::{BusKind, DiskInfo, PartInfo, PartKind, PartStyle, Snapshot};
 
 /// 1 GB 余量（方案②预检：镜像 + payload + 1 GB）。
 pub const PLAN2_MARGIN_BYTES: u64 = 1024 * 1024 * 1024;
@@ -51,9 +51,14 @@ pub fn is_windows_filesystem(fs: &str) -> bool {
 
 /// 是否是“可安全全盘格式化的 Windows 数据分区”：
 /// 只接受 Windows 基本数据分区类型（GPT Basic Data / MBR 07/0B/0C 等），
-/// 拒绝 Linux/macOS/ChromeOS/BSD/OEM/未知分区，以及任何非 Windows 文件系统。
+/// 拒绝 Linux/macOS/ChromeOS/BSD/OEM/未知分区、已有 Windows 安装、活动引导分区、
+/// 无盘符隐藏分区、锁定/加密不可读分区，以及任何非 Windows 文件系统。
 pub fn is_wipeable_windows_data_partition(p: &PartInfo) -> bool {
-    if p.kind != PartKind::Data || p.foreign {
+    if p.kind != PartKind::Data || p.foreign || p.has_windows || p.active || p.locked {
+        return false;
+    }
+    // 只处理明确带盘符的可见数据分区；无盘符/隐藏卷可能是恢复、厂商、加密或外部系统数据。
+    if p.letter.is_none() {
         return false;
     }
     match p.fs.as_deref().map(str::trim) {
@@ -62,17 +67,24 @@ pub fn is_wipeable_windows_data_partition(p: &PartInfo) -> bool {
     }
 }
 
-/// 整盘清空的前置保护：布局读取失败/RAW、含 EFI/MSR/恢复/系统分区、
-/// 含外部系统分区（Linux/macOS 等）或未知/非 Windows 分区、含非 Windows 文件系统。
+/// 整盘清空的前置保护：布局读取失败/RAW/未知容量、USB/可移动/动态盘、
+/// 含 EFI/MSR/恢复/系统分区、含外部系统分区（Linux/macOS 等）或未知/非 Windows 分区、
+/// 含非 Windows 文件系统、已有 Windows 安装、活动引导分区、无盘符隐藏数据分区、锁定卷。
 pub fn disk_protected_from_full_wipe(d: &DiskInfo) -> bool {
     d.layout_failed
         || matches!(d.style, PartStyle::Raw | PartStyle::Unknown)
+        || d.bus == BusKind::Usb
+        || d.size == 0
         || d.parts.iter().any(|p| {
             p.foreign
+                || p.has_windows
+                || p.active
+                || p.locked
                 || matches!(
                     p.kind,
                     PartKind::Esp | PartKind::Msr | PartKind::Recovery | PartKind::System
                 )
+                || (p.kind == PartKind::Data && p.letter.is_none())
                 || p.fs
                     .as_deref()
                     .map(str::trim)
@@ -219,7 +231,12 @@ pub fn extra_partitions_on_target_disk(
     let Some(disk) = snap.disks.iter().find(|d| d.index == target_disk) else {
         return Vec::new();
     };
-    if disk.removable || disk.dynamic {
+    if disk.removable
+        || disk.dynamic
+        || disk.bus == BusKind::Usb
+        || disk.layout_failed
+        || matches!(disk.style, PartStyle::Raw | PartStyle::Unknown)
+    {
         return Vec::new();
     }
     disk.parts
@@ -1065,6 +1082,36 @@ mod tests {
                     fs: Some("btrfs".into()),
                     ..Default::default()
                 },
+                // 无盘符隐藏分区、活动引导分区、已有 Windows 安装分区都不能格式化。
+                PartInfo {
+                    number: 6,
+                    offset: 1800,
+                    size: 100,
+                    kind: PartKind::Data,
+                    letter: None,
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
+                PartInfo {
+                    number: 7,
+                    offset: 1900,
+                    size: 100,
+                    kind: PartKind::Data,
+                    active: true,
+                    letter: Some('H'),
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
+                PartInfo {
+                    number: 8,
+                    offset: 2000,
+                    size: 100,
+                    kind: PartKind::Data,
+                    has_windows: true,
+                    letter: Some('I'),
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
@@ -1084,6 +1131,7 @@ mod tests {
         };
         let data_disk = DiskInfo {
             index: 2,
+            size: 1000,
             style: PartStyle::Gpt,
             parts: vec![PartInfo {
                 number: 1,
@@ -1096,8 +1144,21 @@ mod tests {
             }],
             ..Default::default()
         };
+        let usb_disk = DiskInfo {
+            index: 3,
+            size: 1000,
+            style: PartStyle::Gpt,
+            bus: BusKind::Usb,
+            parts: data_disk.parts.clone(),
+            ..Default::default()
+        };
         let snap = Snapshot {
-            disks: vec![target.clone(), linux_disk.clone(), data_disk.clone()],
+            disks: vec![
+                target.clone(),
+                linux_disk.clone(),
+                data_disk.clone(),
+                usb_disk.clone(),
+            ],
             ..Default::default()
         };
         let extras = extra_partitions_on_target_disk(&snap, 0, Some(100), Some('C'), Some('C'));
@@ -1105,6 +1166,7 @@ mod tests {
         assert_eq!(extras[0].number, 3);
         assert!(disk_protected_from_full_wipe(&linux_disk));
         assert!(!disk_protected_from_full_wipe(&data_disk));
+        assert!(disk_protected_from_full_wipe(&usb_disk));
         assert!(disk_protected_from_full_wipe(&target));
         assert_eq!(capture_layout(&target).partitions.len(), 1);
         assert_eq!(capture_layout(&target).partitions[0].letter, Some('D'));
@@ -1112,5 +1174,22 @@ mod tests {
         assert!(protected.contains(&0));
         assert!(protected.contains(&1));
         assert!(!protected.contains(&2));
+        assert!(protected.contains(&3));
+        // 只有明确盘符、普通 Microsoft Basic Data、Windows 文件系统的 DATA 分区可清。
+        assert!(is_wipeable_windows_data_partition(
+            &data_disk.parts[0]
+        ));
+        let mut hidden = data_disk.parts[0].clone();
+        hidden.letter = None;
+        assert!(!is_wipeable_windows_data_partition(&hidden));
+        let mut boot = data_disk.parts[0].clone();
+        boot.active = true;
+        assert!(!is_wipeable_windows_data_partition(&boot));
+        let mut old_win = data_disk.parts[0].clone();
+        old_win.has_windows = true;
+        assert!(!is_wipeable_windows_data_partition(&old_win));
+        let mut locked = data_disk.parts[0].clone();
+        locked.locked = true;
+        assert!(!is_wipeable_windows_data_partition(&locked));
     }
 }

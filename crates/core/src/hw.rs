@@ -216,6 +216,9 @@ pub struct PartInfo {
     /// 非 Windows 分区（Linux ext4/swap/LVM、macOS APFS/HFS、ChromeOS、BSD、未知 OEM 等）。
     /// 全盘格式化时必须保护，不能当普通数据分区清空。
     pub foreign: bool,
+    /// 卷根下检测到 `Windows\System32\ntoskrnl.exe`（已有 Windows 安装，即使不是当前系统）。
+    /// 全盘格式化时必须保护，避免误毁双系统/旧 Windows。
+    pub has_windows: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2586,6 +2589,7 @@ fn attach_volumes(
             p.fs = v.fs.clone();
             p.free = v.free;
             p.total = v.total;
+            p.has_windows = v.has_windows;
             // fveapi 失败时读分区首扇区找 BitLocker 签名；仍失败保持 None
             p.bitlocker = v.bitlocker.or_else(|| fve_signature(disk, p.offset));
         } else if p.kind != PartKind::Msr {

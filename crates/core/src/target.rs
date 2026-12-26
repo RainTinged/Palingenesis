@@ -432,6 +432,7 @@ mod tests {
             locked,
             current: true,
             foreign: false,
+            has_windows: true,
         };
         let esp = PartInfo {
             offset: 0,

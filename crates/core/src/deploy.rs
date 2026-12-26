@@ -3749,6 +3749,7 @@ mod tests {
             locked,
             current: false,
             foreign: false,
+            has_windows: false,
         }
     }
 
