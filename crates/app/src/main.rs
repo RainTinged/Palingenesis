@@ -111,6 +111,10 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--postboot-ui") {
         std::process::exit(postboot_ui::run_postboot_ui());
     }
+    // 交互用户会话内探针：确认任务栏 Shell_TrayWnd 已创建（OOBE/首次登录动画结束后才 exit 0）。
+    if args.get(1).map(String::as_str) == Some("--postboot-shell-probe") {
+        std::process::exit(palingenesis_core::postboot_runtime::run_shell_probe());
+    }
     // 真实环境由 MiniNT 检测决定；--pe / --pe-task 不再是绕过门禁的演示开关。
     let winpe = palingenesis_core::env::is_winpe();
     #[cfg(debug_assertions)]

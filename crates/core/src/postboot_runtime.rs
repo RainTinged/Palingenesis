@@ -1680,14 +1680,21 @@ fn wait_for_interactive_desktop(
         ),
     );
     loop {
-        match desktop_ready_blocker() {
+        let blocker = desktop_ready_blocker().or_else(|| {
+            if shell_probe_ready() {
+                None
+            } else {
+                Some("活动会话的 Shell_TrayWnd 任务栏尚未创建/桌面外壳未就绪")
+            }
+        });
+        match blocker {
             None => {
                 ready_streak = ready_streak.saturating_add(1);
                 if ready_streak >= 3 {
                     paths.refresh_active_user_paths();
                     write_log(
                         paths,
-                        "交互桌面已稳定就绪（OOBE 已完成、真实用户 Profile + explorer.exe），继续启动通知条并执行收尾",
+                        "交互桌面已稳定就绪（OOBE 已完成、真实用户 Profile + explorer.exe + Shell_TrayWnd），继续启动通知条并执行收尾",
                     );
                     return true;
                 }
@@ -2067,48 +2074,32 @@ pub fn ui_desktop_wide() -> Vec<u16> {
         .collect()
 }
 
-/// 将非特权通知条 UI 注入当前交互用户会话（WTSQueryUserToken + DuplicateTokenEx + CreateProcessAsUserW）。
-/// 显式设置 lpDesktop=winsta0\default 并启用 SeTcbPrivilege 等特权；已有同名通知条窗口则跳过。
-pub fn spawn_ui_in_user_session() -> Result<(), String> {
+/// 以当前交互用户身份在 winsta0\default 启动一个小进程；`wait_ms=Some` 时等待退出码。
+fn spawn_in_user_session(args_line: &str, wait_ms: Option<u32>) -> Result<Option<u32>, String> {
     #[cfg(windows)]
     unsafe {
-        use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+        use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
         use windows::Win32::Security::{
             DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ALL_ACCESS,
         };
-        use windows::Win32::System::RemoteDesktop::{WTSQueryUserToken, WTSGetActiveConsoleSessionId};
+        use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
         use windows::Win32::System::Threading::{
-            CreateProcessAsUserW, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT,
-            PROCESS_INFORMATION, STARTUPINFOW,
+            CreateProcessAsUserW, GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+            CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
         };
-        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-        // 已有通知条窗口（例如新 SYSTEM worker 接管旧 worker）时不要重复注入。
-        let class_w: Vec<u16> = UI_WINDOW_CLASS
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        if FindWindowW(
-            windows::core::PCWSTR(class_w.as_ptr()),
-            windows::core::PCWSTR::null(),
-        )
-        .is_ok()
-        {
-            return Ok(());
-        }
         let session = WTSGetActiveConsoleSessionId();
         if session == u32::MAX {
             return Err("没有活动交互会话".into());
         }
-        // SYSTEM 令牌默认禁用这些特权；SeTcb 避免 UI 被创建到 SYSTEM 的错误桌面。
-        let priv_res = crate::enable_privileges(&[
+        // SYSTEM 令牌默认禁用这些特权；SeTcb 避免进程被创建到 SYSTEM 的错误桌面。
+        if let Err(e) = crate::enable_privileges(&[
             "SeTcbPrivilege",
             "SeAssignPrimaryTokenPrivilege",
             "SeIncreaseQuotaPrivilege",
-        ]);
-        if let Err(e) = &priv_res {
+        ]) {
             crate::log::warn(
                 "postboot",
-                &format!("启用注入 UI 所需特权失败（继续尝试）：{e}"),
+                &format!("启用会话注入所需特权失败（继续尝试）：{e}"),
             );
         }
         let mut token = HANDLE::default();
@@ -2127,7 +2118,7 @@ pub fn spawn_ui_in_user_session() -> Result<(), String> {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| WORKER_EXE.to_string());
-        let mut cmdline: Vec<u16> = format!("\"{exe}\" --postboot-ui")
+        let mut cmdline: Vec<u16> = format!("\"{exe}\" {args_line}")
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -2151,14 +2142,88 @@ pub fn spawn_ui_in_user_session() -> Result<(), String> {
             &si,
             &mut pi,
         );
-        // 保持 desktop_w 生命周期覆盖 CreateProcessAsUserW 调用。
         let _ = &mut desktop_w;
         let _ = CloseHandle(dup);
         ok.map_err(|e| format!("CreateProcessAsUserW 失败：{e}"))?;
         let _ = CloseHandle(pi.hThread);
-        let _ = CloseHandle(pi.hProcess);
-        let _ = LUID::default();
-        Ok(())
+        if let Some(ms) = wait_ms {
+            let mut code = 1u32;
+            if WaitForSingleObject(pi.hProcess, ms) == WAIT_OBJECT_0 {
+                let _ = GetExitCodeProcess(pi.hProcess, &mut code);
+            } else {
+                let _ = TerminateProcess(pi.hProcess, 1);
+            }
+            let _ = CloseHandle(pi.hProcess);
+            Ok(Some(code))
+        } else {
+            let _ = CloseHandle(pi.hProcess);
+            Ok(None)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (args_line, wait_ms);
+        Err("仅支持 Windows".into())
+    }
+}
+
+/// 以当前交互用户视角检查桌面外壳是否真正创建（任务栏窗口 Shell_TrayWnd）。
+/// 用户会话内运行，最多等 8 秒；退出码 0=任务栏已就绪，1=未就绪。
+pub fn run_shell_probe() -> i32 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+        let class_w: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            if FindWindowW(
+                windows::core::PCWSTR(class_w.as_ptr()),
+                windows::core::PCWSTR::null(),
+            )
+            .is_ok()
+            {
+                return 0;
+            }
+            if std::time::Instant::now() >= deadline {
+                return 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        1
+    }
+}
+
+/// 从 SYSTEM worker 注入会话探针，确认用户任务栏（Shell_TrayWnd）已经出现。
+fn shell_probe_ready() -> bool {
+    matches!(
+        spawn_in_user_session("--postboot-shell-probe", Some(12_000)),
+        Ok(Some(0))
+    )
+}
+
+/// 将非特权通知条 UI 注入当前交互用户会话（WTSQueryUserToken + DuplicateTokenEx + CreateProcessAsUserW）。
+/// 显式设置 lpDesktop=winsta0\default 并启用 SeTcbPrivilege 等特权；已有同名通知条窗口则跳过。
+pub fn spawn_ui_in_user_session() -> Result<(), String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+        // 已有通知条窗口（例如新 SYSTEM worker 接管旧 worker）时不要重复注入。
+        let class_w: Vec<u16> = UI_WINDOW_CLASS
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        if FindWindowW(
+            windows::core::PCWSTR(class_w.as_ptr()),
+            windows::core::PCWSTR::null(),
+        )
+        .is_ok()
+        {
+            return Ok(());
+        }
+        spawn_in_user_session("--postboot-ui", None).map(|_| ())
     }
     #[cfg(not(windows))]
     {
