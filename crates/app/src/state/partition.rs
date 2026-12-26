@@ -871,9 +871,8 @@ fn make_unalloc(disk: u32, offset: u64, size: u64) -> PtPart {
     }
 }
 
-/// 分区起始/结尾的对齐保留区（以及 GPT 备份表）通常只有 1–2 MiB。
-/// 这些空隙和 Windows 磁盘管理的「未分配空间」不是一回事，不能生成可选中的未分配行。
-/// 依据分区起始偏移推断对齐粒度（常见 1 MiB / 2 MiB），并限制在这个范围内。
+/// 分区对齐粒度（常见 1 MiB / 2 MiB），依据分区起始偏移推断并限制在这个范围内。
+/// 起始/分区之间的对齐空隙不是 Windows 磁盘管理里的「未分配空间」，不能生成可选中的行。
 fn align_slack_bytes(raw_parts: &[&PartInfo]) -> u64 {
     const MIN_SLACK: u64 = 1024 * 1024;
     const MAX_SLACK: u64 = 2 * 1024 * 1024;
@@ -896,6 +895,12 @@ fn align_slack_bytes(raw_parts: &[&PartInfo]) -> u64 {
     }
     g.clamp(MIN_SLACK, MAX_SLACK)
 }
+
+/// Windows 创建分区时会在磁盘末尾保留一段不可用区域：GPT 备份表（33 扇区）以及
+/// 为转换动态磁盘预留的约 1 MiB；再叠加分区末尾按对齐粒度向下取整的余量。
+/// 这段空间在 Windows 磁盘管理里不显示为未分配空间，因此尾部空隙要额外扣除它。
+/// 4Kn 扇区下 GPT 备份表约 132 KiB，这里留 256 KiB 余量。
+const TAIL_RESERVE_BYTES: u64 = 1024 * 1024 + 256 * 1024;
 
 fn derive_disk(
     d: &DiskInfo,
@@ -924,6 +929,11 @@ fn derive_disk(
             } else {
                 0
             };
+            let tail_slack = if has_parts {
+                slack.saturating_add(TAIL_RESERVE_BYTES)
+            } else {
+                0
+            };
             let mut cursor: u64 = 0;
             for p in raw_parts {
                 if p.offset > cursor && p.offset - cursor > slack {
@@ -942,7 +952,7 @@ fn derive_disk(
             let raw_uninit = d.parts.is_empty()
                 && matches!(d.style, PartStyle::Raw | PartStyle::Unknown);
             let tail = d.size.saturating_sub(cursor);
-            if !raw_uninit && tail > slack && tail > 0 {
+            if !raw_uninit && tail > tail_slack && tail > 0 {
                 parts.push(make_unalloc(d.index, cursor, tail));
             }
         }
@@ -3588,6 +3598,65 @@ mod tests {
             .map(|p| (p.offset, p.mb))
             .collect();
         assert_eq!(gaps, vec![(12 * MB, 4), (26 * MB, 174)]);
+    }
+
+    #[test]
+    fn derive_tail_reserve_is_not_unallocated() {
+        // 复刻截图里的 VMware 60 GB GPT 数据盘：MSR 1..17 MiB，D: 17..61438 MiB，
+        // 盘尾 2 MiB 是 Windows 的末尾保留区（对齐余量 + GPT 备份表 + 动态盘预留），
+        // 磁盘管理不把它当未分配空间。分区偏移 gcd = 1 MiB，不能因此只按 1 MiB 扣减。
+        let d = dk(
+            1,
+            PartStyle::Gpt,
+            61440,
+            vec![
+                pi(1, 1, 16, PartKind::Msr, true, None),
+                data_part(2, 17, 61421, Some('D'), 49000),
+            ],
+        );
+        let v = view_of(&[d], false);
+        let disk = v.disk(1).unwrap();
+        assert!(
+            disk.parts.iter().all(|p| !p.is_unalloc()),
+            "2 MiB 尾部保留区不应生成未分配行"
+        );
+        assert_eq!(disk.parts.len(), 2);
+        assert_eq!(v.unalloc_total_mb(), 0);
+
+        // 2 MiB 对齐时尾部结构性保留可达 3 MiB（对齐余量 + 1 MiB 预留），同样不应出现。
+        let aligned = dk(
+            2,
+            PartStyle::Gpt,
+            61443,
+            vec![
+                pi(1, 2, 16, PartKind::Msr, true, None),
+                data_part(2, 18, 61422, Some('E'), 49000),
+            ],
+        );
+        let va = view_of(&[aligned], false);
+        assert!(va
+            .disk(2)
+            .unwrap()
+            .parts
+            .iter()
+            .all(|p| !p.is_unalloc()));
+
+        // 超过保留区的尾部空隙仍是真实未分配空间。
+        let real = dk(
+            3,
+            PartStyle::Gpt,
+            61442,
+            vec![
+                pi(1, 1, 16, PartKind::Msr, true, None),
+                data_part(2, 17, 61421, Some('F'), 49000),
+            ],
+        );
+        let vr = view_of(&[real], false);
+        let dr = vr.disk(3).unwrap();
+        let un = dr.parts.last().unwrap();
+        assert!(un.is_unalloc());
+        assert_eq!(un.offset, 61438 * MB);
+        assert_eq!(un.mb, 4);
     }
 
     #[test]
