@@ -294,11 +294,18 @@ impl AppState {
             }
             let sig = palingenesis_core::hw::disk_signature(d.index);
             let id = palingenesis_core::escort::disk_stable_id(d, sig);
-            out.push((
-                d.index,
-                d.model.clone().unwrap_or_else(|| "未知型号".into()),
-                id,
-            ));
+            let letters: Vec<String> = d
+                .parts
+                .iter()
+                .filter_map(|x| x.letter)
+                .map(|c| format!("{}:", c.to_ascii_uppercase()))
+                .collect();
+            let drives = if letters.is_empty() {
+                "无盘符分区".to_string()
+            } else {
+                letters.join("、")
+            };
+            out.push((d.index, format!("磁盘 {}（{}）", d.index, drives), id));
         }
         // 目标物理盘上除系统/EFI/恢复/安装目标分区外的其他数据分区（例如同一块盘上的 D:）
         // 也属于“全盘格式化”应清空的范围；id 以 `part:` 开头，仅用于 UI 列出与确认，
@@ -311,25 +318,19 @@ impl AppState {
             target_vol,
             sys,
         );
-        let model = hw
-            .disks
-            .iter()
-            .find(|d| d.index == p.disk_index)
-            .and_then(|d| d.model.clone())
-            .unwrap_or_else(|| "未知型号".into());
         for e in extras {
             let letter = e
                 .letter
-                .map(|c| format!("{c}: "))
+                .map(|c| format!("{}: ", c.to_ascii_uppercase()))
                 .unwrap_or_default();
             let label = if e.label.trim().is_empty() {
                 format!("{letter}分区 {}", e.number)
             } else {
-                format!("{letter}分区 {} · {}", e.number, e.label.trim())
+                format!("{letter}分区 {}（{}）", e.number, e.label.trim())
             };
             out.push((
                 e.disk_index,
-                format!("{model} · {label}（目标盘其他分区）"),
+                format!("磁盘 {} · {label}（目标盘其他分区）", e.disk_index),
                 format!("part:{}:{}:{}", e.disk_index, e.number, e.offset),
             ));
         }

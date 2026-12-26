@@ -1655,7 +1655,7 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 let candidates = app.full_wipe_candidates();
                 let cands: Vec<String> = candidates
                     .iter()
-                    .map(|(idx, model, id)| format!("将清理：磁盘 {idx} · {model} · {id}"))
+                    .map(|(_, label, _)| format!("将清理：{label}"))
                     .collect();
                 let pad = px(12);
                 let chk_gap = px(25);
