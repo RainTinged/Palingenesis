@@ -1833,16 +1833,13 @@ pub fn cleanup_residue_paths(paths: &[PathBuf]) -> (Vec<String>, Vec<String>) {
 }
 
 /// 自销毁删除助手脚本：倒计时到期后由 worker 启动，先等待 worker 进程退出（最多约 30 秒），
-/// 再清理残留、逐项删除软件目录中除 `logs` 外的文件/子目录，最后调用 shutdown 重启。
-/// 日志/报告目录永久保留；删除不完全时保留一次性 RunOnce 重试项；脚本结束时删除本次临时脚本自身。
-pub fn self_delete_script(program_dir: &Path, protected_dirs: &[PathBuf], worker_pid: u32) -> String {
-    let pd_owned = program_dir.to_string_lossy().to_string();
-    let pd = pd_owned.trim_end_matches(['\\', '/']);
+/// 再把本工具创建过的目录整个递归删除（含 logs / RegBackup / libwim / pe-ok 等全部文件），
+/// 最后调用 shutdown 重启；删除不完全时保留一次性 RunOnce 重试项；脚本结束时删除临时脚本自身。
+pub fn self_delete_script(purge_dirs: &[PathBuf], worker_pid: u32) -> String {
     let mut s = String::new();
     s.push_str("@echo off\r\n");
     s.push_str("setlocal EnableExtensions\r\n");
     s.push_str(&format!("set \"WPID={worker_pid}\"\r\n"));
-    s.push_str(&format!("set \"PROGDIR={pd}\"\r\n"));
     s.push_str("set \"SELF=%~f0\"\r\n");
     s.push_str("set \"RETRY_SCRIPT=%TEMP%\\PalingenesisSelfDeleteRetry.cmd\"\r\n");
     // 等待 worker 进程退出：最多约 30 秒（60 × 500ms），避免重启杀死删除助手自身。
@@ -1855,39 +1852,33 @@ pub fn self_delete_script(program_dir: &Path, protected_dirs: &[PathBuf], worker
     s.push_str("ping 127.0.0.1 -n 1 -w 500 >nul\r\n");
     s.push_str("goto wait_worker\r\n");
     s.push_str(":worker_exited\r\n");
+    // 通知条 UI 进程也运行在 C:\ProgramData\Palingenesis\postboot.exe，不先结束会锁住文件导致整目录删不掉。
+    s.push_str("taskkill /F /IM postboot.exe >nul 2>&1\r\n");
     s.push_str("schtasks /Delete /TN \"\\PalingenesisPostBootWorker\" /F >nul 2>&1\r\n");
     s.push_str("schtasks /Delete /TN \"\\Palingenesis\\PostBootWorker\" /F >nul 2>&1\r\n");
     s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisFirstLogon /f >nul 2>&1\r\n");
     s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisClearAutoLogon /f >nul 2>&1\r\n");
-    // 清理 ProgramData 中的 SYSTEM 引导程序本体（state/logs 永久保留）
-    s.push_str("del /f /q \"C:\\ProgramData\\Palingenesis\\postboot.exe\" >nul 2>&1\r\n");
-    s.push_str("del /f /q \"C:\\ProgramData\\Palingenesis\\bootstrap.cmd\" >nul 2>&1\r\n");
-    s.push_str("del /f /q \"C:\\ProgramData\\Palingenesis\\postboot-task.xml\" >nul 2>&1\r\n");
-    for p in protected_dirs {
+    s.push_str("set \"LEFT=0\"\r\n");
+    for p in purge_dirs {
+        let clean = p
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .replace(['\r', '\n'], "");
+        if clean.is_empty() {
+            continue;
+        }
         s.push_str(&format!(
-            "rem keep protected: {}\r\n",
-            p.display().to_string().replace(['\r', '\n'], "")
+            "if exist \"{clean}\" rd /s /q \"{clean}\" >nul 2>&1\r\n"
         ));
+        s.push_str(&format!("if exist \"{clean}\" set \"LEFT=1\"\r\n"));
     }
-    // 逐项删除程序目录下除 logs 以外的子目录/文件；绝不对整个 program_dir 做 rd /s /q。
-    s.push_str("for /d %%D in (\"%PROGDIR%\\*\") do (\r\n");
-    s.push_str("  if /I not \"%%~nxD\"==\"logs\" rd /s /q \"%%D\" >nul 2>&1\r\n");
-    s.push_str(")\r\n");
-    s.push_str("for %%F in (\"%PROGDIR%\\*\") do (\r\n");
-    s.push_str("  if /I not \"%%~nxF\"==\"logs\" del /f /q \"%%F\" >nul 2>&1\r\n");
-    s.push_str(")\r\n");
-    s.push_str("if exist \"%PROGDIR%\\logs\" (\r\n");
-    s.push_str("  rem logs directory is permanently preserved\r\n");
-    s.push_str(")\r\n");
-    // 若仍残留除 logs 以外的条目，记录一次性 RunOnce 重试（重试脚本也保留 logs）。
-    s.push_str("dir /b /a \"%PROGDIR%\" 2>nul | findstr /V /I /X \"logs\" >nul 2>&1\r\n");
-    s.push_str("if errorlevel 1 goto cleanup_ok\r\n");
+    s.push_str("if \"%LEFT%\"==\"1\" goto retry_cleanup\r\n");
+    s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisSelfDeleteRetry /f >nul 2>&1\r\n");
+    s.push_str("del /f /q \"%RETRY_SCRIPT%\" >nul 2>&1\r\n");
+    s.push_str("goto reboot\r\n");
+    s.push_str(":retry_cleanup\r\n");
     s.push_str("copy /y \"%SELF%\" \"%RETRY_SCRIPT%\" >nul 2>&1\r\n");
     s.push_str("reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisSelfDeleteRetry /t REG_SZ /d \"cmd.exe /c call \\\"%RETRY_SCRIPT%\\\"\" /f >nul 2>&1\r\n");
-    s.push_str("goto reboot\r\n");
-    s.push_str(":cleanup_ok\r\n");
-    s.push_str("reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\" /v PalingenesisSelfDeleteRetry /f >nul 2>&1\r\n");
-    s.push_str("if exist \"%PROGDIR%\" rd \"%PROGDIR%\" >nul 2>&1\r\n");
     s.push_str(":reboot\r\n");
     s.push_str("rem 删除失败也继续尝试重启；重启由删除助手完成，worker 已退出。\r\n");
     s.push_str("shutdown /r /t 0 /f\r\n");
@@ -2355,23 +2346,25 @@ mod tests {
         // 幂等：再次清理不报错
         let (removed2, _) = cleanup_residue_paths(&[temp, payload]);
         assert!(removed2.is_empty());
-        let script = self_delete_script(&dir.join("app"), &[logs.clone(), report.clone()], 4321);
+        let app = dir.join("app");
+        let purge = vec![app.clone(), dir.join("store/Palingenesis"), logs.parent().unwrap().to_path_buf()];
+        let script = self_delete_script(&purge, 4321);
         assert!(script.contains("PostBootWorker"));
-        assert!(script.contains("keep protected"));
-        assert!(!script.contains(&format!("rd /s /q \"{}\"", logs.display())));
-        // 等待 worker PID 退出、保留 logs、由删除助手重启、清理临时脚本自身。
+        // 整个目录（含 logs/RegBackup/运行库等）都要在 worker 退出后递归删除。
+        for p in &purge {
+            let clean = p.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+            assert!(script.contains(&format!("if exist \"{clean}\" rd /s /q \"{clean}\" >nul 2>&1")));
+        }
+        assert!(!script.contains("keep protected"));
+        assert!(!script.contains("logs directory is permanently preserved"));
+        // 等待 worker PID 退出、由删除助手重启、失败时记录 RunOnce 重试、清理临时脚本自身。
         assert!(script.contains("set \"WPID=4321\""));
         assert!(script.contains("tasklist /FI \"PID eq %WPID%\""));
+        assert!(script.contains("taskkill /F /IM postboot.exe"));
         assert!(script.contains("goto wait_worker"));
         assert!(script.contains("shutdown /r /t 0 /f"));
         assert!(script.contains("PalingenesisSelfDeleteRetry"));
-        assert!(script.contains("if /I not \"%%~nxD\"==\"logs\""));
         assert!(script.contains("del /f /q \"%SELF%\""));
-        let app = dir.join("app");
-        assert!(
-            !script.contains(&format!("rd /s /q \"{}\"", app.display())),
-            "绝不能对 program_dir 整个 rd /s /q"
-        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

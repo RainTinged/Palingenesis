@@ -783,6 +783,24 @@ fn cleanup_residue_attempt(paths: &RuntimePaths) -> Vec<String> {
             failures.push(format!("移除 SetupComplete 标记块失败：{err}"));
         }
     }
+    // 2.5 移除/还原本工具写入的 unattend.xml 收尾入口。
+    let unattend = paths
+        .target_root
+        .join("Windows")
+        .join("Panther")
+        .join("unattend.xml");
+    if let Ok(text) = std::fs::read_to_string(&unattend) {
+        if text.contains(crate::options::POSTBOOT_UNATTEND_MARKER) {
+            let bak = unattend.with_file_name("unattend.xml.palingenesis-bak");
+            if bak.is_file() {
+                if std::fs::copy(&bak, &unattend).is_ok() {
+                    let _ = std::fs::remove_file(&bak);
+                }
+            } else if let Err(e) = std::fs::remove_file(&unattend) {
+                failures.push(format!("移除 unattend.xml 收尾入口失败：{e}"));
+            }
+        }
+    }
     // 3) 临时脚本/payload 副本/凭据暂存/备份/PE 残留/临时目录（日志/报告受保护）
     let mut candidates = vec![
         paths.target_root.join("Palingenesis").join("rescue"),
@@ -804,11 +822,22 @@ fn cleanup_residue_attempt(paths: &RuntimePaths) -> Vec<String> {
             .join("Palingenesis")
             .join("postboot-task.xml"),
     ];
+    let target_pal = paths.target_root.join("Palingenesis");
     if let Some(s) = &paths.store_root {
-        candidates.push(s.join("Palingenesis").join("payload"));
-        candidates.push(s.join("Palingenesis").join("boot"));
-        candidates.push(s.join("Palingenesis").join("drivers"));
-        candidates.push(s.join("Palingenesis").join("palingenesis.exe"));
+        let store_pal = s.join("Palingenesis");
+        let same_as_target = store_pal
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&target_pal.to_string_lossy());
+        if !same_as_target {
+            // 存储分区上的 Palingenesis 整个目录（含 logs/RegBackup/libwim/pe-ok 等）一并销毁；
+            // 目标盘 C:\Palingenesis 还要留给后面的 FinalReport，待自删除助手再整目录移除。
+            candidates.push(store_pal);
+        } else {
+            candidates.push(store_pal.join("payload"));
+            candidates.push(store_pal.join("boot"));
+            candidates.push(store_pal.join("drivers"));
+            candidates.push(store_pal.join("palingenesis.exe"));
+        }
     }
     for c in &candidates {
         if is_protected_residue_path(c) {
@@ -1335,16 +1364,59 @@ pub fn retry_bootstrap_if_needed() -> bool {
     false
 }
 
-/// 生成独立删除助手脚本并启动（worker 退出后由助手删除软件本体、保留日志与报告并重启）。
+fn volume_root_path(vol: &str) -> Option<PathBuf> {
+    let c = vol
+        .trim()
+        .chars()
+        .next()
+        .filter(|c| c.is_ascii_alphabetic())?
+        .to_ascii_uppercase();
+    Some(PathBuf::from(format!("{c}:\\")))
+}
+
+/// 自销毁要整个删除的目录集合：ProgramData、C:\Palingenesis、存储盘 Palingenesis、
+/// 用户目录 Palingenesis（全部含日志/备份/运行库/临时文件，不留残骸）。
+fn self_delete_purge_dirs(state: &PostbootState, paths: &RuntimePaths) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    let mut push = |p: PathBuf| {
+        let raw = p
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let key = raw.to_ascii_lowercase();
+        if !keys.contains(&key) {
+            keys.push(key);
+            out.push(PathBuf::from(raw));
+        }
+    };
+    push(paths.program_data.clone());
+    push(paths.program_dir.clone());
+    push(paths.target_root.join("Palingenesis"));
+    if let Some(s) = &paths.store_root {
+        push(s.join("Palingenesis"));
+    }
+    if let Some(root) = volume_root_path(&state.plan.store_vol) {
+        push(root.join("Palingenesis"));
+    }
+    if let Some(u) = &paths.user_logs {
+        if let Some(p) = u.parent() {
+            push(p.to_path_buf());
+        }
+    }
+    out
+}
+
+/// 生成独立删除助手脚本并启动（worker 退出后由助手把全部 Palingenesis 目录整个删除并重启）。
 pub fn spawn_self_delete(state: &PostbootState, paths: &RuntimePaths) -> Result<String, String> {
     if !state.can_destroy_or_cleanup() {
         return Err("日志回写未校验通过，禁止自销毁".into());
     }
-    let script = self_delete_script(
-        &paths.program_dir,
-        &[paths.logs_dir.clone(), paths.final_report.clone()],
-        std::process::id(),
-    );
+    let purge_dirs = self_delete_purge_dirs(state, paths);
+    let script = self_delete_script(&purge_dirs, std::process::id());
     let p = std::env::temp_dir().join(format!("pal-selfdelete-{}.cmd", state.attempt));
     std::fs::write(&p, script.as_bytes()).map_err(|e| format!("写删除助手失败：{e}"))?;
     let mut c = std::process::Command::new(crate::system32("cmd.exe"));
@@ -1402,10 +1474,11 @@ fn start_ui_with_retry(
 
 /// 桌面尚未就绪的原因；None 表示真正进入用户桌面。
 ///
-/// `expect_oobe=true`（非无人值守）时额外要求官方 `OOBEComplete()==true`：
-/// 否则 Windows 11 OOBE 的“海内存知己 / 正在准备”阶段可能出现真实用户 Profile 与
-/// explorer.exe，从而被误判成桌面已就绪、提前收尾重启。
-fn desktop_ready_blocker(expect_oobe: bool) -> Option<&'static str> {
+/// 无论是否开启无人值守，都必须等官方 `OOBEComplete()==true`：
+/// Windows 11 即使 SkipMachineOOBE/SkipUserOOBE 无人值守，前面仍有“海内存知己 /
+/// 正在准备”等待阶段，而且该阶段可能出现真实用户 Profile 与 explorer.exe；
+/// 只按 Profile + explorer 判断会在 OOBE 还没结束时就提前收尾并重启。
+fn desktop_ready_blocker() -> Option<&'static str> {
     let session = active_console_session();
     if session == u32::MAX {
         return Some("没有活动控制台会话");
@@ -1417,14 +1490,12 @@ fn desktop_ready_blocker(expect_oobe: bool) -> Option<&'static str> {
     if matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
         return Some("活动会话仍是 SYSTEM/服务账户");
     }
-    if expect_oobe {
-        match oobe_is_complete() {
-            Some(false) => return Some("OOBE 尚未完成（OOBEComplete=false）"),
-            Some(true) => {}
-            None => {
-                if !setup_image_state_complete() {
-                    return Some("Windows Setup 映像状态尚未完成");
-                }
+    match oobe_is_complete() {
+        Some(false) => return Some("OOBE 尚未完成（OOBEComplete=false）"),
+        Some(true) => {}
+        None => {
+            if !setup_image_state_complete() {
+                return Some("Windows Setup 映像状态尚未完成");
             }
         }
     }
@@ -1439,19 +1510,33 @@ fn desktop_ready_blocker(expect_oobe: bool) -> Option<&'static str> {
         return Some("活动 Profile 仍是 OOBE/系统临时账户");
     }
     let session_filter = format!("SESSION eq {session}");
-    let explorer = run_cmd(
+    let procs = run_cmd(
         "tasklist.exe",
-        &[
-            "/FI",
-            "IMAGENAME eq explorer.exe",
-            "/FI",
-            &session_filter,
-            "/NH",
-        ],
+        &["/FI", &session_filter, "/FO", "CSV", "/NH"],
     )
-    .map(|out| out.to_ascii_lowercase().contains("explorer.exe"))
-    .unwrap_or(false);
-    if !explorer {
+    .map(|out| out.to_ascii_lowercase())
+    .unwrap_or_default();
+    if procs.is_empty() {
+        return Some("读取活动会话进程列表失败");
+    }
+    // Windows 11 首次登录还会显示“海内存知己 / 正在准备 Windows”：
+    // 即使 OOBEComplete 已为 true / 无人值守自动登录，FirstLogonAnim.exe 仍会盖住桌面，
+    // 必须等它（以及残留 OOBE 进程）退出后再弹通知条、执行收尾。
+    for (exe, reason) in [
+        (
+            "firstlogonanim.exe",
+            "首次登录动画/“准备 Windows”画面仍未结束（FirstLogonAnim.exe）",
+        ),
+        ("oobeshellhost.exe", "OOBE 界面仍在运行（OobeShellHost.exe）"),
+        ("msoobe.exe", "OOBE 仍在运行（msoobe.exe）"),
+        ("oobeldr.exe", "OOBE 仍在运行（oobeldr.exe）"),
+        ("windeploy.exe", "Windows Setup/OOBE 仍在运行（windeploy.exe）"),
+    ] {
+        if procs.contains(exe) {
+            return Some(reason);
+        }
+    }
+    if !procs.contains("explorer.exe") {
         return Some("活动会话尚未启动 explorer.exe");
     }
     None
@@ -1460,7 +1545,6 @@ fn desktop_ready_blocker(expect_oobe: bool) -> Option<&'static str> {
 /// 等待交互桌面真正就绪：连续 3 次（约 2 秒）校验通过才算稳定，避免 OOBE 壳/桌面切换瞬间误判。
 fn wait_for_interactive_desktop(
     paths: &mut RuntimePaths,
-    expect_oobe: bool,
     max_wait: std::time::Duration,
 ) -> bool {
     let deadline = std::time::Instant::now() + max_wait;
@@ -1468,17 +1552,10 @@ fn wait_for_interactive_desktop(
     let mut last_reason: Option<(std::time::Instant, &'static str)> = None;
     write_log(
         paths,
-        &format!(
-            "SYSTEM worker 已启动，等待交互桌面真正就绪（模式={}）…",
-            if expect_oobe {
-                "含 OOBE，必须 OOBEComplete=true"
-            } else {
-                "无人值守，直接等真实桌面"
-            }
-        ),
+        "SYSTEM worker 已启动，等待交互桌面真正就绪（必须 OOBEComplete=true + 真实用户 + explorer.exe）…",
     );
     loop {
-        match desktop_ready_blocker(expect_oobe) {
+        match desktop_ready_blocker() {
             None => {
                 ready_streak = ready_streak.saturating_add(1);
                 if ready_streak >= 3 {
@@ -1564,12 +1641,8 @@ pub fn worker_main() -> i32 {
         ]) {
             write_log(&paths, &format!("启用收尾所需特权失败（继续尝试）：{e}"));
         }
-        let expect_oobe = !state.plan.unattended;
-        if !wait_for_interactive_desktop(
-            &mut paths,
-            expect_oobe,
-            std::time::Duration::from_secs(6 * 60 * 60),
-        ) {
+        // 无人值守同样要经过 OOBE 等待画面，不能跳过 OOBEComplete 门禁。
+        if !wait_for_interactive_desktop(&mut paths, std::time::Duration::from_secs(6 * 60 * 60)) {
             return 0;
         }
     }
@@ -2443,6 +2516,32 @@ mod tests {
     fn current_user_sid_reads_real_process_token() {
         let sid = current_user_sid().expect("读取当前进程令牌 SID 失败");
         assert!(sid.starts_with("S-1-"), "SID 格式异常：{sid}");
+    }
+
+    #[test]
+    fn self_delete_purges_entire_palingenesis_folders() {
+        let (base, paths) = temp_paths("purge");
+        let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(
+            InstallOptions::default(),
+        )));
+        st.plan.store_vol = "D:".into();
+        let dirs = self_delete_purge_dirs(&st, &paths);
+        let names: Vec<String> = dirs.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(dirs.contains(&paths.program_data));
+        assert!(dirs.contains(&paths.target_root.join("Palingenesis")));
+        assert!(dirs.contains(&paths.store_root.clone().unwrap().join("Palingenesis")));
+        assert!(dirs.contains(&paths.user_logs.as_ref().unwrap().parent().unwrap().to_path_buf()));
+        assert!(names.iter().any(|s| s.eq_ignore_ascii_case("D:\\Palingenesis")));
+        assert_eq!(
+            dirs.iter()
+                .filter(|p| p
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&paths.program_data.to_string_lossy()))
+                .count(),
+            1,
+            "重复路径应去重"
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
