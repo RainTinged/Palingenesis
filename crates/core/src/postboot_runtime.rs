@@ -902,12 +902,35 @@ pub fn run_escort_wipe(state: &mut PostbootState, paths: &RuntimePaths, simulate
         state.escort_stage = StagePhase::Failed;
         return (TaskStatus::Failed, format!("escort 校验失败，清盘前中止：{e}"));
     }
-    if state.plan.escort_disk_ids.is_empty() {
+    let snap = crate::hw::probe();
+    let signatures = |i: u32| crate::hw::disk_signature(i);
+    // 目标物理盘上的其他数据分区（同盘 D 等）：不能对整盘 clean（会连同新系统 C 一起销毁），
+    // 但“全盘格式化”必须把它们同样格式化清空。按运行期盘符/当前系统分区重新识别。
+    let target_disk_idx = snap
+        .disks
+        .iter()
+        .find(|d| {
+            d.parts
+                .iter()
+                .any(|p| p.current || p.letter.is_some_and(|c| c.eq_ignore_ascii_case(&'C')))
+        })
+        .map(|d| d.index)
+        .unwrap_or(state.plan.target_disk);
+    let target_vol = state.plan.target_vol.trim().chars().next();
+    let sys_drive = std::env::var("SystemDrive")
+        .ok()
+        .and_then(|s| s.chars().next());
+    let target_extras = escort::extra_partitions_on_target_disk(
+        &snap,
+        target_disk_idx,
+        None,
+        target_vol,
+        sys_drive,
+    );
+    if state.plan.escort_disk_ids.is_empty() && target_extras.is_empty() {
         state.escort_stage = StagePhase::Skipped;
         return (TaskStatus::Skipped, "未持久化清盘目标磁盘标识，安全跳过".into());
     }
-    let snap = crate::hw::probe();
-    let signatures = |i: u32| crate::hw::disk_signature(i);
     // 护航允许用户显式确认软件/存储所在盘：只有当该盘确实在 escort_disk_ids 中时，
     // 才不因盘符把它加入保护；目标 C/系统/EFI/恢复/可移动盘仍永远排除。
     let letter_explicitly_confirmed = |letter: char| {
@@ -937,16 +960,20 @@ pub fn run_escort_wipe(state: &mut PostbootState, paths: &RuntimePaths, simulate
     }
     let protected = escort::protected_disk_indices_with_ids(
         &snap,
-        state.plan.target_disk,
+        target_disk_idx,
         &letters,
         &state.plan.protected_disk_ids,
         &signatures,
     );
-    let sel = escort::select_g9_targets(&snap, &state.plan.escort_disk_ids, &protected, &signatures);
+    let sel = if state.plan.escort_disk_ids.is_empty() {
+        escort::G9Selection::default()
+    } else {
+        escort::select_g9_targets(&snap, &state.plan.escort_disk_ids, &protected, &signatures)
+    };
     for s in &sel.skipped {
         write_log(paths, &format!("全盘护航跳过：{}（{}）", s.id, s.reason));
     }
-    if sel.selected.is_empty() {
+    if sel.selected.is_empty() && target_extras.is_empty() {
         state.escort_stage = StagePhase::Skipped;
         write_log(
             paths,
@@ -968,20 +995,54 @@ pub fn run_escort_wipe(state: &mut PostbootState, paths: &RuntimePaths, simulate
             ),
         );
     }
+    for p in &target_extras {
+        write_log(
+            paths,
+            &format!(
+                "全盘护航将格式化目标盘其他分区：磁盘 {} 分区 {}{}",
+                p.disk_index,
+                p.number,
+                p.letter
+                    .map(|c| format!("（{c}:）"))
+                    .unwrap_or_default()
+            ),
+        );
+    }
     // 清盘前记录原分区布局（按原布局重建分区/文件系统后拷回软件）。
     state.escort_layouts = sel.selected.iter().map(escort::capture_layout).collect();
     state.escort_stage = StagePhase::WipeStarted;
     let _ = save_state(&paths.state_file, state);
     let ids: Vec<u32> = sel.selected.iter().map(|d| d.index).collect();
     if !simulate {
-        let r = crate::partition::run_script(&escort::wipe_script(&ids));
-        if !r.ok {
-            state.escort_stage = StagePhase::Failed;
-            return (TaskStatus::Failed, format!("清盘失败，保留 escort 与日志：{}", r.detail));
+        if !ids.is_empty() {
+            let r = crate::partition::run_script(&escort::wipe_script(&ids));
+            if !r.ok {
+                state.escort_stage = StagePhase::Failed;
+                return (TaskStatus::Failed, format!("清盘失败，保留 escort 与日志：{}", r.detail));
+            }
+        }
+        if !target_extras.is_empty() {
+            let script =
+                escort::target_extra_partitions_wipe_script(target_disk_idx, &target_extras);
+            let r = crate::partition::run_script(&script);
+            if !r.ok {
+                state.escort_stage = StagePhase::Failed;
+                return (
+                    TaskStatus::Failed,
+                    format!("格式化目标盘其他分区失败，保留 escort 与日志：{}", r.detail),
+                );
+            }
         }
     }
     state.escort_stage = StagePhase::WipeDone;
-    (TaskStatus::Done, format!("已格式化 {} 块其他盘", ids.len()))
+    let mut parts_msg = format!("已格式化 {} 块其他盘", ids.len());
+    if !target_extras.is_empty() {
+        parts_msg.push_str(&format!(
+            "，并格式化目标盘 {} 个数据分区",
+            target_extras.len()
+        ));
+    }
+    (TaskStatus::Done, parts_msg)
 }
 
 pub fn run_escort_restore(state: &mut PostbootState, paths: &RuntimePaths) -> (TaskStatus, String) {

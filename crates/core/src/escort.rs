@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::hw::{DiskInfo, Snapshot};
+use crate::hw::{DiskInfo, PartKind, Snapshot};
 
 /// 1 GB 余量（方案②预检：镜像 + payload + 1 GB）。
 pub const PLAN2_MARGIN_BYTES: u64 = 1024 * 1024 * 1024;
@@ -140,6 +140,89 @@ pub fn select_g9_targets(
 /// 清空选中磁盘的 diskpart 脚本（只 select + clean，不重建分区）。
 pub fn g9_wipe_script(disk_index: u32) -> String {
     format!("select disk {disk_index}\r\nclean\r\n")
+}
+
+/// 目标物理磁盘上除系统/EFI/MSR/恢复分区及本次安装目标分区之外的其他数据分区。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraPartition {
+    pub disk_index: u32,
+    pub number: u32,
+    pub offset: u64,
+    pub size: u64,
+    pub letter: Option<char>,
+    pub fs: String,
+    pub label: String,
+}
+
+/// 枚举目标物理盘上可随“全盘格式化”一并清理的其他数据分区（同盘 D 等分区）。
+/// 当前系统分区、目标分区、EFI/MSR/恢复分区、含 C/系统盘符的保护区永远排除。
+pub fn extra_partitions_on_target_disk(
+    snap: &Snapshot,
+    target_disk: u32,
+    target_offset: Option<u64>,
+    target_vol: Option<char>,
+    sys_drive: Option<char>,
+) -> Vec<ExtraPartition> {
+    let Some(disk) = snap.disks.iter().find(|d| d.index == target_disk) else {
+        return Vec::new();
+    };
+    if disk.removable || disk.dynamic {
+        return Vec::new();
+    }
+    disk.parts
+        .iter()
+        .filter(|p| {
+            if p.current {
+                return false;
+            }
+            if matches!(p.kind, PartKind::Esp | PartKind::Msr | PartKind::Recovery) {
+                return false;
+            }
+            if target_offset.is_some_and(|off| p.offset == off) {
+                return false;
+            }
+            if p.letter.is_some_and(|c| {
+                c.eq_ignore_ascii_case(&'C')
+                    || target_vol.is_some_and(|t| c.eq_ignore_ascii_case(&t))
+                    || sys_drive.is_some_and(|s| c.eq_ignore_ascii_case(&s))
+            }) {
+                return false;
+            }
+            true
+        })
+        .map(|p| ExtraPartition {
+            disk_index: disk.index,
+            number: p.number,
+            offset: p.offset,
+            size: p.size,
+            letter: p.letter,
+            fs: p.fs.clone().unwrap_or_default(),
+            label: p.label.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// 格式化目标盘上指定其他数据分区的 diskpart 脚本（保留分区/盘符，仅快速格式化清空数据）。
+pub fn target_extra_partitions_wipe_script(disk_index: u32, parts: &[ExtraPartition]) -> String {
+    let mut s = format!("select disk {disk_index}\r\n");
+    for p in parts {
+        let fs = match p.fs.trim().to_ascii_lowercase().as_str() {
+            "exfat" => "exfat",
+            "fat32" => "fat32",
+            _ => "ntfs",
+        };
+        let label = p
+            .label
+            .trim()
+            .replace(['"', '\r', '\n'], "");
+        s.push_str(&format!("select partition {}\r\n", p.number));
+        s.push_str(&format!("format fs={fs} quick"));
+        if !label.is_empty() {
+            s.push_str(&format!(" label=\"{label}\""));
+        }
+        s.push_str("\r\n");
+    }
+    s
 }
 
 /// 方案②预检输入。
@@ -824,5 +907,58 @@ mod tests {
         assert!(s.contains("select disk 3\r\nclean"));
         assert!(!s.contains("select disk 0"));
         assert!(!s.contains("select disk 2"));
+    }
+
+    #[test]
+    fn target_disk_extra_partitions_exclude_protected_and_system_parts() {
+        let disk = DiskInfo {
+            index: 0,
+            model: Some("System".into()),
+            size: 2000,
+            style: PartStyle::Gpt,
+            parts: vec![
+                PartInfo {
+                    number: 1,
+                    offset: 0,
+                    size: 100,
+                    kind: PartKind::Esp,
+                    ..Default::default()
+                },
+                PartInfo {
+                    number: 2,
+                    offset: 100,
+                    size: 800,
+                    kind: PartKind::System,
+                    letter: Some('C'),
+                    current: true,
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
+                PartInfo {
+                    number: 3,
+                    offset: 900,
+                    size: 1000,
+                    kind: PartKind::Data,
+                    letter: Some('D'),
+                    label: Some("新加卷".into()),
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let snap = Snapshot {
+            disks: vec![disk],
+            ..Default::default()
+        };
+        let extras = extra_partitions_on_target_disk(&snap, 0, Some(100), Some('C'), Some('C'));
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].number, 3);
+        assert_eq!(extras[0].letter, Some('D'));
+        let script = target_extra_partitions_wipe_script(0, &extras);
+        assert!(script.contains("select disk 0\r\nselect partition 3\r\nformat fs=ntfs quick"));
+        assert!(script.contains("label=\"新加卷\""));
+        assert!(!script.contains("select partition 2"));
+        assert!(!script.contains("select partition 1"));
     }
 }

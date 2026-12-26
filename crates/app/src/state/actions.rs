@@ -1783,4 +1783,57 @@ mod adv_confirm_tests {
         s.do_action(Action::AdvToggle(ADV_T_FULL_WIPE));
         assert!(!s.adv_full_wipe && !s.adv_full_wipe_ok);
     }
+
+    #[test]
+    fn full_wipe_includes_extra_data_partition_on_target_disk() {
+        use palingenesis_core::hw::{DiskInfo, PartInfo, PartKind, PartStyle, Snapshot};
+        let mut s = AppState::new(Ctx::Desktop);
+        s.parts = vec![fake_part(0, 'C', true, "NTFS")];
+        s.part_sel = 0;
+        s.hw = Some(std::sync::Arc::new(Snapshot {
+            disks: vec![DiskInfo {
+                index: 0,
+                model: Some("System".into()),
+                size: 2000,
+                style: PartStyle::Gpt,
+                parts: vec![
+                    PartInfo {
+                        number: 1,
+                        offset: 0,
+                        size: 800,
+                        kind: PartKind::System,
+                        letter: Some('C'),
+                        current: true,
+                        fs: Some("NTFS".into()),
+                        ..Default::default()
+                    },
+                    PartInfo {
+                        number: 2,
+                        offset: 900,
+                        size: 1000,
+                        kind: PartKind::Data,
+                        letter: Some('D'),
+                        label: Some("Data".into()),
+                        fs: Some("NTFS".into()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        assert!(s.full_wipe_available());
+        let cands = s.full_wipe_candidates();
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].0, 0);
+        assert_eq!(cands[0].2, "part:0:2:900");
+        assert!(cands[0].1.contains("D:"));
+        s.do_action(Action::AdvToggle(ADV_T_FULL_WIPE));
+        s.do_action(Action::AdvToggle(ADV_T_FULL_WIPE_OK));
+        let opt = s.build_install_options();
+        assert!(opt.full_disk_wipe);
+        // 同盘分区不能进入整盘 clean 列表，只能由运行期原地快速格式化。
+        assert!(opt.escort_disk_ids.is_empty());
+        assert!(!opt.escort_source_dir.is_empty());
+    }
 }

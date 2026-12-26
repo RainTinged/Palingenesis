@@ -1579,9 +1579,9 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             // 全盘清理软件护航（显式确认不可恢复）
             let fw_ok = app.full_wipe_available();
             let fw_desc = if fw_ok {
-                "清空目标盘以外的其他磁盘；先从 C 盘护航本软件（含 Tools/配置），清盘后按原布局重建并拷回。不可恢复。"
+                "清空目标盘上除系统/EFI/恢复分区外的其他数据分区，以及其他固定磁盘；先从 C 盘护航本软件（含 Tools/配置），清盘后按原布局重建并拷回。不可恢复。"
             } else {
-                "当前没有可护航清理的其他磁盘（已排除目标/C/EFI/恢复/系统盘和可移动盘）。"
+                "当前没有可护航清理的其他磁盘或数据分区（已排除目标/C/EFI/恢复/系统盘和可移动盘）。"
             };
             py = adv_toggle_card(
                 app,
@@ -1592,7 +1592,7 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 pane_w,
                 "全盘清理软件护航",
                 fw_desc,
-                if fw_ok { "不可恢复" } else { "无其他磁盘" },
+                if fw_ok { "不可恢复" } else { "无清理目标" },
                 if fw_ok { 3 } else { 0 },
                 app.adv_full_wipe && fw_ok,
                 ADV_T_FULL_WIPE,
@@ -1611,13 +1611,13 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 let lh = c.measure("国", t.font_caption, W_BODY).cy;
                 let mini_lh = c.measure("国", t.font_mini, W_BODY).cy;
                 let title_text =
-                    "我已确认：清空以下其他磁盘，并先从 C 护航软件（清盘后拷回）";
+                    "我已确认：清空以下磁盘与数据分区，并先从 C 护航软件（清盘后拷回）";
                 let title_h = c.measure(title_text, t.font_caption, W_STRONG).cy;
                 let cand_lines: Vec<String> = cands
                     .iter()
                     .flat_map(|s| widgets::wrap_lines(c, s, t.font_caption, W_BODY, inner_w2))
                     .collect();
-                let note = "未勾选时无法保存；清空不可恢复，请确认已备份重要数据。目标 C/EFI/恢复/系统盘与可移动盘已排除。";
+                let note = "未勾选时无法保存；清空不可恢复，请确认已备份重要数据。目标盘上其他数据分区将原地快速格式化；目标 C/EFI/恢复/系统盘与可移动盘已排除。";
                 let note_lines =
                     widgets::wrap_lines(c, note, t.font_mini, W_BODY, inner_w2);
                 let block_h = pad

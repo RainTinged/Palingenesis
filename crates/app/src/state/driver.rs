@@ -301,6 +301,39 @@ impl AppState {
                 id,
             ));
         }
+        // 目标物理盘上除系统/EFI/恢复/安装目标分区外的其他数据分区（例如同一块盘上的 D:）
+        // 也属于“全盘格式化”应清空的范围；id 以 `part:` 开头，仅用于 UI 列出与确认，
+        // 不会进入按整盘 clean 的 escort_disk_ids。
+        let target_vol = p.vol.trim().chars().next();
+        let extras = palingenesis_core::escort::extra_partitions_on_target_disk(
+            hw,
+            p.disk_index,
+            Some(p.offset),
+            target_vol,
+            sys,
+        );
+        let model = hw
+            .disks
+            .iter()
+            .find(|d| d.index == p.disk_index)
+            .and_then(|d| d.model.clone())
+            .unwrap_or_else(|| "未知型号".into());
+        for e in extras {
+            let letter = e
+                .letter
+                .map(|c| format!("{c}: "))
+                .unwrap_or_default();
+            let label = if e.label.trim().is_empty() {
+                format!("{letter}分区 {}", e.number)
+            } else {
+                format!("{letter}分区 {} · {}", e.number, e.label.trim())
+            };
+            out.push((
+                e.disk_index,
+                format!("{model} · {label}（目标盘其他分区）"),
+                format!("part:{}:{}:{}", e.disk_index, e.number, e.offset),
+            ));
+        }
         out
     }
 
@@ -476,6 +509,7 @@ impl AppState {
         let escort_disk_ids: Vec<String> = if full_wipe {
             self.full_wipe_candidates()
                 .into_iter()
+                .filter(|(_, _, id)| !id.starts_with("part:"))
                 .map(|(_, _, id)| id)
                 .collect()
         } else {
