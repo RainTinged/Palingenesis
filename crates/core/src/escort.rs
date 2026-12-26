@@ -67,30 +67,73 @@ pub fn is_wipeable_windows_data_partition(p: &PartInfo) -> bool {
     }
 }
 
+/// 整盘不能进入“全盘格式化”的具体保护原因（供 UI/日志诊断；空 = 可以清空）。
+pub fn disk_full_wipe_protection_reasons(d: &DiskInfo) -> Vec<String> {
+    let mut r = Vec::new();
+    if d.removable {
+        r.push("可移动盘".into());
+    }
+    if d.dynamic {
+        r.push("动态磁盘/存储池".into());
+    }
+    if d.bus == BusKind::Usb {
+        r.push("USB 总线外置盘".into());
+    }
+    if d.layout_failed {
+        r.push("分区表读取失败".into());
+    }
+    if matches!(d.style, PartStyle::Raw | PartStyle::Unknown) {
+        r.push("RAW/未知分区表".into());
+    }
+    if d.size == 0 {
+        r.push("容量未知".into());
+    }
+    for p in &d.parts {
+        let pn = p.number;
+        if p.foreign {
+            r.push(format!("分区 {pn} 为外部系统/未知类型"));
+        }
+        if p.has_windows {
+            r.push(format!("分区 {pn} 含已有 Windows 安装"));
+        }
+        if p.active {
+            r.push(format!("分区 {pn} 为活动引导分区"));
+        }
+        if p.locked {
+            r.push(format!("分区 {pn} 为锁定加密卷"));
+        }
+        match p.kind {
+            PartKind::Esp => r.push(format!("分区 {pn} 为 EFI 系统分区")),
+            PartKind::Msr => r.push(format!("分区 {pn} 为 MSR 保留分区")),
+            PartKind::Recovery => r.push(format!("分区 {pn} 为恢复分区")),
+            PartKind::System => r.push(format!("分区 {pn} 为系统分区")),
+            PartKind::Data if p.letter.is_none() => {
+                r.push(format!("分区 {pn} 为无盘符隐藏数据分区"))
+            }
+            _ => {}
+        }
+        if p.fs
+            .as_deref()
+            .map(str::trim)
+            .filter(|fs| !fs.is_empty() && *fs != "—")
+            .is_some_and(|fs| !is_windows_filesystem(fs))
+        {
+            r.push(format!(
+                "分区 {pn} 文件系统 {} 非 Windows",
+                p.fs.as_deref().unwrap_or("").trim()
+            ));
+        }
+    }
+    r.sort();
+    r.dedup();
+    r
+}
+
 /// 整盘清空的前置保护：布局读取失败/RAW/未知容量、USB/可移动/动态盘、
 /// 含 EFI/MSR/恢复/系统分区、含外部系统分区（Linux/macOS 等）或未知/非 Windows 分区、
 /// 含非 Windows 文件系统、已有 Windows 安装、活动引导分区、无盘符隐藏数据分区、锁定卷。
 pub fn disk_protected_from_full_wipe(d: &DiskInfo) -> bool {
-    d.layout_failed
-        || matches!(d.style, PartStyle::Raw | PartStyle::Unknown)
-        || d.bus == BusKind::Usb
-        || d.size == 0
-        || d.parts.iter().any(|p| {
-            p.foreign
-                || p.has_windows
-                || p.active
-                || p.locked
-                || matches!(
-                    p.kind,
-                    PartKind::Esp | PartKind::Msr | PartKind::Recovery | PartKind::System
-                )
-                || (p.kind == PartKind::Data && p.letter.is_none())
-                || p.fs
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|fs| !fs.is_empty() && *fs != "—")
-                    .is_some_and(|fs| !is_windows_filesystem(fs))
-        })
+    !disk_full_wipe_protection_reasons(d).is_empty()
 }
 
 /// 保护盘：目标盘、可移动盘、动态盘、布局不安全/含外部系统或必要分区的盘、

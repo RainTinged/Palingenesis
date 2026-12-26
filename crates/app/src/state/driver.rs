@@ -340,6 +340,55 @@ impl AppState {
         !self.full_wipe_candidates().is_empty()
     }
 
+    /// 全盘清理没有候选时，给界面显示每块盘被跳过的具体原因。
+    pub fn full_wipe_skip_reasons(&self) -> Vec<String> {
+        let Some(hw) = self.hw.as_ref() else {
+            return vec!["硬件磁盘信息尚未扫描完成".into()];
+        };
+        let Some(p) = self.target() else {
+            return vec!["尚未选择安装目标分区".into()];
+        };
+        let sys = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|s| s.chars().next());
+        let mut out = Vec::new();
+        for d in &hw.disks {
+            if d.index == p.disk_index {
+                let vol = p.vol.trim();
+                out.push(format!(
+                    "磁盘 {} 是当前安装目标盘{}，目标盘本身不作为全盘清理候选",
+                    d.index,
+                    if vol.is_empty() {
+                        String::new()
+                    } else {
+                        format!("（{vol}）")
+                    }
+                ));
+                continue;
+            }
+            let mut rs = palingenesis_core::escort::disk_full_wipe_protection_reasons(d);
+            for x in &d.parts {
+                if x.current {
+                    rs.push(format!("分区 {} 为当前系统分区", x.number));
+                }
+                if x.letter.is_some_and(|c| {
+                    c.eq_ignore_ascii_case(&'C')
+                        || sys.map(|s| c.eq_ignore_ascii_case(&s)).unwrap_or(false)
+                }) {
+                    rs.push(format!("分区 {} 为 C/系统盘符", x.number));
+                }
+            }
+            rs.sort();
+            rs.dedup();
+            if rs.is_empty() {
+                out.push(format!("磁盘 {} 未被选中（候选列表异常）", d.index));
+            } else {
+                out.push(format!("磁盘 {}：{}", d.index, rs.join("、")));
+            }
+        }
+        out
+    }
+
     /// 破坏性选项未完成显式确认时阻止保存/部署。
     pub fn adv_confirmation_blocked(&self) -> bool {
         (self.adv_g9 && self.g9_available() && !self.adv_g9_ok)
