@@ -737,7 +737,14 @@ impl PostbootState {
         let pct = match status {
             ToastStatus::DoneCountdown | ToastStatus::DoneNoCountdown | ToastStatus::PermissionSkipped => 100,
             ToastStatus::LogArchiveFailed => ((terminal * 100) / total).min(99) as u32,
-            ToastStatus::Running => ((terminal * 100) / total).clamp(4, 99) as u32,
+            ToastStatus::Running => {
+                let pct = if terminal == 0 {
+                    (100 / total).max(4)
+                } else {
+                    (terminal * 100) / total
+                };
+                pct.clamp(4, 99) as u32
+            }
         };
         let mut m = ToastModel {
             title: "系统优化进行中".into(),
@@ -849,23 +856,28 @@ impl PostbootState {
                 };
                 m.tone = ToastTone::Ok;
                 m.progress_running = false;
-                m.meta_left = format!(
-                    "完成 {} · 待重启 {} · 自销毁 {}",
-                    done,
-                    1,
-                    if self.self_delete_requested { 0 } else { 1 }
-                );
+                let done_real = self
+                    .tasks
+                    .iter()
+                    .filter(|t| {
+                        t.status == TaskStatus::Done
+                            && !matches!(
+                                t.kind,
+                                TaskKind::RestartCountdown | TaskKind::SelfDelete
+                            )
+                    })
+                    .count();
+                let self_del = usize::from(self.task(TaskKind::SelfDelete).is_some());
+                m.meta_left = if failed > 0 {
+                    format!("完成 {done_real} · 失败 {failed} · 待重启 1 · 自销毁 {self_del}")
+                } else {
+                    format!("完成 {done_real} · 待重启 1 · 自销毁 {self_del}")
+                };
                 m.meta_right = format!("耗时 {elapsed_secs} 秒");
                 for t in &self.tasks {
                     let (state, text) = if t.kind == TaskKind::RestartCountdown {
                         if status == ToastStatus::DoneCountdown {
-                            (
-                                "run".to_string(),
-                                format!(
-                                    "倒计时中 {} 秒",
-                                    self.remaining_countdown().unwrap_or(self.countdown_seconds)
-                                ),
-                            )
+                            ("run".to_string(), "倒计时中".to_string())
                         } else {
                             ("skip".to_string(), "已取消自动重启 · 可手动".to_string())
                         }
@@ -1041,6 +1053,22 @@ impl PostbootState {
         m
     }
 
+    /// 从创建状态到最近一次状态更新的实际耗时（秒）；用于通知条“耗时 N 秒”。
+    /// 时间戳均为本地时间 `YYYY-MM-DD HH:MM:SS`，同一时区内直接按民用日历换算。
+    pub fn elapsed_secs(&self) -> u64 {
+        let Some(start) = parse_local_stamp_secs(&self.created_at) else {
+            return 0;
+        };
+        let end = match self.status() {
+            ToastStatus::Running => {
+                let (y, mo, d, h, mi, s, _) = crate::now_local_full();
+                civil_secs(y as i64, mo as i64, d as i64, h as i64, mi as i64, s as i64)
+            }
+            _ => parse_local_stamp_secs(&self.updated_at).unwrap_or(start),
+        };
+        end.saturating_sub(start).max(0) as u64
+    }
+
     pub fn remaining_countdown(&self) -> Option<u32> {
         let at = self.reboot_at_epoch?;
         let now = std::time::SystemTime::now()
@@ -1074,6 +1102,35 @@ impl PostbootState {
         self.reboot_at_epoch = None;
         self.touch();
     }
+}
+
+fn civil_secs(y: i64, mo: i64, d: i64, h: i64, mi: i64, sec: i64) -> i64 {
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    days * 86400 + h * 3600 + mi * 60 + sec
+}
+
+fn parse_local_stamp_secs(stamp: &str) -> Option<i64> {
+    let raw = stamp.trim();
+    let bytes = raw.as_bytes();
+    if bytes.len() < 19 {
+        return None;
+    }
+    let num = |a: usize, b: usize| -> Option<i64> { raw.get(a..b)?.parse::<i64>().ok() };
+    if bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b' ' || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let y = num(0, 4)?;
+    let mo = num(5, 7)?;
+    let d = num(8, 10)?;
+    let h = num(11, 13)?;
+    let mi = num(14, 16)?;
+    let sec = num(17, 19)?;
+    Some(civil_secs(y, mo, d, h, mi, sec))
 }
 
 fn short_reason(s: &str) -> String {

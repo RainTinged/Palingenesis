@@ -468,12 +468,33 @@ fn run_cmd(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn reg_number(v: &str) -> Option<u64> {
+    let t = v.trim();
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        t.parse::<u64>().ok()
+    }
+}
+
 /// 校验 `reg query` 输出中某个值是否等于期望值（不依赖系统语言）。
+/// REG_DWORD 在 `reg query` 中显示为 `0x0`，而写入参数用十进制 `0`，两者按数值等价。
 fn reg_output_has_value(output: &str, name: &str, expected: &str) -> bool {
     output.lines().any(|line| {
         let low = line.to_ascii_lowercase();
-        low.contains(&name.to_ascii_lowercase())
-            && line.split_whitespace().last() == Some(expected)
+        if !low.contains(&name.to_ascii_lowercase()) {
+            return false;
+        }
+        let Some(last) = line.split_whitespace().last() else {
+            return false;
+        };
+        if last == expected {
+            return true;
+        }
+        match (reg_number(last), reg_number(expected)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
     })
 }
 
@@ -2603,6 +2624,17 @@ mod tests {
             "    AutoLogonCount    REG_DWORD    0x0\r\n",
             "AutoLogonCount",
             "0x0"
+        ));
+        // cleanup_autologon 写入参数用十进制 0，回读值却是 0x0；必须按数值判等。
+        assert!(reg_output_has_value(
+            "    AutoLogonCount    REG_DWORD    0x0\r\n",
+            "AutoLogonCount",
+            "0"
+        ));
+        assert!(!reg_output_has_value(
+            "    AutoLogonCount    REG_DWORD    0x1\r\n",
+            "AutoLogonCount",
+            "0"
         ));
     }
 
