@@ -431,6 +431,7 @@ mod tests {
             bitlocker: bl,
             locked,
             current: true,
+            foreign: false,
         };
         let esp = PartInfo {
             offset: 0,

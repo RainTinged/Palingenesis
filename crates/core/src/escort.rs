@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::hw::{DiskInfo, PartKind, Snapshot};
+use crate::hw::{DiskInfo, PartInfo, PartKind, PartStyle, Snapshot};
 
 /// 1 GB 余量（方案②预检：镜像 + payload + 1 GB）。
 pub const PLAN2_MARGIN_BYTES: u64 = 1024 * 1024 * 1024;
@@ -41,7 +41,48 @@ pub fn disk_matches_stable_id(disk: &DiskInfo, signature: Option<u32>, id: &str)
     disk_stable_id(disk, signature) == id
 }
 
-/// 保护盘：目标盘、可移动盘、当前系统盘、以及任何包含受保护盘符（存储/程序/PE/系统）的磁盘。
+/// Windows 认识且可以安全清空的数据文件系统；空白/未识别按分区类型决定。
+pub fn is_windows_filesystem(fs: &str) -> bool {
+    matches!(
+        fs.trim().to_ascii_lowercase().as_str(),
+        "ntfs" | "exfat" | "fat32" | "fat16" | "fat12" | "fat" | "refs" | "texfat"
+    )
+}
+
+/// 是否是“可安全全盘格式化的 Windows 数据分区”：
+/// 只接受 Windows 基本数据分区类型（GPT Basic Data / MBR 07/0B/0C 等），
+/// 拒绝 Linux/macOS/ChromeOS/BSD/OEM/未知分区，以及任何非 Windows 文件系统。
+pub fn is_wipeable_windows_data_partition(p: &PartInfo) -> bool {
+    if p.kind != PartKind::Data || p.foreign {
+        return false;
+    }
+    match p.fs.as_deref().map(str::trim) {
+        Some(fs) if !fs.is_empty() && fs != "—" => is_windows_filesystem(fs),
+        _ => true,
+    }
+}
+
+/// 整盘清空的前置保护：布局读取失败/RAW、含 EFI/MSR/恢复/系统分区、
+/// 含外部系统分区（Linux/macOS 等）或未知/非 Windows 分区、含非 Windows 文件系统。
+pub fn disk_protected_from_full_wipe(d: &DiskInfo) -> bool {
+    d.layout_failed
+        || matches!(d.style, PartStyle::Raw | PartStyle::Unknown)
+        || d.parts.iter().any(|p| {
+            p.foreign
+                || matches!(
+                    p.kind,
+                    PartKind::Esp | PartKind::Msr | PartKind::Recovery | PartKind::System
+                )
+                || p.fs
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|fs| !fs.is_empty() && *fs != "—")
+                    .is_some_and(|fs| !is_windows_filesystem(fs))
+        })
+}
+
+/// 保护盘：目标盘、可移动盘、动态盘、布局不安全/含外部系统或必要分区的盘、
+/// 当前系统盘、以及任何包含受保护盘符（存储/程序/PE/系统）的磁盘。
 pub fn protected_disk_indices(
     snap: &Snapshot,
     target_disk: u32,
@@ -58,7 +99,12 @@ pub fn protected_disk_indices(
                 })
                 .unwrap_or(false)
         });
-        if d.index == target_disk || d.removable || d.dynamic || has_protected_letter {
+        if d.index == target_disk
+            || d.removable
+            || d.dynamic
+            || has_protected_letter
+            || disk_protected_from_full_wipe(d)
+        {
             out.push(d.index);
         }
     }
@@ -122,10 +168,17 @@ pub fn select_g9_targets(
             });
             continue;
         };
-        if protected.contains(&disk.index) || disk.removable || disk.dynamic {
+        if protected.contains(&disk.index)
+            || disk.removable
+            || disk.dynamic
+            || disk_protected_from_full_wipe(disk)
+        {
             sel.skipped.push(G9Skip {
                 id: id.clone(),
-                reason: format!("受保护磁盘 {}（目标/存储/程序/PE/可移动/系统盘），跳过", disk.index),
+                reason: format!(
+                    "受保护磁盘 {}（目标/存储/程序/PE/可移动/系统盘，或含外部系统/未知分区），跳过",
+                    disk.index
+                ),
             });
             continue;
         }
@@ -175,7 +228,7 @@ pub fn extra_partitions_on_target_disk(
             if p.current {
                 return false;
             }
-            if matches!(p.kind, PartKind::Esp | PartKind::Msr | PartKind::Recovery) {
+            if !is_wipeable_windows_data_partition(p) {
                 return false;
             }
             if target_offset.is_some_and(|off| p.offset == off) {
@@ -558,10 +611,7 @@ pub struct DiskLayout {
 pub fn capture_layout(disk: &DiskInfo) -> DiskLayout {
     let mut partitions = Vec::new();
     for p in &disk.parts {
-        if matches!(
-            p.kind,
-            crate::hw::PartKind::Esp | crate::hw::PartKind::Msr | crate::hw::PartKind::Recovery
-        ) {
+        if !is_wipeable_windows_data_partition(p) {
             continue;
         }
         let size_mb = (p.size / (1024 * 1024)).max(1);
@@ -960,5 +1010,107 @@ mod tests {
         assert!(script.contains("label=\"新加卷\""));
         assert!(!script.contains("select partition 2"));
         assert!(!script.contains("select partition 1"));
+    }
+
+    #[test]
+    fn foreign_os_partitions_and_disks_are_protected() {
+        let target = DiskInfo {
+            index: 0,
+            style: PartStyle::Gpt,
+            parts: vec![
+                PartInfo {
+                    number: 1,
+                    offset: 0,
+                    size: 100,
+                    kind: PartKind::Esp,
+                    ..Default::default()
+                },
+                PartInfo {
+                    number: 2,
+                    offset: 100,
+                    size: 800,
+                    kind: PartKind::System,
+                    letter: Some('C'),
+                    current: true,
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
+                PartInfo {
+                    number: 3,
+                    offset: 900,
+                    size: 500,
+                    kind: PartKind::Data,
+                    letter: Some('D'),
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
+                // Linux 分区（GPT Linux filesystem data -> PartKind::Other + foreign）
+                PartInfo {
+                    number: 4,
+                    offset: 1400,
+                    size: 200,
+                    kind: PartKind::Other,
+                    foreign: true,
+                    letter: Some('E'),
+                    fs: Some("ext4".into()),
+                    ..Default::default()
+                },
+                // 类型伪装成 Windows Basic Data、但文件系统不是 Windows 的，也不能格式化。
+                PartInfo {
+                    number: 5,
+                    offset: 1600,
+                    size: 200,
+                    kind: PartKind::Data,
+                    letter: Some('F'),
+                    fs: Some("btrfs".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let linux_disk = DiskInfo {
+            index: 1,
+            style: PartStyle::Gpt,
+            parts: vec![PartInfo {
+                number: 1,
+                offset: 0,
+                size: 1000,
+                kind: PartKind::Other,
+                foreign: true,
+                label: Some("Linux".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let data_disk = DiskInfo {
+            index: 2,
+            style: PartStyle::Gpt,
+            parts: vec![PartInfo {
+                number: 1,
+                offset: 0,
+                size: 1000,
+                kind: PartKind::Data,
+                letter: Some('G'),
+                fs: Some("NTFS".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let snap = Snapshot {
+            disks: vec![target.clone(), linux_disk.clone(), data_disk.clone()],
+            ..Default::default()
+        };
+        let extras = extra_partitions_on_target_disk(&snap, 0, Some(100), Some('C'), Some('C'));
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].number, 3);
+        assert!(disk_protected_from_full_wipe(&linux_disk));
+        assert!(!disk_protected_from_full_wipe(&data_disk));
+        assert!(disk_protected_from_full_wipe(&target));
+        assert_eq!(capture_layout(&target).partitions.len(), 1);
+        assert_eq!(capture_layout(&target).partitions[0].letter, Some('D'));
+        let protected = protected_disk_indices(&snap, 0, &['C']);
+        assert!(protected.contains(&0));
+        assert!(protected.contains(&1));
+        assert!(!protected.contains(&2));
     }
 }

@@ -1836,4 +1836,54 @@ mod adv_confirm_tests {
         assert!(opt.escort_disk_ids.is_empty());
         assert!(!opt.escort_source_dir.is_empty());
     }
+
+    #[test]
+    fn full_wipe_candidates_skip_foreign_os_disk() {
+        use palingenesis_core::hw::{DiskInfo, PartInfo, PartKind, PartStyle, Snapshot};
+        let mut s = AppState::new(Ctx::Desktop);
+        s.parts = vec![fake_part(0, 'C', true, "NTFS")];
+        s.part_sel = 0;
+        s.hw = Some(std::sync::Arc::new(Snapshot {
+            disks: vec![
+                DiskInfo {
+                    index: 0,
+                    model: Some("System".into()),
+                    size: 500,
+                    style: PartStyle::Gpt,
+                    parts: vec![PartInfo {
+                        number: 1,
+                        offset: 0,
+                        size: 500,
+                        kind: PartKind::System,
+                        letter: Some('C'),
+                        current: true,
+                        fs: Some("NTFS".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                // 独立磁盘上的 Linux 分区：整盘清空必须保护，不能进候选。
+                DiskInfo {
+                    index: 1,
+                    model: Some("LinuxDisk".into()),
+                    size: 1000,
+                    style: PartStyle::Gpt,
+                    parts: vec![PartInfo {
+                        number: 1,
+                        offset: 0,
+                        size: 1000,
+                        kind: PartKind::Other,
+                        foreign: true,
+                        label: Some("Linux".into()),
+                        fs: Some("ext4".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }));
+        assert!(!s.full_wipe_available());
+        assert!(s.full_wipe_candidates().is_empty());
+    }
 }

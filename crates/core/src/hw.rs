@@ -213,6 +213,9 @@ pub struct PartInfo {
     /// 已加密且卷不可读（可用 / 文件系统都取不到）
     pub locked: bool,
     pub current: bool,
+    /// 非 Windows 分区（Linux ext4/swap/LVM、macOS APFS/HFS、ChromeOS、BSD、未知 OEM 等）。
+    /// 全盘格式化时必须保护，不能当普通数据分区清空。
+    pub foreign: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2004,6 +2007,7 @@ fn disk_layout(h: HANDLE) -> Option<(PartStyle, Vec<PartInfo>, bool, bool)> {
             continue;
         }
         let kind = partition_kind(style, p);
+        let foreign = partition_foreign(style, p);
         let number = p.PartitionNumber;
         let (primary, active) = match style {
             PartStyle::Mbr => {
@@ -2027,6 +2031,7 @@ fn disk_layout(h: HANDLE) -> Option<(PartStyle, Vec<PartInfo>, bool, bool)> {
             offset: p.StartingOffset as u64,
             size: p.PartitionLength as u64,
             kind,
+            foreign,
             number,
             primary,
             active,
@@ -2058,37 +2063,13 @@ fn partition_kind(style: PartStyle, p: &PARTITION_INFORMATION_EX) -> PartKind {
     match style {
         PartStyle::Gpt => {
             let g = unsafe { p.Anonymous.Gpt.PartitionType };
-            if guid_is(
-                g,
-                0xC12A_7328,
-                0xF81F,
-                0x11D2,
-                [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B],
-            ) {
+            if gpt_is_esp(g) {
                 PartKind::Esp
-            } else if guid_is(
-                g,
-                0xE3C9_E316,
-                0x0B5C,
-                0x4DB8,
-                [0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE],
-            ) {
+            } else if gpt_is_msr(g) {
                 PartKind::Msr
-            } else if guid_is(
-                g,
-                0xDE94_BBA4,
-                0x06D1,
-                0x4D40,
-                [0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC],
-            ) {
+            } else if gpt_is_recovery(g) {
                 PartKind::Recovery
-            } else if guid_is(
-                g,
-                0xEBD0_A0A2,
-                0xB9E5,
-                0x4433,
-                [0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7],
-            ) {
+            } else if gpt_is_basic_data(g) {
                 PartKind::Data
             } else {
                 PartKind::Other
@@ -2099,11 +2080,71 @@ fn partition_kind(style: PartStyle, p: &PARTITION_INFORMATION_EX) -> PartKind {
             match t {
                 0xEF => PartKind::Esp,
                 0x27 => PartKind::Recovery,
-                0x07 | 0x0B | 0x0C => PartKind::Data,
+                0x07 | 0x0B | 0x0C | 0x06 | 0x0E => PartKind::Data,
                 _ => PartKind::Other,
             }
         }
         _ => PartKind::Other,
+    }
+}
+
+fn gpt_is_esp(g: GUID) -> bool {
+    guid_is(
+        g,
+        0xC12A_7328,
+        0xF81F,
+        0x11D2,
+        [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B],
+    )
+}
+
+fn gpt_is_msr(g: GUID) -> bool {
+    guid_is(
+        g,
+        0xE3C9_E316,
+        0x0B5C,
+        0x4DB8,
+        [0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE],
+    )
+}
+
+fn gpt_is_recovery(g: GUID) -> bool {
+    guid_is(
+        g,
+        0xDE94_BBA4,
+        0x06D1,
+        0x4D40,
+        [0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC],
+    )
+}
+
+fn gpt_is_basic_data(g: GUID) -> bool {
+    guid_is(
+        g,
+        0xEBD0_A0A2,
+        0xB9E5,
+        0x4433,
+        [0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7],
+    )
+}
+
+/// 是否是 Windows 认识的“安全数据/结构分区类型”。白名单之外一律视为外部/未知分区：
+/// Linux（ext4/btrfs/xfs/swap/LVM/RAID）、macOS（APFS/HFS）、ChromeOS、BSD、OEM/恢复工具等。
+fn partition_foreign(style: PartStyle, p: &PARTITION_INFORMATION_EX) -> bool {
+    match style {
+        PartStyle::Gpt => {
+            let g = unsafe { p.Anonymous.Gpt.PartitionType };
+            !(gpt_is_esp(g) || gpt_is_msr(g) || gpt_is_recovery(g) || gpt_is_basic_data(g))
+        }
+        PartStyle::Mbr => {
+            let t = unsafe { p.Anonymous.Mbr.PartitionType };
+            // 0x05/0x0F/0x85 是 MBR 扩展分区容器（结构分区，不是外部系统数据）。
+            !matches!(
+                t,
+                0x05 | 0x0F | 0x85 | 0x06 | 0x07 | 0x0B | 0x0C | 0x0E | 0x27 | 0xEF
+            )
+        }
+        _ => true,
     }
 }
 

@@ -273,16 +273,15 @@ impl AppState {
             .and_then(|s| s.chars().next());
         let mut out = Vec::new();
         for d in &hw.disks {
-            if d.index == p.disk_index || d.removable || d.dynamic {
+            if d.index == p.disk_index
+                || d.removable
+                || d.dynamic
+                || palingenesis_core::escort::disk_protected_from_full_wipe(d)
+            {
                 continue;
             }
             let protected = d.parts.iter().any(|x| {
                 x.current
-                    || matches!(
-                        x.kind,
-                        palingenesis_core::hw::PartKind::Esp
-                            | palingenesis_core::hw::PartKind::Recovery
-                    )
                     || x.letter
                         .map(|c| {
                             c.eq_ignore_ascii_case(&'C')
@@ -425,13 +424,9 @@ impl AppState {
             let protected = target_disk == Some(d.index)
                 || d.removable
                 || d.dynamic
+                || palingenesis_core::escort::disk_protected_from_full_wipe(d)
                 || d.parts.iter().any(|p| {
                     p.current
-                        || matches!(
-                            p.kind,
-                            palingenesis_core::hw::PartKind::Esp
-                                | palingenesis_core::hw::PartKind::Recovery
-                        )
                         || p.letter
                             .map(|c| {
                                 c.eq_ignore_ascii_case(&'C')

@@ -3748,6 +3748,7 @@ mod tests {
             bitlocker,
             locked,
             current: false,
+            foreign: false,
         }
     }
 

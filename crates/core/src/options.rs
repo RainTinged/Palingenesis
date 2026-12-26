@@ -3211,7 +3211,12 @@ pub fn clearable_other_disks(
 ) -> Vec<u32> {
     snap.disks
         .iter()
-        .filter(|d| d.index != target_disk && !d.removable)
+        .filter(|d| {
+            d.index != target_disk
+                && !d.removable
+                && !d.dynamic
+                && !crate::escort::disk_protected_from_full_wipe(d)
+        })
         .filter(|d| {
             !d.parts.iter().any(|p| {
                 matches!(p.letter, Some(c) if store.map(|s| c.eq_ignore_ascii_case(&s)).unwrap_or(false)
@@ -3860,35 +3865,54 @@ mod tests {
 
     #[test]
     fn clearable_other_disks_excludes_protected_disks() {
-        use crate::hw::{DiskInfo, PartInfo, Snapshot};
+        use crate::hw::{DiskInfo, PartInfo, PartKind, PartStyle, Snapshot};
         let mk_part = |letter: Option<char>| PartInfo {
+            kind: PartKind::Data,
             letter,
+            fs: Some("NTFS".into()),
             ..Default::default()
         };
         let snap = Snapshot {
             disks: vec![
                 DiskInfo {
                     index: 0,
+                    style: PartStyle::Gpt,
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 1,
+                    style: PartStyle::Gpt,
                     removable: true,
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 2,
+                    style: PartStyle::Gpt,
                     parts: vec![mk_part(Some('W'))],
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 3,
+                    style: PartStyle::Gpt,
                     parts: vec![mk_part(Some('D'))],
                     ..Default::default()
                 },
                 DiskInfo {
                     index: 4,
+                    style: PartStyle::Gpt,
                     parts: vec![mk_part(None)],
+                    ..Default::default()
+                },
+                // 含 Linux 外部系统分区的磁盘：G9 也不能整盘清空。
+                DiskInfo {
+                    index: 5,
+                    style: PartStyle::Gpt,
+                    parts: vec![PartInfo {
+                        kind: PartKind::Other,
+                        foreign: true,
+                        fs: Some("ext4".into()),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 },
             ],
