@@ -155,6 +155,12 @@ pub fn disk_full_wipe_protection_reasons(d: &DiskInfo) -> Vec<String> {
         if p.kind == PartKind::Other && !p.foreign {
             continue;
         }
+        // MSR 只是 Windows 保留结构分区（16MB 左右，Disk Management 默认隐藏）。
+        // 数据盘上残留的 MSR 不应保护整盘：整盘 clean 后只需按数据分区布局重建。
+        // 目标盘上的 MSR 仍由 partition_extra_wipe_protection_reasons 保护，不会被原地格式化。
+        if p.kind == PartKind::Msr {
+            continue;
+        }
         for reason in partition_wipe_protection_reasons(p) {
             r.push(format!("分区 {}：{reason}", p.number));
         }
@@ -1259,5 +1265,44 @@ mod tests {
         let mut locked = data_disk.parts[0].clone();
         locked.locked = true;
         assert!(!is_wipeable_windows_data_partition(&locked));
+
+        // 数据盘带隐藏 MSR + NTFS 数据分区时，整盘可以清空重建（MSR 随整盘 clean 移除）。
+        let msr_data_disk = DiskInfo {
+            index: 4,
+            size: 1000,
+            style: PartStyle::Gpt,
+            parts: vec![
+                PartInfo {
+                    number: 1,
+                    offset: 0,
+                    size: 16,
+                    kind: PartKind::Msr,
+                    ..Default::default()
+                },
+                PartInfo {
+                    number: 2,
+                    offset: 100,
+                    size: 900,
+                    kind: PartKind::Data,
+                    letter: Some('H'),
+                    fs: Some("NTFS".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(!disk_protected_from_full_wipe(&msr_data_disk));
+        assert_eq!(capture_layout(&msr_data_disk).partitions.len(), 1);
+        // 目标盘上的 MSR 仍然不会被原地格式化。
+        let msr = PartInfo {
+            number: 2,
+            offset: 100,
+            size: 16,
+            kind: PartKind::Msr,
+            ..Default::default()
+        };
+        assert!(!is_wipeable_windows_data_partition(&msr));
+        assert!(!partition_extra_wipe_protection_reasons(&msr, None, Some('C'), Some('C'))
+            .is_empty());
     }
 }
