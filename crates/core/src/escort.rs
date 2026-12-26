@@ -326,6 +326,13 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", h.finalize()))
 }
 
+/// 软件主体护航只保 exe / Tools / Licenses / 驱动与配置；软件目录里的 ISO、PE 镜像目录
+/// 属于可重新下载的安装介质，不应随清盘再拷回目标盘（否则原盘看起来完全没被格式化，
+/// 还会白白占用 C 盘空间并拖慢校验）。
+fn is_image_material_dir(cur: &Path, root: &Path, name: &str) -> bool {
+    cur == root && (name.eq_ignore_ascii_case("ISO") || name.eq_ignore_ascii_case("PE"))
+}
+
 fn collect_files(root: &Path, cur: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let rd = std::fs::read_dir(cur).map_err(|e| format!("读取目录 {} 失败：{e}", cur.display()))?;
     for entry in rd {
@@ -336,12 +343,15 @@ fn collect_files(root: &Path, cur: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
             return Err(format!("拒绝跟随符号链接：{}", p.display()));
         }
         if meta.is_dir() {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if is_image_material_dir(cur, root, name) {
+                continue;
+            }
             collect_files(root, &p, out)?;
         } else if meta.is_file() {
             out.push(p);
         }
     }
-    let _ = root;
     Ok(())
 }
 
@@ -682,11 +692,18 @@ mod tests {
         ));
         let src = base.join("src");
         std::fs::create_dir_all(src.join("Tools")).unwrap();
+        std::fs::create_dir_all(src.join("ISO")).unwrap();
+        std::fs::create_dir_all(src.join("PE")).unwrap();
         std::fs::write(src.join("palingenesis.exe"), b"exe-bytes").unwrap();
         std::fs::write(src.join("Tools").join("wimlib.exe"), b"tool").unwrap();
+        // 软件目录里的 ISO / PE 安装介质不随护航拷回，确保清盘后原盘不会看起来没被格式化。
+        std::fs::write(src.join("ISO").join("win10.iso"), b"iso").unwrap();
+        std::fs::write(src.join("PE").join("pe.wim"), b"pe").unwrap();
         let escort = base.join("escort");
         let manifest = copy_escort(&src, &escort).unwrap();
         assert_eq!(manifest.len(), 2);
+        assert!(!escort.join("ISO").exists());
+        assert!(!escort.join("PE").exists());
         verify_escort(&escort, &manifest).unwrap();
         // 目标盘重建后拷回
         let target = base.join("restored");

@@ -3146,11 +3146,22 @@ fn stage_custom_drivers(store: char, task: &Task, log: &mut dyn FnMut(&str)) -> 
 }
 
 fn copy_dir_all(src: &Path, dst: &Path, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    copy_dir_all_filtered(src, dst, &[], log)
+}
+
+/// 复制目录树；`skip_top` 为只在源根目录跳过的子目录名（忽略大小写）。
+fn copy_dir_all_filtered(
+    src: &Path,
+    dst: &Path,
+    skip_top: &[&str],
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     std::fs::create_dir_all(dst).map_err(|e| format!("创建 {} 失败：{e}", dst.display()))?;
     let mut count = 0usize;
     let mut bytes = 0u64;
     let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
     while let Some((s, d)) = stack.pop() {
+        let at_root = s == src;
         let rd = std::fs::read_dir(&s).map_err(|e| format!("读取 {} 失败：{e}", s.display()))?;
         for ent in rd {
             let ent = ent.map_err(|e| e.to_string())?;
@@ -3161,6 +3172,10 @@ fn copy_dir_all(src: &Path, dst: &Path, log: &mut dyn FnMut(&str)) -> Result<(),
                 return Err(format!("驱动目录不允许符号链接：{}", sp.display()));
             }
             if meta.is_dir() {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if at_root && skip_top.iter().any(|x| name.eq_ignore_ascii_case(x)) {
+                    continue;
+                }
                 std::fs::create_dir_all(&dp).map_err(|e| e.to_string())?;
                 stack.push((sp, dp));
             } else if meta.is_file() {
@@ -3460,11 +3475,11 @@ pub fn stage_escort_source(
         std::fs::remove_dir_all(&stage_dir)
             .map_err(|e| format!("清理旧护航暂存目录失败：{e}"))?;
     }
-    copy_dir_all(&src, &stage_dir, log)?;
+    copy_dir_all_filtered(&src, &stage_dir, &["ISO", "PE"], log)?;
     std::fs::write(&marker, format!("attempt={attempt}\nsource={source}\n"))
         .map_err(|e| format!("写入护航暂存标记失败：{e}"))?;
     log(&format!(
-        "全盘清理软件护航：软件主体已暂存到 {}（防目标盘格式化/PE 重启后源目录丢失）",
+        "全盘清理软件护航：软件主体已暂存到 {}（跳过软件目录内的 ISO/PE 镜像目录；防目标盘格式化/PE 重启后源目录丢失）",
         stage_dir.display()
     ));
     Ok(())
