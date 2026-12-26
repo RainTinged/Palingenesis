@@ -1579,17 +1579,9 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
             // 全盘清理软件护航（显式确认不可恢复）
             let fw_ok = app.full_wipe_available();
             let fw_desc = if fw_ok {
-                "清空目标盘上除系统/EFI/MSR/恢复分区外的可见 Windows 数据分区，以及其他固定内置磁盘；Linux/macOS 等外部系统、旧 Windows、引导/隐藏/加密锁定分区、未知/OEM 分区、USB/可移动/动态/RAW 盘永远排除。先从 C 盘护航本软件（含 Tools/配置），清盘后按原布局重建并拷回。不可恢复。".to_string()
+                "不可恢复：清空其他磁盘/数据分区，其他数据无法恢复。"
             } else {
-                let reasons = app.full_wipe_skip_reasons();
-                if reasons.is_empty() {
-                    "当前没有可护航清理的其他磁盘或 Windows 数据分区（目标/C/EFI/MSR/恢复、外部系统/旧 Windows、引导/隐藏/加密锁定/未知/OEM 分区、USB/可移动/动态/RAW 盘均已排除）。".to_string()
-                } else {
-                    format!(
-                        "当前没有可护航清理的其他磁盘或 Windows 数据分区。跳过原因：{}",
-                        reasons.join("；")
-                    )
-                }
+                "不可恢复：当前无清理目标，原因与风险见下方红色卡片。"
             };
             py = adv_toggle_card(
                 app,
@@ -1599,13 +1591,66 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 py,
                 pane_w,
                 "全盘清理软件护航",
-                &fw_desc,
+                fw_desc,
                 if fw_ok { "不可恢复" } else { "无清理目标" },
                 if fw_ok { 3 } else { 0 },
                 app.adv_full_wipe && fw_ok,
                 ADV_T_FULL_WIPE,
                 fw_ok,
             );
+            if !fw_ok {
+                let pad = px(12);
+                let inner_w = (pane_w - pad * 2).max(px(80));
+                let lh = c.measure("国", t.font_caption, W_BODY).cy;
+                let mini_lh = c.measure("国", t.font_mini, W_BODY).cy;
+                let title = "跳过原因与风险";
+                let title_h = c.measure(title, t.font_caption, W_STRONG).cy;
+                let reasons = app.full_wipe_skip_reasons();
+                let mut reason_lines = Vec::new();
+                if reasons.is_empty() {
+                    reason_lines.extend(widgets::wrap_lines(
+                        c,
+                        "没有可清理的其他磁盘或 Windows 数据分区。",
+                        t.font_caption,
+                        W_BODY,
+                        inner_w,
+                    ));
+                } else {
+                    for rs in &reasons {
+                        reason_lines.extend(widgets::wrap_lines(
+                            c,
+                            &format!("• {rs}"),
+                            t.font_caption,
+                            W_BODY,
+                            inner_w,
+                        ));
+                    }
+                }
+                let risk = "风险：全盘清理不可恢复；清盘后只从 C 盘拷回软件本体，其余数据不会恢复。";
+                let risk_lines =
+                    widgets::wrap_lines(c, risk, t.font_mini, W_BODY, inner_w);
+                let block_h = pad
+                    + title_h
+                    + px(4)
+                    + reason_lines.len() as i32 * lh
+                    + px(6)
+                    + risk_lines.len() as i32 * mini_lh
+                    + pad;
+                let r = rc(pane_x, py, pane_w, block_h);
+                c.round_rect(&r, t.danger_soft, t.danger_line, t.radius_md);
+                c.text(pane_x + pad, py + pad, title, t.danger, t.font_caption, W_STRONG);
+                let mut ty = py + pad + title_h + px(4);
+                for ln in &reason_lines {
+                    c.text(pane_x + pad, ty, ln, t.ink2, t.font_caption, W_BODY);
+                    ty += lh;
+                }
+                ty += px(6);
+                for ln in &risk_lines {
+                    c.text(pane_x + pad, ty, ln, t.danger, t.font_mini, W_BODY);
+                    ty += mini_lh;
+                }
+                py += block_h + px(10);
+            }
             if app.adv_full_wipe && fw_ok {
                 let candidates = app.full_wipe_candidates();
                 let cands: Vec<String> = candidates
@@ -1625,7 +1670,7 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                     .iter()
                     .flat_map(|s| widgets::wrap_lines(c, s, t.font_caption, W_BODY, inner_w2))
                     .collect();
-                let note = "未勾选时无法保存；清空不可恢复，请确认已备份重要数据。目标盘上其他可见 Windows 数据分区将原地快速格式化；目标 C/EFI/MSR/恢复/系统盘、Linux/macOS 等外部系统、旧 Windows、引导/隐藏/加密锁定分区、未知/OEM 分区、USB/可移动/动态/RAW 盘已排除。";
+                let note = "不可恢复：清空后仅从 C 盘拷回软件本体，其他数据不会恢复；未勾选无法保存。";
                 let note_lines =
                     widgets::wrap_lines(c, note, t.font_mini, W_BODY, inner_w2);
                 let block_h = pad
@@ -1649,7 +1694,7 @@ pub(super) unsafe fn adv_page(app: &mut AppState, c: &Canvas, t: &Theme, w: i32)
                 }
                 ty += px(4);
                 for ln in &note_lines {
-                    c.text(text_x, ty, ln, t.ink3, t.font_mini, W_BODY);
+                    c.text(text_x, ty, ln, t.danger, t.font_mini, W_BODY);
                     ty += mini_lh;
                 }
                 app.push(
