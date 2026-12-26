@@ -894,7 +894,8 @@ pub fn run_escort_restore(state: &mut PostbootState, paths: &RuntimePaths) -> (T
             (TaskStatus::Done, "已拷回原路径并逐文件校验".into())
         }
         Err(e) => {
-            state.escort_stage = StagePhase::Failed;
+            // 还原失败时 escort 目录仍保留完整备份；不把阶段钉死为 Failed，
+            // 便于修复/恢复 escort 数据后重试（重试会重新校验并覆盖目标文件）。
             (TaskStatus::Failed, format!("拷回失败，保留 escort 与日志：{e}"))
         }
     }
@@ -2514,6 +2515,44 @@ mod tests {
         } else {
             assert!(st.escort_stage == StagePhase::Failed);
         }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn escort_restore_can_retry_after_tampered_escort_is_repaired() {
+        let (base, paths) = temp_paths("escort-retry");
+        let software = base.join("software");
+        std::fs::create_dir_all(software.join("Tools")).unwrap();
+        std::fs::write(software.join("app.exe"), b"app").unwrap();
+        std::fs::write(software.join("Tools/a.dll"), b"dll").unwrap();
+        let mut plan = PostbootPlan::from_task(&task_with(InstallOptions {
+            full_disk_wipe: true,
+            escort_source_dir: software.to_string_lossy().to_string(),
+            ..Default::default()
+        }));
+        plan.attempt = 2;
+        let mut st = PostbootState::new(plan);
+        st.log_verified = true;
+        let escort_dir = paths.escort_root.join("2");
+        st.escort_manifest = crate::escort::copy_escort(&software, &escort_dir).unwrap();
+        st.escort_stage = StagePhase::WipeDone;
+
+        // 篡改 escort：还原必须失败并保留 escort，且阶段仍保持 WipeDone 以便修复后重试。
+        std::fs::write(escort_dir.join("app.exe"), b"tampered").unwrap();
+        let (s1, m1) = run_escort_restore(&mut st, &paths);
+        assert_eq!(s1, TaskStatus::Failed);
+        assert!(m1.contains("escort"));
+        assert_eq!(st.escort_stage, StagePhase::WipeDone);
+        assert!(escort_dir.is_dir());
+
+        // 恢复 escort 原件后重试：应成功还原目标目录并删除 escort。
+        std::fs::write(escort_dir.join("app.exe"), b"app").unwrap();
+        let (s2, _m2) = run_escort_restore(&mut st, &paths);
+        assert_eq!(s2, TaskStatus::Done);
+        assert_eq!(st.escort_stage, StagePhase::RestoreDone);
+        assert_eq!(std::fs::read(software.join("app.exe")).unwrap(), b"app");
+        assert_eq!(std::fs::read(software.join("Tools/a.dll")).unwrap(), b"dll");
+        assert!(!escort_dir.exists());
         let _ = std::fs::remove_dir_all(base);
     }
 
