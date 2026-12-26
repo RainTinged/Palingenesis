@@ -777,10 +777,24 @@ impl PostbootState {
             can_retry_admin: false,
             can_view_logs: false,
             can_view_report: false,
+            stat_left_label: "收尾进度".into(),
+            stat_left_value: String::new(),
+            stat_left_unit: None,
+            stat_left_small: false,
+            stat_left_sub: String::new(),
+            stat_right_label: "预计剩余".into(),
+            stat_right_value: String::new(),
+            stat_right_unit: Some("秒".into()),
+            stat_right_small: false,
+            stat_right_sub: String::new(),
+            list_title: "任务明细".into(),
+            list_count: String::new(),
+            live_index: None,
         };
         match status {
             ToastStatus::Running => {
-                if let Some(kind) = self.running_kind() {
+                let run_kind = self.running_kind();
+                if let Some(kind) = run_kind {
                     match kind {
                         TaskKind::G9ClearDisks => {
                             m.title = "系统优化进行中 · G9".into();
@@ -814,7 +828,24 @@ impl PostbootState {
                     {
                         continue;
                     }
-                    let (state, text) = task_row_view(t);
+                    if t.kind == TaskKind::LogArchive
+                        && t.status == TaskStatus::Done
+                        && self.log_verified
+                    {
+                        m.rows.push(ToastRow {
+                            name: t.name.clone(),
+                            detail: Some("已分类 + 哈希校验".into()),
+                            state: "done".into(),
+                            state_text: "完成".into(),
+                        });
+                        continue;
+                    }
+                    let (state, text) =
+                        if t.kind == TaskKind::HookF2 && t.status == TaskStatus::Done {
+                            ("done".to_string(), "进入桌面前已完成".to_string())
+                        } else {
+                            task_row_view(t)
+                        };
                     m.rows.push(ToastRow {
                         name: t.name.clone(),
                         detail: if t.detail.is_empty() {
@@ -844,6 +875,84 @@ impl PostbootState {
                                 r.state_text = "已校验".into();
                             }
                         }
+                    }
+                }
+                // Bento 当前任务条：状态文件尚未把下一项标成 Running 时，
+                // 也把 running_kind 对应的等待行提升为当前进行中，避免出现「无当前任务」。
+                if !m.rows.iter().any(|r| r.state == "run") {
+                    if let Some(kind) = run_kind {
+                        if let Some(r) = m.rows.iter_mut().find(|r| r.name == kind.name()) {
+                            r.state = "run".into();
+                            r.state_text = "进行中".into();
+                        }
+                    }
+                }
+                m.live_index = m.rows.iter().position(|r| r.state == "run");
+                let list_len = m
+                    .rows
+                    .len()
+                    .saturating_sub(usize::from(m.live_index.is_some()));
+                let log_done = self
+                    .task(TaskKind::LogArchive)
+                    .is_some_and(|t| t.status == TaskStatus::Done);
+                m.stat_left_value = terminal.to_string();
+                m.stat_left_unit = Some(format!("/ {total}"));
+                m.stat_left_sub = match run_kind {
+                    Some(TaskKind::LogArchive) => "日志校验通过前不清理、不自毁".into(),
+                    Some(TaskKind::CleanupResidue) => "日志已校验 · 开始清理残留".into(),
+                    Some(TaskKind::FinalReport) => "日志与残留清理已完成".into(),
+                    Some(TaskKind::G9ClearDisks) => "日志已校验 · 开始清盘".into(),
+                    Some(TaskKind::MergeD) => "日志已复制到 C 并校验".into(),
+                    Some(TaskKind::EscortCopy) => "日志已校验 · 准备护航".into(),
+                    Some(TaskKind::EscortWipe) => "日志与软件副本已校验".into(),
+                    Some(TaskKind::EscortRestore) => "清盘完成 · 正在拷回软件".into(),
+                    Some(TaskKind::HookF3) => "F2 已在进入桌面前完成".into(),
+                    Some(TaskKind::HookF2) => "进入桌面前命令执行中".into(),
+                    _ if log_done => "日志已校验 · 收尾进行中".into(),
+                    _ => "日志校验通过前不清理、不自毁".into(),
+                };
+                m.stat_right_value = (total.saturating_sub(terminal) * 4).to_string();
+                let footer_hint = m.footer_right.clone();
+                m.stat_right_sub = match run_kind {
+                    Some(TaskKind::LogArchive) => footer_hint,
+                    Some(TaskKind::CleanupResidue) => "只清理本工具创建的残留".into(),
+                    Some(TaskKind::FinalReport) => "完成后进入 60 秒重启倒计时".into(),
+                    Some(TaskKind::G9ClearDisks) => "只清已确认磁盘标识".into(),
+                    Some(TaskKind::MergeD) => "删除 D → 扩展 C".into(),
+                    Some(TaskKind::EscortCopy) => "先保日志到 C 并校验".into(),
+                    Some(TaskKind::EscortWipe) => "含软件原盘 · 排除 C/PE/U 盘".into(),
+                    Some(TaskKind::EscortRestore) => "重建分区 + 文件系统后校验".into(),
+                    _ if self.plan.is_zero_options() => "强制收尾 · 不阻塞使用".into(),
+                    _ => "收尾中 · 不阻塞使用".into(),
+                };
+                match run_kind {
+                    Some(TaskKind::LogArchive) => {
+                        m.list_title = "接下来".into();
+                        let waiting = m
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, r)| Some(*i) != m.live_index && r.state == "wait")
+                            .count();
+                        m.list_count = format!("{waiting} 项等待");
+                    }
+                    Some(
+                        TaskKind::G9ClearDisks
+                        | TaskKind::MergeD
+                        | TaskKind::EscortCopy
+                        | TaskKind::EscortWipe
+                        | TaskKind::EscortRestore,
+                    ) => {
+                        m.list_title = "其他任务".into();
+                        m.list_count = format!("{list_len} 项");
+                    }
+                    _ if self.plan.is_zero_options() => {
+                        m.list_title = "其他任务".into();
+                        m.list_count = format!("{list_len} 项");
+                    }
+                    _ => {
+                        m.list_title = "任务明细".into();
+                        m.list_count = format!("共 {} 项", m.rows.len());
                     }
                 }
             }
@@ -879,7 +988,7 @@ impl PostbootState {
                         if status == ToastStatus::DoneCountdown {
                             ("run".to_string(), "倒计时中".to_string())
                         } else {
-                            ("skip".to_string(), "已取消自动重启 · 可手动".to_string())
+                            ("skip".to_string(), "已取消".to_string())
                         }
                     } else if t.kind == TaskKind::SelfDelete {
                         ("wait".to_string(), "退出后执行".to_string())
@@ -894,23 +1003,50 @@ impl PostbootState {
                     } else {
                         task_row_view(t)
                     };
+                    let detail = if t.kind == TaskKind::RestartCountdown
+                        && status == ToastStatus::DoneNoCountdown
+                    {
+                        Some("已取消自动重启，等待手动操作".to_string())
+                    } else if t.kind == TaskKind::G9ClearDisks && t.status == TaskStatus::Done {
+                        Some("重校验保护盘".to_string())
+                    } else if t.detail.is_empty() {
+                        None
+                    } else {
+                        Some(t.detail.clone())
+                    };
                     m.rows.push(ToastRow {
                         name: t.name.clone(),
-                        detail: if t.detail.is_empty() {
-                            None
-                        } else {
-                            Some(t.detail.clone())
-                        },
+                        detail,
                         state,
                         state_text: text,
                     });
                 }
+                m.live_index = m
+                    .rows
+                    .iter()
+                    .position(|r| r.name == TaskKind::RestartCountdown.name());
+                m.stat_left_value = done_real.to_string();
+                m.stat_left_unit = Some(format!("/ {total}"));
+                m.stat_left_sub = m.meta_left.clone();
+                m.stat_right_label = "耗时".into();
+                m.stat_right_value = elapsed_secs.to_string();
+                m.stat_right_sub = if status == ToastStatus::DoneCountdown {
+                    if failed > 0 {
+                        "存在未生效项 · 已记录状态".into()
+                    } else {
+                        "日志哈希校验通过 · 可以重启".into()
+                    }
+                } else {
+                    "自动重启已取消 · 可手动重启".into()
+                };
+                m.list_title = "任务明细".into();
+                m.list_count = format!("共 {} 项", m.rows.len());
                 m.footer_left = "查看报告".into();
                 if failed > 0 {
                     // 存在未生效项：警示色记录，但仍允许 60 秒倒计时重启。
                     m.footer_right = format!("{failed} 项未生效（已记录，不影响使用）");
                 }
-                m.can_later = true;
+                m.can_later = status == ToastStatus::DoneCountdown;
                 m.can_restart_now = true;
                 m.can_view_report = true;
                 m.countdown_secs = if status == ToastStatus::DoneCountdown {
@@ -982,6 +1118,17 @@ impl PostbootState {
                 m.can_retry_logs = true;
                 m.can_view_logs = true;
                 m.can_later = true;
+                m.stat_left_label = "执行摘要".into();
+                m.stat_left_value = format!("{done} 完成 · {failed} 失败 · {skipped} 跳过");
+                m.stat_left_small = true;
+                m.stat_left_sub = "保留原始日志在 C / 存储分区原位".into();
+                m.stat_right_label = "结果".into();
+                m.stat_right_value = "收尾未完成".into();
+                m.stat_right_small = true;
+                m.stat_right_sub = m.footer_right.clone();
+                m.list_title = "失败现场".into();
+                m.list_count = format!("共 {} 项", m.rows.len());
+                m.live_index = Some(0);
             }
             ToastStatus::PermissionSkipped => {
                 m.title = "部分任务需要管理员权限".into();
@@ -992,12 +1139,15 @@ impl PostbootState {
                 m.meta_right = "可手动管理员重试".into();
                 m.rows.push(ToastRow {
                     name: "提升为 SYSTEM / 管理员收尾器".into(),
-                    detail: None,
+                    detail: Some("当前权限不足以执行特权收尾项".into()),
                     state: "fail".into(),
                     state_text: "被策略拒绝".into(),
                 });
                 for t in &self.tasks {
-                    if t.kind == TaskKind::SelfDelete || t.kind == TaskKind::RestartCountdown {
+                    if matches!(
+                        t.kind,
+                        TaskKind::SelfDelete | TaskKind::RestartCountdown | TaskKind::FinalReport
+                    ) {
                         continue;
                     }
                     let (state, text) = match t.kind {
@@ -1006,20 +1156,22 @@ impl PostbootState {
                             "done".to_string(),
                             "完成（非特权部分）".to_string(),
                         ),
-                        TaskKind::FinalReport => ("done".to_string(), "完成".to_string()),
                         _ if t.status == TaskStatus::Skipped => (
                             "skip".to_string(),
                             "需要管理员 · 已跳过".to_string(),
                         ),
                         _ => task_row_view(t),
                     };
+                    let detail = if t.kind == TaskKind::LogArchive {
+                        Some("ProgramData 归档".to_string())
+                    } else if t.detail.is_empty() {
+                        None
+                    } else {
+                        Some(t.detail.clone())
+                    };
                     m.rows.push(ToastRow {
                         name: t.name.clone(),
-                        detail: if t.detail.is_empty() {
-                            None
-                        } else {
-                            Some(t.detail.clone())
-                        },
+                        detail,
                         state,
                         state_text: text,
                     });
@@ -1048,6 +1200,17 @@ impl PostbootState {
                 m.can_later = true;
                 m.can_restart_now = true;
                 m.can_view_report = true;
+                m.stat_left_label = "执行摘要".into();
+                m.stat_left_value = format!("{done} 完成 · {failed} 失败 · {skipped} 跳过");
+                m.stat_left_small = true;
+                m.stat_left_sub = "非特权部分已完成 · 未清理现场".into();
+                m.stat_right_label = "建议".into();
+                m.stat_right_value = "管理员重试".into();
+                m.stat_right_small = true;
+                m.stat_right_sub = "可手动提权后继续收尾".into();
+                m.list_title = "任务明细".into();
+                m.list_count = format!("共 {} 项", m.rows.len());
+                m.live_index = Some(0);
             }
         }
         m
@@ -1200,8 +1363,9 @@ pub enum ToastStatus {
     PermissionSkipped,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ToastTone {
+    #[default]
     Normal,
     Ok,
     Warn,
@@ -1218,7 +1382,7 @@ pub struct ToastRow {
 
 /// 通知条 UI 模型（浅色令牌：白底 #FFFFFF、边框 #D5D7DA、主色 #0067C0、
 /// 成功 #0F7B0F、警告 #9A6700、失败 #C42B1C）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ToastModel {
     pub title: String,
     pub pill: String,
@@ -1238,6 +1402,23 @@ pub struct ToastModel {
     pub can_retry_admin: bool,
     pub can_view_logs: bool,
     pub can_view_report: bool,
+    /// 08 Bento 左卡：标签 / 主值 / 小号后缀（如 "/ 5"） / 摘要小号值 / 主值说明。
+    pub stat_left_label: String,
+    pub stat_left_value: String,
+    pub stat_left_unit: Option<String>,
+    pub stat_left_small: bool,
+    pub stat_left_sub: String,
+    /// 08 Bento 右卡：标签 / 主值 / 小号后缀（如 "秒"） / 摘要小号值 / 主值说明。
+    pub stat_right_label: String,
+    pub stat_right_value: String,
+    pub stat_right_unit: Option<String>,
+    pub stat_right_small: bool,
+    pub stat_right_sub: String,
+    /// 08 Bento 列表卡标题与计数胶囊。
+    pub list_title: String,
+    pub list_count: String,
+    /// 作为「当前任务」显示在 Bento 高亮条的 rows 下标（列表卡中不再重复）。
+    pub live_index: Option<usize>,
 }
 
 // ---------------------------------------------------------------- 状态持久化
@@ -2490,5 +2671,142 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(dir.join("C/final-report.txt").is_file());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bento_toast_model_matches_fullflow_states() {
+        // A1：零高级选项启动，当前任务 = 日志整合与回写，列表为「接下来 4 项等待」。
+        let mut st = PostbootState::new(PostbootPlan::from_task(&task_with(
+            InstallOptions::default(),
+        )));
+        let m = st.toast_model(0);
+        assert_eq!(m.stat_left_label, "收尾进度");
+        assert_eq!(m.stat_left_value, "0");
+        assert_eq!(m.stat_left_unit.as_deref(), Some("/ 5"));
+        assert_eq!(m.stat_left_sub, "日志校验通过前不清理、不自毁");
+        assert_eq!(m.stat_right_label, "预计剩余");
+        assert_eq!(m.stat_right_value, "20");
+        assert_eq!(m.stat_right_unit.as_deref(), Some("秒"));
+        assert_eq!(m.stat_right_sub, "强制收尾 · 不阻塞使用");
+        assert_eq!(m.list_title, "接下来");
+        assert_eq!(m.list_count, "4 项等待");
+        assert_eq!(m.live_index, Some(0));
+        assert_eq!(m.rows[0].state, "run");
+
+        // A2：日志已完成，当前任务 = 清理任务残留。
+        st.log_verified = true;
+        st.set_task(TaskKind::LogArchive, TaskStatus::Done, "完成", None);
+        let m = st.toast_model(0);
+        assert_eq!(m.stat_left_value, "1");
+        assert_eq!(m.stat_left_sub, "日志已校验 · 开始清理残留");
+        assert_eq!(m.stat_right_value, "16");
+        assert_eq!(m.stat_right_sub, "只清理本工具创建的残留");
+        assert_eq!(m.list_title, "其他任务");
+        assert_eq!(m.list_count, "4 项");
+        assert_eq!(m.live_index, Some(1));
+        assert_eq!(m.rows[1].name, "清理任务残留");
+        assert_eq!(m.rows[1].state, "run");
+        assert_eq!(m.rows[0].detail.as_deref(), Some("已分类 + 哈希校验"));
+
+        // B1 / B2：完成态，live = 60 秒重启倒计时；取消后 only 立即重启。
+        st.set_task(TaskKind::CleanupResidue, TaskStatus::Done, "完成", None);
+        st.set_task(TaskKind::FinalReport, TaskStatus::Done, "完成", None);
+        st.final_report_written = true;
+        st.begin_countdown();
+        let m = st.toast_model(38);
+        assert_eq!(m.tone, ToastTone::Ok);
+        assert_eq!(m.stat_left_label, "收尾进度");
+        assert_eq!(m.stat_left_value, "3");
+        assert_eq!(m.stat_left_unit.as_deref(), Some("/ 5"));
+        assert_eq!(m.stat_left_sub, "完成 3 · 待重启 1 · 自销毁 1");
+        assert_eq!(m.stat_right_label, "耗时");
+        assert_eq!(m.stat_right_value, "38");
+        assert_eq!(m.stat_right_sub, "日志哈希校验通过 · 可以重启");
+        assert_eq!(m.list_title, "任务明细");
+        assert_eq!(m.list_count, "共 5 项");
+        assert_eq!(m.rows[m.live_index.unwrap()].name, "60 秒重启倒计时");
+        assert!(m.can_restart_now && m.can_later);
+        st.cancel_countdown();
+        let m = st.toast_model(38);
+        assert_eq!(m.stat_right_sub, "自动重启已取消 · 可手动重启");
+        assert!(m.can_restart_now && !m.can_later);
+        let live = &m.rows[m.live_index.unwrap()];
+        assert_eq!(live.state_text, "已取消");
+        assert_eq!(
+            live.detail.as_deref(),
+            Some("已取消自动重启，等待手动操作")
+        );
+
+        // C1：日志回写失败硬拦截。
+        let mut fail = PostbootState::new(PostbootPlan::from_task(&task_with(
+            InstallOptions::default(),
+        )));
+        fail.mark_log_failure("拒绝访问");
+        let m = fail.toast_model(10);
+        assert_eq!(m.stat_left_label, "执行摘要");
+        assert!(m.stat_left_small);
+        assert!(m.stat_left_value.ends_with("完成 · 1 失败 · 3 跳过"));
+        assert_eq!(m.stat_left_sub, "保留原始日志在 C / 存储分区原位");
+        assert_eq!(m.stat_right_label, "结果");
+        assert_eq!(m.stat_right_value, "收尾未完成");
+        assert_eq!(m.stat_right_sub, "保留现场 · 可手动重试");
+        assert_eq!(m.list_title, "失败现场");
+        assert_eq!(m.list_count, "共 7 项");
+        assert_eq!(m.live_index, Some(0));
+        assert!(m.can_retry_logs && !m.can_restart_now);
+
+        // C2：权限不足安全跳过。
+        let mut perm = PostbootState::new(PostbootPlan::from_task(&task_with(
+            InstallOptions {
+                unattended: true,
+                clear_other_disks: true,
+                g9_disk_ids: vec!["id".into()],
+                ..Default::default()
+            },
+        )));
+        perm.log_verified = true;
+        perm.final_report_written = true;
+        perm.set_task(TaskKind::LogArchive, TaskStatus::Done, "完成", None);
+        perm.set_task(TaskKind::AutoLogonClean, TaskStatus::Done, "完成", None);
+        perm.set_task(TaskKind::FinalReport, TaskStatus::Done, "完成", None);
+        perm.mark_permission_skipped("任务注册被策略阻止");
+        let m = perm.toast_model(10);
+        assert_eq!(m.tone, ToastTone::Warn);
+        assert_eq!(m.stat_left_label, "执行摘要");
+        assert_eq!(m.stat_left_sub, "非特权部分已完成 · 未清理现场");
+        assert_eq!(m.stat_right_label, "建议");
+        assert_eq!(m.stat_right_value, "管理员重试");
+        assert_eq!(m.stat_right_sub, "可手动提权后继续收尾");
+        assert_eq!(m.list_title, "任务明细");
+        assert_eq!(m.live_index, Some(0));
+        assert_eq!(
+            m.rows[0].detail.as_deref(),
+            Some("当前权限不足以执行特权收尾项")
+        );
+        assert!(m.can_retry_admin && m.can_later && m.can_restart_now);
+
+        // D2：G9 运行态。
+        let mut g9 = PostbootState::new(PostbootPlan::from_task(&task_with(
+            InstallOptions {
+                clear_other_disks: true,
+                g9_disk_ids: vec!["id".into()],
+                ..Default::default()
+            },
+        )));
+        g9.log_verified = true;
+        g9.set_task(TaskKind::LogArchive, TaskStatus::Done, "完成", None);
+        g9.set_task(TaskKind::G9ClearDisks, TaskStatus::Running, "", None);
+        let m = g9.toast_model(4);
+        assert_eq!(m.title, "系统优化进行中 · G9");
+        assert_eq!(m.stat_left_value, "1");
+        assert_eq!(m.stat_left_unit.as_deref(), Some("/ 6"));
+        assert_eq!(m.stat_left_sub, "日志已校验 · 开始清盘");
+        assert_eq!(m.stat_right_value, "20");
+        assert_eq!(m.stat_right_sub, "只清已确认磁盘标识");
+        assert_eq!(m.list_title, "其他任务");
+        assert_eq!(m.list_count, "5 项");
+        let live = &m.rows[m.live_index.unwrap()];
+        assert_eq!(live.name, "G9 清空其他硬盘");
+        assert_eq!(live.state, "run");
     }
 }
