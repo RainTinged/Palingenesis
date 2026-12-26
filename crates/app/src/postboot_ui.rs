@@ -351,18 +351,6 @@ fn placeholder_geom(dpi: u32) -> Geom {
     }
 }
 
-unsafe fn apply_shape(hwnd: HWND, w: i32, h: i32, dpi: u32) {
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let r = s(13.0, dpi).max(1);
-    // 圆角窗口区域：Win10 也可裁掉四角（Win11 同样生效）。
-    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
-    if !rgn.is_invalid() {
-        let _ = SetWindowRgn(hwnd, rgn, true);
-    }
-}
-
 unsafe fn reposition(hwnd: HWND, w: i32, h: i32, dpi: u32) {
     let mut wa = RECT::default();
     let _ = SystemParametersInfoW(
@@ -383,7 +371,6 @@ unsafe fn reposition(hwnd: HWND, w: i32, h: i32, dpi: u32) {
         h,
         SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
-    apply_shape(hwnd, w, h, dpi);
 }
 
 /// CSS 字号/行高对应的字体像素（Canvas 文本大小必须是整数）。
@@ -904,7 +891,7 @@ fn draw_live_tile(
         _ => (C_MUTED, W_BODY),
     };
     let mut state_text = row.state_text.clone();
-    if row.state == "run" && row.name == "60 秒重启倒计时" {
+    if row.state == "run" && row.name == "180 秒重启倒计时" {
         if let Some(secs) = m.countdown_secs {
             state_text = format!("倒计时中 · {secs} 秒");
         }
@@ -1028,7 +1015,7 @@ fn list_detail_visible(m: &ToastModel, row: &ToastRow) -> bool {
     }
     match row.name.as_str() {
         "更新最终报告（保留日志）"
-        | "60 秒重启倒计时"
+        | "180 秒重启倒计时"
         | "自销毁软件（保留日志）"
         | "PE 修复箱首次启动自清理" => false,
         "清理任务残留" => {
@@ -1434,7 +1421,9 @@ fn draw_frame(
     let dpi = g.dpi;
     let time_ms = now_ms();
     c.set_dark_theme(false);
-    c.clear(C_CARD_BG);
+    // 分层窗口：卡片外保持 alpha=0，由 UpdateLayeredWindow 按逐像素 alpha 与桌面合成，
+    // 圆角边缘和 1px 描边才不会像 SetWindowRgn 那样出现锯齿。
+    c.clear_transparent();
     let card = RECT {
         left: 0,
         top: 0,
@@ -1500,15 +1489,15 @@ unsafe fn paint(hwnd: HWND) {
         let g = geom_for(dpi, m, expanded);
         let c = Canvas::begin(hdc, g.w, g.h, dpi);
         draw_frame(&c, &g, m, expanded, hover, &mut hits);
-        c.present();
+        c.present_layered(hwnd);
     } else {
         // 状态文件尚未落盘：只显示占位卡片，不闪烁。
         let g = placeholder_geom(dpi);
         let c = Canvas::begin(hdc, g.w, g.h, dpi);
         c.set_dark_theme(false);
-        c.clear(C_CARD_BG);
+        c.clear_transparent();
         draw_placeholder(&c, &g);
-        c.present();
+        c.present_layered(hwnd);
     }
     let _ = EndPaint(hwnd, &ps);
     ui_g.hits = hits;
@@ -1742,7 +1731,7 @@ pub fn run_postboot_ui() -> i32 {
         }
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_DROPSHADOW,
+            style: WNDCLASS_STYLES(0),
             lpfnWndProc: Some(wnd_proc),
             hInstance: HINSTANCE(hinst.0),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -1751,8 +1740,9 @@ pub fn run_postboot_ui() -> i32 {
             ..Default::default()
         };
         let _ = RegisterClassExW(&wc);
+        // WS_EX_LAYERED + UpdateLayeredWindow：圆角外缘逐像素 alpha 抗锯齿。
         let hwnd = match CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class_name,
             w!("Palingenesis · 系统优化收尾"),
             WS_POPUP,
@@ -1778,6 +1768,8 @@ pub fn run_postboot_ui() -> i32 {
             g.last_poll = Some(Instant::now());
         }
         reposition(hwnd, w, h0, dpi);
+        let _ = InvalidateRect(hwnd, None, false);
+        let _ = UpdateWindow(hwnd);
         // 16ms 定时器（约 60fps）：spinner 旋转 / 进度扫光 / 倒计时秒数平滑刷新；
         // 状态文件读取与解析仍限频到 STATE_POLL_MS，避免每帧读盘。
         let _ = SetTimer(hwnd, 1, 16, None);
@@ -1957,6 +1949,36 @@ mod tests {
                 assert!(collapsed.next.is_some(), "{name}");
                 assert_eq!(collapsed.h, g.h, "{name}");
             }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn layered_present_updates_hidden_window() {
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                HINSTANCE(hinst.0),
+                None,
+            )
+            .expect("create hidden layered window");
+            let m = &fullflow_models()[0].1;
+            let g = geom_for(96, m, true);
+            let c = Canvas::begin(HDC(std::ptr::null_mut()), g.w, g.h, 96);
+            let mut hits = Vec::new();
+            draw_frame(&c, &g, m, true, None, &mut hits);
+            assert!(c.present_layered(hwnd), "UpdateLayeredWindow 应成功");
+            let _ = DestroyWindow(hwnd);
         }
     }
 

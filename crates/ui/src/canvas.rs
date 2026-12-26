@@ -10,9 +10,10 @@ use tiny_skia::{
     Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapRef, Point,
     Shader, SpreadMode, Stroke, Transform,
 };
-use windows::Win32::Foundation::{POINT, RECT, SIZE};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
+use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
 use crate::cache::BoundedCache;
 use crate::text::{self, Role, TextEngine};
@@ -31,6 +32,70 @@ thread_local! {
         RefCell::new(BoundedCache::new(ICON_CACHE_LIMIT));
     /// 裁剪备份缓冲复用（最多 4 份），避免每层裁剪都重新分配大 Vec。
     static CLIP_POOL: RefCell<Vec<ClipBuffers>> = const { RefCell::new(Vec::new()) };
+    /// 分层窗口提交用的 DIB / 内存 DC（按尺寸复用，避免 60fps 每帧创建销毁 DIB）。
+    static LAYERED: RefCell<Option<LayeredSurface>> = const { RefCell::new(None) };
+}
+
+struct LayeredSurface {
+    width: i32,
+    height: i32,
+    screen: HDC,
+    mem: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    bits: *mut u8,
+}
+
+impl Drop for LayeredSurface {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.mem, self.old_bmp);
+            let _ = DeleteObject(self.bmp);
+            let _ = DeleteDC(self.mem);
+            let _ = ReleaseDC(None, self.screen);
+        }
+    }
+}
+
+impl LayeredSurface {
+    unsafe fn new(width: i32, height: i32) -> Option<Self> {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(screen);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bmp = match CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(b) if !bits.is_null() => b,
+            _ => {
+                let _ = DeleteDC(mem);
+                let _ = ReleaseDC(None, screen);
+                return None;
+            }
+        };
+        let old_bmp = SelectObject(mem, bmp);
+        Some(Self {
+            width,
+            height,
+            screen,
+            mem,
+            bmp,
+            old_bmp,
+            bits: bits as *mut u8,
+        })
+    }
 }
 
 /// COLORREF(0x00BBGGRR) → (r,g,b)
@@ -1087,6 +1152,65 @@ impl Canvas {
         out
     }
 
+    /// 清空为全透明（分层窗口按逐像素 alpha 合成时，窗口外缘 / 圆角外必须保持 alpha=0）。
+    pub fn clear_transparent(&self) {
+        self.pm.borrow_mut().data_mut().fill(0);
+    }
+
+    /// 把当前帧以预乘 BGRA 通过 `UpdateLayeredWindow` 提交给分层窗口，保留逐像素 alpha。
+    ///
+    /// 用于通知条等无边框浮层：不能用 `SetWindowRgn` 的 1-bit 区域裁剪（圆角会出现锯齿），
+    /// 而应让窗口本身带 `WS_EX_LAYERED`，由系统按像素 alpha 与桌面合成。
+    pub unsafe fn present_layered(&self, hwnd: HWND) -> bool {
+        let Some(old) = self.pm.take() else { return false };
+        let w = self.width;
+        let h = self.height;
+        let src = old.data();
+        let mut updated = false;
+        LAYERED.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.as_ref().is_none_or(|s| s.width != w || s.height != h) {
+                *slot = None;
+                *slot = LayeredSurface::new(w, h);
+            }
+            let Some(surface) = slot.as_mut() else { return };
+            let dst = std::slice::from_raw_parts_mut(surface.bits, (w * h * 4) as usize);
+            let src_px = src.as_chunks::<4>().0;
+            let dst_px = dst.as_chunks_mut::<4>().0;
+            for (s, d) in src_px.iter().zip(dst_px.iter_mut()) {
+                // tiny-skia Pixmap 是预乘 RGBA；分层窗口 DIB 要预乘 BGRA。
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+            let size = SIZE { cx: w, cy: h };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            updated = UpdateLayeredWindow(
+                hwnd,
+                surface.screen,
+                None,
+                Some(&size),
+                surface.mem,
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+            .is_ok();
+        });
+        if old.width() == w as u32 && old.height() == h as u32 {
+            POOL.with(|p| *p.borrow_mut() = Some(old));
+        }
+        updated
+    }
+
     /// 整帧上屏（BGRA DIB），随后把像素缓冲归还池中复用。
     pub fn present(&self) {
         // 直接取出整帧缓冲（槽位变为 None），省掉旧实现每帧 `Pixmap::new(1, 1)` 占位分配。
@@ -1337,6 +1461,27 @@ mod tests {
             );
             let center = rgba(&c, 32, 20);
             assert!(center[0] < 200, "sheen 中心应明显提亮/压暗底色: {center:?}");
+        }
+    }
+
+    #[test]
+    fn transparent_clear_and_round_rect_keep_antialiased_alpha_edges() {
+        unsafe {
+            let c = Canvas::begin(HDC(std::ptr::null_mut()), 40, 40, 96);
+            c.clear_transparent();
+            c.round_rect(&rc(0, 0, 40, 40), 0xF1F4F8, 0xF1F4F8, 12);
+            c.round_stroke_f(0.5, 0.5, 39.0, 39.0, 11.5, 0xD8DEE6, 1.0);
+            let data = c.test_rgba();
+            assert_eq!(rgba(&c, 0, 0)[3], 0, "圆角外必须透明");
+            assert_eq!(rgba(&c, 39, 0)[3], 0, "圆角外必须透明");
+            assert_eq!(rgba(&c, 20, 20)[3], 255, "卡片内部必须不透明");
+            let partial = data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 0 && p[3] < 255)
+                .count();
+            assert!(partial > 0, "圆角/描边边缘必须产生半透明抗锯齿像素");
         }
     }
 

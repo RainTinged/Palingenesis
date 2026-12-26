@@ -30,7 +30,7 @@ pub const F2_BEGIN: &str = ":: >>> PALINGENESIS-F2-BEGIN >>>";
 pub const F2_END: &str = ":: <<< PALINGENESIS-F2-END <<<";
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const COUNTDOWN_SECS: u32 = 60;
+pub const COUNTDOWN_SECS: u32 = 180;
 
 /// 进入系统后动态任务种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -67,7 +67,7 @@ impl TaskKind {
             TaskKind::EscortRestore => "从 C 拷回软件到原盘",
             TaskKind::CleanupResidue => "清理任务残留",
             TaskKind::FinalReport => "更新最终报告（保留日志）",
-            TaskKind::RestartCountdown => "60 秒重启倒计时",
+            TaskKind::RestartCountdown => "180 秒重启倒计时",
             TaskKind::SelfDelete => "自销毁软件（保留日志）",
         }
     }
@@ -916,7 +916,7 @@ impl PostbootState {
                 m.stat_right_sub = match run_kind {
                     Some(TaskKind::LogArchive) => footer_hint,
                     Some(TaskKind::CleanupResidue) => "只清理本工具创建的残留".into(),
-                    Some(TaskKind::FinalReport) => "完成后进入 60 秒重启倒计时".into(),
+                    Some(TaskKind::FinalReport) => "完成后进入 180 秒重启倒计时".into(),
                     Some(TaskKind::G9ClearDisks) => "只清已确认磁盘标识".into(),
                     Some(TaskKind::MergeD) => "删除 D → 扩展 C".into(),
                     Some(TaskKind::EscortCopy) => "先保日志到 C 并校验".into(),
@@ -1108,7 +1108,7 @@ impl PostbootState {
                     state_text: "已阻止 · 保留现场".into(),
                 });
                 m.rows.push(ToastRow {
-                    name: "60 秒自动重启".into(),
+                    name: "180 秒自动重启".into(),
                     detail: None,
                     state: "skip".into(),
                     state_text: "不自动重启 · 可手动".into(),
@@ -1183,7 +1183,7 @@ impl PostbootState {
                     state_text: "完成".into(),
                 });
                 m.rows.push(ToastRow {
-                    name: "60 秒重启倒计时".into(),
+                    name: "180 秒重启倒计时".into(),
                     detail: None,
                     state: "skip".into(),
                     state_text: "可稍后手动重启".into(),
@@ -2724,7 +2724,9 @@ mod tests {
         assert_eq!(m.stat_right_sub, "日志哈希校验通过 · 可以重启");
         assert_eq!(m.list_title, "任务明细");
         assert_eq!(m.list_count, "共 5 项");
-        assert_eq!(m.rows[m.live_index.unwrap()].name, "60 秒重启倒计时");
+        assert_eq!(m.rows[m.live_index.unwrap()].name, "180 秒重启倒计时");
+        let secs = m.countdown_secs.expect("完成态应带倒计时秒数");
+        assert!((175..=180).contains(&secs), "重启倒计时应为 180 秒，实际 {secs}");
         assert!(m.can_restart_now && m.can_later);
         st.cancel_countdown();
         let m = st.toast_model(38);
